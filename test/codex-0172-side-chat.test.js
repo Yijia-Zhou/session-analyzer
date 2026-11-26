@@ -141,6 +141,16 @@ test('only the owned pre-turn TUI side-chat bootstrap leaves the user timeline',
       assert.ok(indexed, name);
       assert.equal(indexed.counts.userMessages, users, name);
       const session = indexed.logicalEvents ? indexed : await materializeSessionForIndex(index, indexed);
+      if (['side', 'generic', 'ordinary', 'no-parent'].includes(name)) {
+        if (index === warm) assert.strictEqual(indexed, cold.sessionsById.get(ids.get(name)), name);
+        assert.equal(indexed.forkedFromSessionId, name === 'no-parent' ? '' : header.forked_from_id, name);
+        assert.ok(!indexed.parentSessionId, name);
+        const meta = session.rawEvents.find(row => row.recordType === 'session_meta');
+        const { parsed } = await codex.readIndexedCodexRawRecord(index, session, meta);
+        assert.equal(parsed.payload.id, indexed.id, name);
+        assert.equal(parsed.payload.attached_thread, name !== 'ordinary', name);
+        assert.equal(parsed.payload.thread_source, name === 'generic' ? 'user' : 'tui_side_chat', name);
+      }
       const matches = session.logicalEvents.filter(e => e.subtype === 'side_conversation_boundary');
       assert.equal(matches.length, boundaries, name);
       if (!boundaries) continue;
