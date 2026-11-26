@@ -189,7 +189,7 @@ Local entry checks passed on the merged baseline with these fixtures: 18 Node te
 
 A bounded follow-up sampled 73 closed, uncompressed local transcripts (94,735,937 bytes and 23,840 rows) and found no nonempty host tool inventory, delivery marker or attached header. The sample covers only files up to 6 MiB each. The version-pinned writer probe separately exercised generic attachment and TUI Side Chat. / 本次补验从每个最大 6 MiB 的已关闭未压缩本地转录中抽取了 73 份，共 94,735,937 字节、23,840 行，未命中非空宿主工具清单、交付标记或附属会话头。固定版本 writer 探针另行验证了通用附属线程与 TUI 旁聊。
 
-The three-feature integration run passed 3,242 Node tests (24 skipped) and 465 Chromium tests (2 skipped) locally. Independent review added focused cases for plan-shaped delivered text, localized missing-body previews, specialized direct receipts and the attempt-list display limit. / 三项功能的本地集成回归通过 3,242 项 Node 测试（跳过 24 项）和 465 项 Chromium 测试（跳过 2 项）。独立复核补充了计划标签形态的交付正文、正文缺失时的本地化预览、专用工具回执和清单显示上限的聚焦用例。
+Local integration at `7f94165` passed 3,243 Node tests (24 skipped) and 465 Chromium tests (2 skipped), with zero failures. A fresh reviewer approved the full code diff against `629a8aa` after checking plan-shaped delivered text, localized missing-body previews, specialized direct receipts and the attempt-list display limit. The synthetic three-session preview and History CLI both resolved the Side Chat parent and returned the retained excerpt and recorded attempts. / 在 `7f94165` 上，本地集成回归通过 3,243 项 Node 测试（跳过 24 项）和 465 项 Chromium 测试（跳过 2 项），零失败。独立复核者检查了计划标签形态的交付正文、正文缺失时的本地化提示、专用工具回执及清单显示上限，通过了相对 `629a8aa` 的完整代码差异。三会话合成预览与 History CLI 均能定位旁聊父会话，并读到保留的节选和工具尝试。
 
 ## Original sequencing and remaining evidence / 原定次序与待补证据
 
