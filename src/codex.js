@@ -151,6 +151,13 @@ const RESET_TIME_CACHE_LIMIT = 512;
 const CODE_MODE_STRUCTURED_RESULT_MAX_CHARS = 32_000;
 const CODE_MODE_STRUCTURED_RESULT_MAX_DEPTH = 32;
 const CODE_MODE_STRUCTURED_RESULT_MAX_NODES = 1_000;
+const CODE_MODE_EXECUTION_INVENTORY_MAX_CALLS = 32;
+const CODE_MODE_EXECUTION_INVENTORY_MAX_OUTPUTS = 16;
+const CODE_MODE_EXECUTION_INVENTORY_MAX_SCAN = 256;
+const CODE_MODE_EXECUTION_INVENTORY_MAX_READABLE_ROWS = 96;
+const CODE_MODE_EXECUTION_INVENTORY_MAX_NAME_CHARS = 512;
+const CODE_MODE_EXECUTION_INVENTORY_MAX_ARGUMENT_CHARS = 4_000;
+const CODE_MODE_EXECUTION_INVENTORY_MAX_RESULT_CHARS = 4_000;
 const CODEX_COMPACT_SESSION_REPRESENTATION = 'codex-compact-v3';
 const CODEX_MATERIALIZATION_SCHEMA_VERSION = 1;
 const CODEX_MATERIALIZED_SHELL_MAX_BYTES = 4 * 1024;
@@ -2697,9 +2704,286 @@ function recordedTruncationSections(raws) {
   return sections;
 }
 
-function extractCommandSections(raws, event, session = {}) {
+function executedToolCallMetadataForRaw(raw) {
+  if (!raw || raw.recordType !== 'response_item'
+      || !['function_call_output', 'custom_tool_call_output', 'tool_search_output'].includes(raw.payloadType)) return null;
+  const record = raw.originalRaw?.parsed || raw.parsed;
+  const metadata = record?.payload?.internal_chat_message_metadata_passthrough;
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)
+      || !Array.isArray(metadata.executed_tool_calls)) return null;
+  return metadata;
+}
+
+function finiteNonNegativeInteger(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function executedToolCallTruncation(argumentsValue) {
+  if (!argumentsValue || typeof argumentsValue !== 'object' || Array.isArray(argumentsValue)) return null;
+  // The host-generated marker is an object containing only the marker key. A
+  // model argument with the same reserved key is wrapped upstream under
+  // `_codex_executed_tool_call_raw`; that wrapper must remain ordinary input.
+  const marker = argumentsValue._codex_executed_tool_call_truncated;
+  if (!marker || typeof marker !== 'object' || Array.isArray(marker)
+      || Object.keys(argumentsValue).length !== 1) return null;
+  const markerKeys = new Set(['original_bytes', 'max_bytes', 'omitted_calls', 'original_name_bytes']);
+  if (Object.keys(marker).some((key) => !markerKeys.has(key))) return null;
+  const originalBytes = finiteNonNegativeInteger(marker.original_bytes);
+  const maxBytes = finiteNonNegativeInteger(marker.max_bytes);
+  if (originalBytes == null || maxBytes == null) return null;
+  const omittedCalls = marker.omitted_calls == null ? null : finiteNonNegativeInteger(marker.omitted_calls);
+  const originalNameBytes = marker.original_name_bytes == null
+    ? null : finiteNonNegativeInteger(marker.original_name_bytes);
+  if ((marker.omitted_calls != null && omittedCalls == null)
+      || (marker.original_name_bytes != null && originalNameBytes == null)) return null;
+  return { originalBytes, maxBytes, omittedCalls, originalNameBytes };
+}
+
+function sanitizeExecutionInventoryValue(value, maxTotalStringChars) {
+  return sanitizeToolValue(value, {
+    marker: TIMELINE_DATA_URL_MARKER,
+    maxStringChars: 1_000,
+    maxTotalStringChars,
+    maxDepth: 6,
+    maxNodes: 128,
+    maxArrayItems: 12,
+    maxObjectEntries: 24,
+  });
+}
+
+function executedToolCallResultEvidence(call) {
+  if (!call || typeof call !== 'object' || Array.isArray(call)) return null;
+  const result = {};
+  if (Object.hasOwn(call, 'tool_result_sources') && Array.isArray(call.tool_result_sources)
+      && call.tool_result_sources.length > 0) {
+    const sources = call.tool_result_sources.slice(0, 16).flatMap((source) => {
+      if (!source || typeof source !== 'object' || Array.isArray(source)) return [];
+      const type = typeof source.type === 'string' ? source.type : '';
+      const id = typeof source.id === 'string' ? source.id : '';
+      return type || id ? [{
+        type: truncate(redactEmbeddedDataUrls(type, TIMELINE_DATA_URL_MARKER), 256),
+        id: truncate(redactEmbeddedDataUrls(id, TIMELINE_DATA_URL_MARKER), 256),
+      }] : [];
+    });
+    if (sources.length) {
+      result.sources = sources;
+      if (call.tool_result_sources.length > sources.length) result.sourcesOmitted = call.tool_result_sources.length - sources.length;
+    }
+  }
+  if (Object.hasOwn(call, 'tool_result_metadata') && call.tool_result_metadata !== undefined) {
+    const metadata = sanitizeExecutionInventoryValue(call.tool_result_metadata, CODE_MODE_EXECUTION_INVENTORY_MAX_RESULT_CHARS);
+    if (hasMeaningfulToolValue(metadata)) result.metadata = metadata;
+  }
+  return Object.keys(result).length ? result : null;
+}
+
+function executedToolCallEntry(call, index) {
+  if (!call || typeof call !== 'object' || Array.isArray(call) || !Object.hasOwn(call, 'arguments')) return null;
+  const name = typeof call.name === 'string' ? call.name : '';
+  const truncation = executedToolCallTruncation(call.arguments);
+  // A truncated name can be empty, but an otherwise malformed entry cannot
+  // establish an attempted tool and is not promoted into Detail.
+  if (!name && truncation?.originalNameBytes == null) return null;
+  const entry = {
+    ordinal: index + 1,
+    name: truncate(redactEmbeddedDataUrls(name, TIMELINE_DATA_URL_MARKER), CODE_MODE_EXECUTION_INVENTORY_MAX_NAME_CHARS),
+    nameCompleteness: truncation?.originalNameBytes != null ? 'truncated' : 'complete',
+    argumentCompleteness: truncation ? 'truncated' : 'complete',
+  };
+  if (truncation) {
+    entry.arguments = {
+      originalBytes: truncation.originalBytes,
+      maxBytes: truncation.maxBytes,
+      ...(truncation.omittedCalls != null ? { omittedCalls: truncation.omittedCalls } : {}),
+      ...(truncation.originalNameBytes != null ? { originalNameBytes: truncation.originalNameBytes } : {}),
+    };
+  } else {
+    entry.arguments = sanitizeExecutionInventoryValue(call.arguments, CODE_MODE_EXECUTION_INVENTORY_MAX_ARGUMENT_CHARS);
+  }
+  const result = executedToolCallResultEvidence(call);
+  if (result) entry.result = result;
+  return entry;
+}
+
+function executedToolCallInventoryForRaw(raw, expectedCellId = '') {
+  const metadata = executedToolCallMetadataForRaw(raw);
+  if (!metadata) return null;
+  const cellId = typeof metadata.cell_id === 'string' ? metadata.cell_id : '';
+  if (expectedCellId && cellId && cellId !== expectedCellId) return null;
+  const sourceCalls = metadata.executed_tool_calls;
+  const entries = [];
+  let invalidCount = 0;
+  const callScanLimit = Math.min(sourceCalls.length, CODE_MODE_EXECUTION_INVENTORY_MAX_CALLS);
+  for (let index = 0; index < callScanLimit; index += 1) {
+    const entry = executedToolCallEntry(sourceCalls[index], index);
+    if (entry) entries.push(entry);
+    else invalidCount += 1;
+  }
+  const displayedEntries = entries;
+  const uninspectedEntries = Math.max(0, sourceCalls.length - callScanLimit);
+  const completeClaim = metadata.tool_calls_complete === true;
+  let hasHostOmission = false;
+  let hostOmittedCalls = 0;
+  for (let index = 0; index < callScanLimit; index += 1) {
+    const omittedCalls = executedToolCallTruncation(sourceCalls[index]?.arguments)?.omittedCalls || 0;
+    if (omittedCalls > 0) hasHostOmission = true;
+    hostOmittedCalls += omittedCalls;
+  }
+  const hasTruncatedName = entries.some((entry) => entry.nameCompleteness === 'truncated');
+  const listCompleteness = completeClaim && !invalidCount && !hasHostOmission && !uninspectedEntries ? 'complete' : 'partial';
+  const nameCompleteness = hasTruncatedName || uninspectedEntries ? 'partial' : 'complete';
+  const inventoryCompleteness = listCompleteness === 'complete' && nameCompleteness === 'complete'
+    ? 'complete' : 'partial';
+  // An absent/empty non-complete list is not evidence of zero executions.
+  if (!displayedEntries.length && !completeClaim) return null;
+  return {
+    rawId: String(raw.rawId || ''),
+    callId: String(raw.callId || raw.parsed?.payload?.call_id || ''),
+    cellId,
+    inventoryCompleteness,
+    listCompleteness,
+    nameCompleteness,
+    recordedCount: sourceCalls.length,
+    shownCount: displayedEntries.length,
+    ...(invalidCount ? { invalidEntries: invalidCount } : {}),
+    ...(uninspectedEntries ? { uninspectedEntries } : {}),
+    ...(hostOmittedCalls ? { hostOmittedCalls } : {}),
+    calls: displayedEntries,
+  };
+}
+
+function executedToolCallLabel(locale, key, vars = {}) {
+  return i18n.t(locale, 'section', key, vars) || key;
+}
+
+function executedToolCallOutputLabel(inventory, index, locale, waitCount) {
+  if (inventory.phase === 'exec') return executedToolCallLabel(locale, 'Exec output');
+  if (inventory.phase === 'wait') return `${executedToolCallLabel(locale, 'Wait output')} ${waitCount || 1}`;
+  return `${executedToolCallLabel(locale, 'Direct receipt')}${index ? ` ${index + 1}` : ''}`;
+}
+
+function executedToolCallBatchSummary(inventory, locale) {
+  const listLabel = executedToolCallLabel(
+    locale,
+    inventory.listCompleteness === 'complete' ? 'Complete list' : 'Partial list',
+  );
+  const nameLabel = executedToolCallLabel(
+    locale,
+    inventory.nameCompleteness === 'complete' ? 'Complete names' : 'Incomplete names',
+  );
+  const validCount = inventory.shownCount || 0;
+  const countLabel = validCount
+    ? executedToolCallLabel(locale, 'Valid attempts', { count: validCount })
+    : executedToolCallLabel(locale, 'No valid attempts confirmed');
+  const details = [listLabel, nameLabel, countLabel];
+  if ((inventory.recordedCount || 0) > validCount) {
+    details.push(executedToolCallLabel(locale, 'Recorded entries', { count: inventory.recordedCount }));
+  }
+  if (inventory.invalidEntries) {
+    details.push(executedToolCallLabel(locale, 'Malformed attempts omitted', { count: inventory.invalidEntries }));
+  }
+  if (inventory.uninspectedEntries) {
+    details.push(executedToolCallLabel(locale, 'Entries not inspected by detail bound', { count: inventory.uninspectedEntries }));
+  }
+  if (inventory.hostOmittedCalls) {
+    details.push(executedToolCallLabel(locale, 'Attempts omitted by recorded limit', { count: inventory.hostOmittedCalls }));
+  }
+  return details.join(' · ');
+}
+
+function executedToolCallEntrySummary(call, locale) {
+  const argumentsText = call.argumentCompleteness === 'truncated'
+    ? executedToolCallLabel(locale, call.arguments?.omittedCalls != null
+      ? 'Arguments omitted under whole-list limit ({maxBytes} bytes; original {originalBytes} bytes)'
+      : 'Arguments limited to {maxBytes} bytes (original {originalBytes} bytes)', {
+      maxBytes: call.arguments?.maxBytes ?? '?', originalBytes: call.arguments?.originalBytes ?? '?',
+    })
+    : executedToolCallLabel(locale, 'Arguments recorded');
+  const nameText = call.nameCompleteness === 'truncated'
+    ? executedToolCallLabel(locale, 'Tool name incomplete') : '';
+  const resultText = call.result
+    ? executedToolCallLabel(locale, 'Result evidence recorded')
+    : executedToolCallLabel(locale, 'No separately attributable result evidence');
+  const omittedText = call.arguments?.omittedCalls
+    ? executedToolCallLabel(locale, 'Attempts omitted by recorded limit', { count: call.arguments.omittedCalls }) : '';
+  return [nameText, argumentsText, omittedText, resultText].filter(Boolean).join(' · ');
+}
+
+function executedToolCallReadableSection(inventories, locale, omittedOutputs = 0) {
+  const entries = [];
+  let omittedCalls = 0;
+  let waitCount = 0;
+  for (const [index, inventory] of inventories.entries()) {
+    if (entries.length >= CODE_MODE_EXECUTION_INVENTORY_MAX_READABLE_ROWS - 1) {
+      omittedCalls += (inventory.calls || []).length;
+      continue;
+    }
+    const waitOrdinal = inventory.phase === 'wait'
+      ? (Number.isSafeInteger(inventory.waitIndex) && inventory.waitIndex > 0 ? inventory.waitIndex : waitCount + 1)
+      : 0;
+    if (inventory.phase === 'wait') waitCount = Math.max(waitCount, waitOrdinal);
+    const outputLabel = executedToolCallOutputLabel(inventory, index, locale, waitOrdinal);
+    entries.push({ key: outputLabel, value: executedToolCallBatchSummary(inventory, locale) });
+    for (const [callIndex, call] of (inventory.calls || []).entries()) {
+      if (entries.length >= CODE_MODE_EXECUTION_INVENTORY_MAX_READABLE_ROWS - 1) {
+        omittedCalls += (inventory.calls || []).length - callIndex;
+        break;
+      }
+      entries.push({
+        key: `${call.ordinal}. ${call.name || executedToolCallLabel(locale, 'Unnamed tool')}`,
+        value: executedToolCallEntrySummary(call, locale),
+      });
+    }
+  }
+  if (omittedOutputs || omittedCalls) {
+    const omittedDetails = [
+      ...(omittedOutputs ? [executedToolCallLabel(locale, 'Recorded outputs omitted', { count: omittedOutputs })] : []),
+      ...(omittedCalls ? [executedToolCallLabel(locale, 'Recorded attempts omitted', { count: omittedCalls })] : []),
+    ];
+    entries.push({
+      key: executedToolCallLabel(locale, 'Detail display limit'),
+      value: omittedDetails.join(' · '),
+    });
+  }
+  if (!entries.length) return null;
+  return {
+    purpose: 'result',
+    type: 'kv',
+    title: 'Attempted tools',
+    entries: entries.slice(0, CODE_MODE_EXECUTION_INVENTORY_MAX_READABLE_ROWS),
+  };
+}
+
+function collectExecutedToolCallInventories(records, expectedCellId = '') {
+  const source = Array.isArray(records) ? records : [];
+  const inventories = [];
+  let omittedOutputs = 0;
+  const scanLimit = Math.min(source.length, CODE_MODE_EXECUTION_INVENTORY_MAX_SCAN);
+  for (let index = 0; index < scanLimit; index += 1) {
+    const inventory = executedToolCallInventoryForRaw(source[index], expectedCellId);
+    if (!inventory) continue;
+    if (inventories.length < CODE_MODE_EXECUTION_INVENTORY_MAX_OUTPUTS) inventories.push(inventory);
+    else omittedOutputs += 1;
+  }
+  return { inventories, omittedOutputs };
+}
+
+function executedToolCallInventorySections(raws, expectedCellId = '', locale = 'en') {
+  const { inventories, omittedOutputs } = collectExecutedToolCallInventories(raws, expectedCellId);
+  if (!inventories.length) return [];
+  const readable = executedToolCallReadableSection(inventories, locale, omittedOutputs);
+  const value = inventories.length === 1 && !omittedOutputs
+    ? inventories[0] : { outputs: inventories, ...(omittedOutputs ? { outputsOmitted: omittedOutputs } : {}) };
+  return [
+    ...(readable ? [readable] : []),
+    { purpose: 'traceability', type: 'json', title: 'Recorded tool attempts', value },
+  ];
+}
+
+function extractCommandSections(raws, event, session = {}, locale = 'en') {
   const timelineSections = [];
   const inspectorSections = [];
+  inspectorSections.push(...executedToolCallInventorySections(raws, '', locale));
   const functionCall = raws.find((raw) => raw.recordType === 'response_item' && raw.payloadType === 'function_call');
   const functionOutput = raws.find((raw) => raw.recordType === 'response_item' && raw.payloadType === 'function_call_output');
   const execEnd = raws.find((raw) => raw.recordType === 'event_msg' && raw.payloadType === 'exec_command_end');
@@ -2740,7 +3024,7 @@ function extractCommandSections(raws, event, session = {}) {
   return { timelineSections, inspectorSections };
 }
 
-function extractPatchSections(raws, event, session = {}) {
+function extractPatchSections(raws, event, session = {}, locale = 'en') {
   const timelineSections = [];
   const inspectorSections = [];
   const customCall = raws.find((raw) => raw.recordType === 'response_item' && raw.payloadType === 'custom_tool_call');
@@ -2783,10 +3067,11 @@ function extractPatchSections(raws, event, session = {}) {
   if (!timelineSections.length && !inspectorSections.length) {
     inspectorSections.push(makeRawJsonSection('Unmodeled fields', logicalFallbackPayload(raws), false, 'fallback'));
   }
+  inspectorSections.push(...executedToolCallInventorySections(raws, '', locale));
   return { timelineSections, inspectorSections };
 }
 
-function extractJsReplSections(raws, event) {
+function extractJsReplSections(raws, event, locale = 'en') {
   const timelineSections = [];
   const inspectorSections = [];
   const customCall = raws.find((raw) => raw.recordType === 'response_item' && raw.payloadType === 'custom_tool_call');
@@ -2807,6 +3092,7 @@ function extractJsReplSections(raws, event) {
   if (!timelineSections.length && !inspectorSections.length) {
     inspectorSections.push(makeRawJsonSection('Unmodeled fields', logicalFallbackPayload(raws), false, 'fallback'));
   }
+  inspectorSections.push(...executedToolCallInventorySections(raws, '', locale));
   return { timelineSections, inspectorSections };
 }
 
@@ -2838,9 +3124,10 @@ function toolDetailValues(raws) {
   return { requestValue, responseValue };
 }
 
-function extractToolSections(raws, event) {
+function extractToolSections(raws, event, locale = 'en') {
   const sections = [];
   sections.push(...recordedTruncationSections(raws));
+  sections.push(...executedToolCallInventorySections(raws, '', locale));
   const { requestValue, responseValue } = toolDetailValues(raws);
 
   maybePushKvSection(sections, 'Tool context', [
@@ -2967,8 +3254,8 @@ function goalSection(raws, event, requestValue, responseValue, snapshotOverride 
   return sections;
 }
 
-function extractGoalSections(raws, event) {
-  const toolInspectorSections = sanitizeToolInspectorSections(extractToolSections(raws, event));
+function extractGoalSections(raws, event, locale = 'en') {
+  const toolInspectorSections = sanitizeToolInspectorSections(extractToolSections(raws, event, locale));
   const { requestValue, responseValue } = toolDetailValues(raws);
   const snapshotRaw = raws.find((raw) => raw.recordType === 'event_msg' && raw.payloadType === 'thread_goal_updated');
   const normalizedSnapshot = goalSnapshotFromRaw(snapshotRaw);
@@ -3512,8 +3799,8 @@ function pushMcpResponseSummary(sections, responseValue) {
   maybePushCodeSection(sections, 'Response summary', stringifyValue(summarized), typeof summarized === 'object' ? 'json' : 'text', 'result');
 }
 
-function extractMcpSections(raws, event) {
-  const toolInspectorSections = extractToolSections(raws, event);
+function extractMcpSections(raws, event, locale = 'en') {
+  const toolInspectorSections = extractToolSections(raws, event, locale);
   const { requestValue, responseValue } = toolDetailValues(raws);
   const timelineSections = [];
   pushMcpRequestSummary(timelineSections, event, requestValue);
@@ -3546,8 +3833,8 @@ function sanitizeToolInspectorSections(sections, imagePreview = null) {
   }));
 }
 
-function extractToolOperationSections(raws, event) {
-  const toolInspectorSections = extractToolSections(raws, event);
+function extractToolOperationSections(raws, event, locale = 'en') {
+  const toolInspectorSections = extractToolSections(raws, event, locale);
   const { requestValue, responseValue } = toolDetailValues(raws);
   const timelineSections = [];
   const terminalCall = backgroundTerminalCall(raws, event);
@@ -3615,8 +3902,8 @@ function updatePlanSection(requestValue) {
   };
 }
 
-function extractUpdatePlanSections(raws, event) {
-  const toolInspectorSections = extractToolSections(raws, event);
+function extractUpdatePlanSections(raws, event, locale = 'en') {
+  const toolInspectorSections = extractToolSections(raws, event, locale);
   const { requestValue, responseValue } = toolDetailValues(raws);
   const timelineSections = [];
   const planUpdate = updatePlanSection(requestValue);
@@ -3889,6 +4176,50 @@ function backgroundTerminalResultSections(value) {
   return sections;
 }
 
+function codeModeAttemptInventorySection(operation, phases, rawById, locale = 'en') {
+  const outputs = [];
+  const sourcePhases = Array.isArray(phases) ? phases : [];
+  let outputsOmitted = 0;
+  let waitPhaseCount = 0;
+  const scanLimit = Math.min(sourcePhases.length, CODE_MODE_EXECUTION_INVENTORY_MAX_SCAN);
+  for (let phaseIndex = 0; phaseIndex < scanLimit; phaseIndex += 1) {
+    const phase = sourcePhases[phaseIndex];
+    const phaseKind = String(phase.kind || '');
+    if (phaseKind === 'wait') waitPhaseCount += 1;
+    const outputRaw = rawById.get(phase.outputRef?.rawId);
+    const inventory = outputRaw
+      ? executedToolCallInventoryForRaw(outputRaw, String(operation?.outerCallId || ''))
+      : null;
+    if (!inventory) continue;
+    if (outputs.length >= CODE_MODE_EXECUTION_INVENTORY_MAX_OUTPUTS) {
+      outputsOmitted += 1;
+      continue;
+    }
+    outputs.push({
+      phaseIndex,
+      phase: phaseKind,
+      ...(phaseKind === 'wait' ? { waitIndex: waitPhaseCount } : {}),
+      callId: String(phase.callId || ''),
+      ...inventory,
+    });
+  }
+  if (!outputs.length) return null;
+  const readable = executedToolCallReadableSection(outputs, locale, outputsOmitted);
+  return [
+    ...(readable ? [readable] : []),
+    {
+      purpose: 'traceability',
+      type: 'json',
+      title: 'Recorded tool attempts',
+      value: {
+        cellId: String(operation?.outerCallId || ''),
+        outputs,
+        ...(outputsOmitted ? { outputsOmitted } : {}),
+      },
+    },
+  ];
+}
+
 function codeModeToolProjectionSection(call, session = {}) {
   const toolName = String(call?.toolName || '');
   const requestValue = call?.requestValue;
@@ -4003,10 +4334,13 @@ function extractWebSearchSections(raws, event) {
   return { timelineSections, inspectorSections };
 }
 
-function extractProtocolDetailSections(event, raws) {
+function extractProtocolDetailSections(event, raws, locale = 'en') {
   const timelineSections = [];
   const inspectorSections = [];
   const primary = raws[0];
+  if (event.subtype === 'tool_search_output') {
+    inspectorSections.push(...executedToolCallInventorySections(raws, '', locale));
+  }
   if (event.subtype === 'additional_tools' && primary.recordType === 'response_item') {
     const summary = additionalToolsSummary(primary.parsed?.payload);
     if (!summary.valid) {
@@ -4090,8 +4424,8 @@ function extractProtocolDetailSections(event, raws) {
   return { timelineSections, inspectorSections };
 }
 
-function extractProtocolSections(event, raws) {
-  const detail = extractProtocolDetailSections(event, raws);
+function extractProtocolSections(event, raws, locale = 'en') {
+  const detail = extractProtocolDetailSections(event, raws, locale);
   return [...detail.timelineSections, ...detail.inspectorSections];
 }
 
@@ -4144,7 +4478,7 @@ function rawConversationRole(raw) {
   return '';
 }
 
-function rawToolSections(raw, relatedEvent, session = {}) {
+function rawToolSections(raw, relatedEvent, session = {}, locale = 'en') {
   const sections = [];
   const omitPayloadKeys = [];
   const typed = codexMessageEvidence.semanticRaw(raw);
@@ -4153,6 +4487,7 @@ function rawToolSections(raw, relatedEvent, session = {}) {
     return { sections: [...detail.timelineSections, ...detail.inspectorSections], omitPayloadKeys };
   }
   sections.push(...recordedTruncationSections([raw]));
+  sections.push(...executedToolCallInventorySections([raw], '', locale));
   const namespace = raw.parsed?.payload?.namespace;
   const nativeToolName = namespace == null || namespace === '' || namespace === 'functions'
     ? raw.toolName || relatedEvent?.toolName || relatedEvent?.subtype || '' : '';
@@ -4312,6 +4647,7 @@ const codexDetailBuilder = createCodexDetailBuilder({
   },
   codeMode: {
     codeModeAssociableOutputFragments,
+    codeModeAttemptInventorySection,
     codeModeDisplayOutputText,
     codeModeExecSource,
     codeModeOutputText,

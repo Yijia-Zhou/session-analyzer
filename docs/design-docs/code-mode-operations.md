@@ -30,6 +30,10 @@ Upstream runtime identity is richer than the ordinary rollout. At runtime, Codex
 
 ## Goals and constraints / 目标与约束
 
+**Reading a recorded execution inventory.** A source declaration identifies a requested tool. A host inventory on a persisted output identifies recorded attempts in order, including repeated names. Read each inventory in its owning exec, wait or direct receipt. A complete name list may contain truncated arguments. A host omission marker can summarize several calls in one remaining entry. Result-source or connector metadata belongs to its recorded entry and cannot establish the individual tool's success by itself. The outer operation keeps its own lifecycle and count. [Pinned writer evidence](../research/codex-0172/operations.md) / **阅读已记录的执行清单。** 源码声明给出请求的工具，持久化输出中的宿主清单按顺序记录执行尝试，包括同名多次尝试。按所属 exec、wait 或直接调用回执阅读每批清单。工具名称齐全时，参数仍可能被截断；宿主省略标记可将多次尝试压缩为一条记录。结果来源或连接器元数据归属于该条目，单凭它们无法确定该工具是否成功。外层操作保留自己的生命周期和计数。
+
+The pinned writer can attach an inventory to function, custom and tool-search outputs. A patch or JS REPL receipt belongs to its existing operation. A standalone `tool_search_output` exposes the inventory through its Protocol event and physical Raw row. See `core/src/tools/executed_tool_calls.rs:1092–1145` and `protocol/src/models.rs:1331–1344` in `rust-v0.172.0`. / 固定版本 writer 可将清单附在函数、自定义工具和工具搜索的输出上。补丁或 JS REPL 的回执归原操作所有。独立的 `tool_search_output` 在所属 Protocol 事件及物理 Raw 行展示清单。依据为 `rust-v0.172.0` 上述两处源码。
+
 - Reconstruct one Code Mode Operation from its outer exec call/output, optional cell, and wait chain before choosing its final timeline presentation. / 在选择最终时间线呈现方式前，先从外层 exec 调用/输出、可选 cell 和 wait 链重建一个 Code Mode 操作。
 - Preserve all source traceability without copying nested activity raw references into the operation. / 保留全部来源可追溯性，同时不把嵌套活动的原始引用复制进操作。
 - Keep Observed Nested Activity as independently inspectable Logical Events with their existing kinds and evidence-backed statuses. / 让已观测嵌套活动继续作为可独立检查的逻辑事件，并保留现有 kind 和有证据支持的状态。

@@ -26,6 +26,7 @@ const {
   makeCodeModeCodexHome,
   makeContextCodeModeCodexHome,
   makeCodeModeSearchPreviewCodexHome,
+  openWave1bM2App,
 } = require('./browser-helpers');
 
 async function captureTerminalPresentation(page, name) {
@@ -113,6 +114,40 @@ async function makeSingleLineRawCodeModeCodexHome(t) {
   await fsp.writeFile(file, rows.map((row) => JSON.stringify(row)).join('\n') + '\n', 'utf8');
   t.after(() => fsp.rm(codexHome, { recursive: true, force: true }));
   return { codexHome, repoRoot: rawRepoRoot };
+}
+
+async function makeExecutionInventoryCodeModeCodexHome(t) {
+  const codexHome = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-analyzer-browser-code-mode-inventory-'));
+  const inventoryRepoRoot = path.join(codexHome, 'repo');
+  const sessionId = 'c1c1c1c1-c1c1-41c1-81c1-c1c1c1c1c1c1';
+  const dir = path.join(codexHome, 'sessions', '2026', '11', '26');
+  const file = path.join(dir, `rollout-2026-11-26T09-00-00-${sessionId}.jsonl`);
+  const source = "const declared = await tools.update_plan({ explanation: 'declared request', plan: [] }); text(declared);";
+  const rows = [
+    { timestamp: '2026-11-26T01:00:00.000Z', type: 'session_meta', payload: { id: sessionId, cwd: inventoryRepoRoot } },
+    { timestamp: '2026-11-26T01:00:01.000Z', type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Inspect recorded Code Mode attempts.' }] } },
+    { timestamp: '2026-11-26T01:00:02.000Z', type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'exec-browser-inventory', turn_id: 'turn-browser-inventory', input: source } },
+    { timestamp: '2026-11-26T01:00:03.000Z', type: 'response_item', payload: {
+      type: 'custom_tool_call_output', call_id: 'exec-browser-inventory', turn_id: 'turn-browser-inventory',
+      output: 'Script completed\nOutput:\n{"ok":true}',
+      internal_chat_message_metadata_passthrough: {
+        cell_id: 'exec-browser-inventory',
+        executed_tool_calls: [
+          {
+            name: 'update_plan', arguments: { _codex_executed_tool_call_truncated: { original_bytes: 2, max_bytes: 4000, omitted_calls: 2 } },
+            tool_result_sources: [{ type: 'resource_link', id: 'browser-result-1' }],
+            tool_result_metadata: { isError: false, note: 'host-recorded result evidence' },
+          },
+        ],
+        tool_calls_complete: true,
+      },
+    } },
+  ];
+  await fsp.mkdir(inventoryRepoRoot, { recursive: true });
+  await fsp.mkdir(dir, { recursive: true });
+  await fsp.writeFile(file, `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8');
+  t.after(() => fsp.rm(codexHome, { recursive: true, force: true }));
+  return { codexHome, repoRoot: inventoryRepoRoot, sessionId };
 }
 
 async function makeAdaptiveCodeModeCodexHome(t) {
@@ -460,6 +495,49 @@ test('browser single-tool Code Mode keeps native request and operation output pr
     assert.match(await card.textContent(), /wait_agent/);
     assert.equal(await card.count(), 1);
   }
+});
+
+test('browser Code Mode shows declared source and readable recorded attempts without changing Main cards', async (t) => {
+  const fixture = await makeExecutionInventoryCodeModeCodexHome(t);
+  const index = await buildIndex({ repoRoot: fixture.repoRoot, codexHome: fixture.codexHome });
+  const session = await materializeIndexedSession(index, fixture.sessionId);
+  const operation = session.logicalEvents.find((event) => event.kind === 'code_mode_operation');
+  assert.ok(operation, 'fixture should create one Code Mode operation');
+
+  async function inspectInventoryInLocale(locale) {
+    const { page } = await openWave1bM2App(t, index, { locale });
+    const cards = page.locator('#timeline .event[data-event-id]');
+    const initialCardCount = await cards.count();
+    assert.equal(initialCardCount, 2, 'the user message and one operation should be the only Main cards');
+    const event = page.locator(`#timeline .event[data-event-id="${operation.id}"]`);
+    assert.equal(await event.count(), 1);
+    const collapsedText = await event.textContent();
+    assert.doesNotMatch(collapsedText, /Attempted tools|result evidence recorded|尝试的工具|已记录结果证据/u);
+
+    await event.click();
+    await waitForDetailView(page, 'inspector');
+    await page.waitForSelector('#detail .inspectorDetailBody');
+    const source = page.locator('#detail .codeModeSource');
+    assert.equal(await source.count(), 1, `${locale}: declared source is available on the expanded surface`);
+    assert.match(await source.textContent(), /tools\.update_plan/u);
+
+    const expectedTitle = locale === 'zh-CN' ? '尝试的工具' : 'Attempted tools';
+    const attempts = page.locator('#detail .kvWrap').filter({ hasText: expectedTitle });
+    await attempts.waitFor();
+    const attemptsText = await attempts.textContent();
+    if (locale === 'zh-CN') {
+      assert.match(attemptsText, /执行输出.*部分清单.*名称完整.*已确认 1 次尝试.*记录上限省略了 2 次尝试/s);
+      assert.match(attemptsText, /1\. update_plan.*清单达到大小限制，未保留参数.*已记录结果证据/s);
+    } else {
+      assert.match(attemptsText, /Exec output.*partial list.*complete names.*1 valid attempt\b.*2 attempts omitted by recorded limit/s);
+      assert.match(attemptsText, /1\. update_plan.*arguments omitted under whole-list limit.*result evidence recorded/s);
+    }
+    assert.doesNotMatch(attemptsText, /cellId|rawId|inventoryCompleteness/u);
+    assert.equal(await cards.count(), initialCardCount, `${locale}: opening the inspector must not add or remove Main cards`);
+  }
+
+  await inspectInventoryInLocale('en');
+  await inspectInventoryInLocale('zh-CN');
 });
 
 test('browser Code Mode projects direct write_stdin emissions as terminal requests without native origin relation', async (t) => {
