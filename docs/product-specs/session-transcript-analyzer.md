@@ -2,6 +2,8 @@
 
 ### Reading Codex 0.172 sessions / 阅读 Codex 0.172 会话
 
+A host-confirmed delivery is identified on its existing assistant message. When the full body survives, the reader shows the recorded text. When only an excerpt survives, it is labeled and searchable in Main and History. If no excerpt survives, the reader shows that the body is unavailable. Confirmation refers to the host's send operation. / 宿主确认发送的消息在原助手消息上标明交付状态。正文完整时显示已记录的文本；仅保留节选时标明其来源，可在 Main 和 History 中检索。没有节选时显示正文不可用。交付确认的依据是宿主的发送操作。
+
 The Session header lists attached children under a collapsed disclosure. Each link shows the child's title and either Side Chat or Attached Thread. Following the link and returning restores the selected event. The child shows its recorded parent ID when the current list cannot open it. Subagent delegation keeps its existing navigation. / 会话头中的附属线程列表默认收起。每个链接列出子会话标题，并区分旁聊与通用附属线程。打开链接后返回可恢复原先选中的事件。当前列表无法打开父会话时，子会话仍显示已记录的父级 ID。子代理沿用现有委派导航。
 
 An environment-qualified tool request keeps its recorded name in Main and search, including when it shares a short name with a native command or agent tool. A request with no result is incomplete. An ordinary output records that the call returned. Matching MCP terminals establish success or failure when their outcomes agree. If the typed and legacy terminals disagree, each stays individually searchable in Protocol with its own Raw reference. / 环境限定工具请求在 Main 和搜索中保留限定名称，即使它与原生命令或 agent 工具同名。只有请求时显示未完成，普通输出表示调用已返回。匹配的 MCP 终态可判定成功或失败。若带类型终态与旧式终态结论冲突，两条记录分别保留在 Protocol 中，可独立搜索并回查对应的 Raw。

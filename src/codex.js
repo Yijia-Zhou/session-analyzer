@@ -48,6 +48,7 @@ const codexMessageEvidence = {
   ...require('./codex-async-message'),
   ...require('./codex-attachments'),
   ...require('./codex-external-input'),
+  ...require('./codex-delivered-message'),
 };
 const fsPath = require('./shared/fs-path');
 const {
@@ -4835,6 +4836,9 @@ function compactCodexRawEvent(raw) {
     rawIndex: compactInteger(raw.rawIndex),
     sourceClientVersion: compactString(raw.sourceClientVersion),
   };
+  if (raw.deliveredAssistantMessage) {
+    compact.deliveredAssistantMessage = codexMessageEvidence.compactDeliveredAssistantMessage(raw.deliveredAssistantMessage);
+  }
   if (typeof raw.sessionMetaId === 'string' && raw.sessionMetaId) compact.sessionMetaId = raw.sessionMetaId;
   const asyncMessage = asyncMessageMetadata(raw.asyncMessage);
   if (asyncMessage) compact.asyncMessage = asyncMessage;
@@ -4862,7 +4866,7 @@ const COMPACT_RAW_KEYS = new Set([
   'rawId', 'rawIndex', 'recordType', 'reviewLifecyclePhase', 'reviewThreadId', 'role',
   'searchText', 'sessionId', 'sessionMetaId', 'source', 'sourceClientVersion', 'sourceKind',
   'sourceLineDigest', 'sourceLocator', 'status', 'stderr', 'stdout', 'threadName', 'timestamp',
-  'toolName', 'touchedFiles', 'turnId', 'typeKey',
+  'toolName', 'touchedFiles', 'turnId', 'typeKey', 'deliveredAssistantMessage',
 ]);
 const COMPACT_RAW_STRING_FIELDS = [
   'aggregatedOutput', 'callId', 'canonicalType', 'commandText', 'messageText', 'output',
@@ -4884,7 +4888,7 @@ const COMPACT_LOGICAL_KEYS = new Set([
   'cacheObservation', 'channels', 'codeModeOperation', 'hasLongOutput', 'hasReadableReasoning', 'id', 'kind', 'label', 'layer',
   'outputStats', 'preview', 'rawRefs', 'role', 'schemaVersion', 'searchText', 'severity',
   'source', 'sourceKind', 'sourceLocator', 'status', 'subtype', 'tags', 'timestamp',
-  'tokenUsage', 'toolName', 'touchedFiles', 'turnId', 'usageLimits',
+  'tokenUsage', 'toolName', 'touchedFiles', 'turnId', 'usageLimits', 'deliveredAssistantMessage',
 ]);
 const COMPACT_LOGICAL_STRING_FIELDS = [
   'id', 'kind', 'label', 'layer', 'preview', 'role', 'searchText', 'severity', 'sourceKind',
@@ -4937,6 +4941,8 @@ function isReusableCompactRaw(raw) {
     && COMPACT_RAW_STRING_FIELDS.every((key) => typeof raw[key] === 'string')
     && raw.sourceKind === CODEX_SOURCE_KIND
     && (raw.asyncMessage === undefined || isReusableAsyncMessage(raw.asyncMessage))
+    && (raw.deliveredAssistantMessage === undefined
+      || codexMessageEvidence.isReusableDeliveredAssistantMessage(raw.deliveredAssistantMessage))
     && (raw.historyFacts === undefined || validHistoryFacts(raw.historyFacts))
     && (raw.turnLineageFact === undefined || validTurnLineageFact(raw.turnLineageFact))
     && (raw.configurationFact === undefined || validConfigurationFact(raw.configurationFact))
@@ -4987,6 +4993,8 @@ function isReusableCompactLogicalEvent(event) {
     && Object.keys(event).every((key) => COMPACT_LOGICAL_KEYS.has(key))
     && COMPACT_LOGICAL_STRING_FIELDS.every((key) => typeof event[key] === 'string')
     && (event.asyncMessage === undefined || isReusableAsyncMessage(event.asyncMessage))
+    && (event.deliveredAssistantMessage === undefined
+      || codexMessageEvidence.isReusableDeliveredAssistantMessage(event.deliveredAssistantMessage))
     && (event.historyFacts === undefined || validHistoryFacts(event.historyFacts))
     && Array.isArray(event.rawRefs)
     && event.rawRefs.every(isReusableCompactRawRef)

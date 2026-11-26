@@ -25,6 +25,8 @@ function createCodexLogicalBuilder(deps) {
     asyncMessageIdentityMatches,
     asyncMessageSearchText,
     summarizeCodexAttachments,
+    CODEX_DELIVERY_LABEL = 'Delivered assistant message',
+    compactDeliveredAssistantMessage = (value) => value,
   } = deps.messages;
   const {
     envelope,
@@ -152,6 +154,9 @@ function createCodexLogicalBuilder(deps) {
       tags: sanitizeLogicalEnvelopeValue(fields.tags || []),
       source: rawRefs[0] || fields.source,
       sourceLocator: rawRefs[0]?.sourceLocator || fields.sourceLocator || null,
+      ...(fields.deliveredAssistantMessage
+        ? { deliveredAssistantMessage: sanitizeLogicalEnvelopeValue(fields.deliveredAssistantMessage) }
+        : {}),
     };
   }
 
@@ -909,8 +914,13 @@ function createCodexLogicalBuilder(deps) {
     const asyncMessage = raws.map(asyncAgentMessageFromRaw).find(Boolean) || null;
     const asyncPayload = asyncMessage
       ? raws.find((raw) => asyncAgentMessageFromRaw(raw))?.parsed?.payload : null;
+    const deliveredAssistantMessage = raws.map((raw) => raw.deliveredAssistantMessage).find(Boolean) || null;
     const attachmentSummary = attachmentSummaryForRawList(raws)[0] || null;
     const attachmentPreview = attachmentSummary?.previewText || '';
+    const deliveredIncomplete = deliveredAssistantMessage?.complete === false;
+    const deliveryPreview = deliveredIncomplete
+      ? deliveredAssistantMessage.excerpt
+      : '';
     const event = createLogicalEvent({
       id,
       timestamp: raws[0].timestamp,
@@ -919,15 +929,25 @@ function createCodexLogicalBuilder(deps) {
       subtype: kind,
       layer: 'main',
       role,
-      label: asyncMessage ? 'Asynchronous message' : role === 'user' ? 'User message' : 'Assistant message',
-      preview: truncate([text, attachmentPreview].filter(Boolean).join(' · ')),
+      label: asyncMessage
+        ? 'Asynchronous message'
+        : deliveredAssistantMessage
+          ? CODEX_DELIVERY_LABEL
+          : role === 'user' ? 'User message' : 'Assistant message',
+      preview: truncate([deliveredIncomplete ? deliveryPreview : (deliveryPreview || text), attachmentPreview]
+        .filter(Boolean).join(' · ')),
       // Preserve the established async occurrence domain (question projection
       // plus message body) while both projections now carry complete text.
       searchText: asyncMessage
         ? [codexAsyncSearchText(asyncPayload) || asyncMessageSearchText(asyncMessage),
           codexAsyncMessageText(asyncPayload) || text, attachmentPreview].filter(Boolean).join('\n')
-        : raws.reduce((parts, raw) => addUncoveredTextPart(parts, raw.searchText || raw.messageText), []).join('\n')
+        : deliveredIncomplete
+          ? [deliveredAssistantMessage.excerpt, attachmentPreview].filter(Boolean).join('\n')
+          : raws.reduce((parts, raw) => addUncoveredTextPart(parts, raw.searchText || raw.messageText), []).join('\n')
           || [text, attachmentPreview].filter(Boolean).join('\n'),
+      deliveredAssistantMessage: deliveredAssistantMessage
+        ? compactDeliveredAssistantMessage(deliveredAssistantMessage)
+        : null,
       severity: 'normal',
       status: '',
       rawRefs: raws.map(rawRef),
@@ -1750,7 +1770,11 @@ function createCodexLogicalBuilder(deps) {
           consumed.add(raw.rawId);
           continue;
         }
-        if (raw.messageText.startsWith('<proposed_plan>')) {
+        // A host-confirmed complete delivery is still an ordinary assistant
+        // message even when its literal body happens to use the plan wrapper.
+        // Only unproven assistant text may enter the proposed-plan adapter.
+        if (raw.deliveredAssistantMessage?.complete !== true
+            && raw.messageText.startsWith('<proposed_plan>')) {
           logicalEvents.push(buildPlanArtifact(raw, null, raw.messageText));
           consumed.add(raw.rawId);
           continue;
@@ -1783,7 +1807,9 @@ function createCodexLogicalBuilder(deps) {
       }
 
       if (raw.recordType === 'event_msg' && raw.payloadType === 'item_completed' && raw.parsed.payload?.item?.type === 'Plan') {
-        if (next && next.recordType === 'response_item' && next.payloadType === 'message' && next.role === 'assistant' && next.messageText.startsWith('<proposed_plan>')) {
+        if (next && next.recordType === 'response_item' && next.payloadType === 'message' && next.role === 'assistant'
+            && next.deliveredAssistantMessage?.complete !== true
+            && next.messageText.startsWith('<proposed_plan>')) {
           logicalEvents.push(buildPlanArtifact(raw, next, next.messageText));
           consumed.add(raw.rawId);
           consumed.add(next.rawId);

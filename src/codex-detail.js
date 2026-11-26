@@ -3,7 +3,14 @@
 function createCodexDetailBuilder(deps) {
   const { semanticRaw = (raw) => raw } = deps.messages;
   const { historyFacts = () => null, resolveHistoryReference = () => null, historyOwner = () => '' } = deps.messages;
-  const { externalToolInputFromRaw, asyncAgentMessageFromRaw, summarizeCodexAttachments } = deps.messages;
+  const {
+    externalToolInputFromRaw,
+    asyncAgentMessageFromRaw,
+    summarizeCodexAttachments,
+    CODEX_DELIVERY_CONFIRMED_TEXT = 'Host confirmed sending this message.',
+    CODEX_DELIVERY_NO_EXCERPT_TEXT = 'Host confirmed sending this message. The full body was not retained.',
+    CODEX_DELIVERY_PARTIAL_TEXT = 'Host confirmed sending this message. Only an excerpt was retained.',
+  } = deps.messages;
   const {
     envelope,
     sourceTrace,
@@ -229,9 +236,17 @@ function createCodexDetailBuilder(deps) {
         const frameText = facts?.type === 'frame' ? raws[0]?.searchText : null;
         const edgeChars = 16_000;
         const shortened = typeof frameText === 'string' && frameText.length > 2 * edgeChars;
+        const delivered = event.deliveredAssistantMessage
+          || raws.map((raw) => raw.deliveredAssistantMessage).find(Boolean)
+          || null;
+        const deliveredIncomplete = delivered?.complete === false;
         // Hydration can recover text beyond the index preview. Bound markdown rendering
         // for large recordings and give the reader the exact Raw route to the middle.
-        const sections = typeof frameText === 'string' && frameText.length > edgeChars
+        // An incomplete delivery's physical body is a writer placeholder, so
+        // construct its user-facing sections explicitly instead of first
+        // rendering that placeholder and trying to filter it back out.
+        const sections = deliveredIncomplete ? []
+          : typeof frameText === 'string' && frameText.length > edgeChars
           ? extractConversationSections([{ ...raws[0], messageText: shortened
             ? frameText.slice(0, edgeChars).replace(/[\uD800-\uDBFF]$/u, '') + '\n…\n'
               + frameText.slice(-edgeChars).replace(/^[\uDC00-\uDFFF]/u, '') : frameText }])
@@ -251,6 +266,25 @@ function createCodexDetailBuilder(deps) {
               { key: 'Title', value: question.title },
               ...(question.options || []).map((option) => ({ key: 'Option', value: option })),
             ], 'content');
+          }
+        }
+        if (delivered && delivered.complete === true) {
+          sections.push(makeNoticeSection(
+            'Delivery status',
+            CODEX_DELIVERY_CONFIRMED_TEXT,
+            'info',
+            'fallback',
+          ));
+        } else if (delivered) {
+          const excerpt = raws.map((raw) => raw.deliveredAssistantMessage?.excerpt).find(Boolean) || '';
+          sections.push(makeNoticeSection(
+            'Delivery status',
+            excerpt ? CODEX_DELIVERY_PARTIAL_TEXT : CODEX_DELIVERY_NO_EXCERPT_TEXT,
+            'info',
+            'fallback',
+          ));
+          if (excerpt) {
+            maybePushMarkdownSection(sections, 'Delivered excerpt', excerpt, 'content');
           }
         }
         return {

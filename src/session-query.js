@@ -467,6 +467,10 @@ function createSessionQuery(options = {}) {
     const eventSourceKind = validateCanonicalLogicalEventShape(event, expectedSourceKind);
     const hasSearchHit = q ? eventHasSearchHit(event, q) : false;
     const presentationContext = presentationContexts?.get(event.id);
+    const preview = event.deliveredAssistantMessage?.complete === false
+      && !event.deliveredAssistantMessage.excerpt
+      ? i18n.sectionTitle('Host confirmed sending this message. The full body was not retained.', locale)
+      : event.preview;
     return sanitizeLogicalEventDto({
       id: event.id,
       schemaVersion: event.schemaVersion,
@@ -480,7 +484,7 @@ function createSessionQuery(options = {}) {
       layer: event.layer,
       role: event.role,
       label: localizedLogicalLabel(event, locale),
-      preview: event.preview,
+      preview,
       severity: event.severity,
       status: event.status,
       toolName: event.toolName,
