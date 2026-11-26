@@ -6791,13 +6791,31 @@ function readingScopeKey() {
 }
 
 function renderSessionReadingRelations(session) {
-  const parentId = session.parentSessionInferred ? '' : session.parentSessionId || session.forkedFromSessionId;
-  const parent = parentId && state.sessions.find((item) => item.id === parentId && item.sourceKind === session.sourceKind);
-  const siblings = parent ? state.sessions.filter((item) => item.id !== session.id && !item.parentSessionInferred
-    && item.sourceKind === session.sourceKind && (item.parentSessionId || item.forkedFromSessionId) === parentId) : [];
-  if (!parent) return '';
-  const button = (item) => `<button class="smallBtn" type="button" data-reading-session="${escapeHtml(item.id)}" data-reading-scope="${escapeHtml(readingScopeKey())}">${escapeHtml(shortSessionTitle(item.title) || shortId(item.id))}</button>`;
-  return `<nav class="sessionReadingRelations" aria-label="${escapeHtml(t('sessionReadingRelations'))}">${button(parent)}<span aria-current="page"> / ${escapeHtml(shortSessionTitle(session.title) || shortId(session.id))}</span>${siblings.length ? `<details><summary>${escapeHtml(t('sessionSiblings'))}</summary>${siblings.map(button).join('')}</details>` : ''}</nav>`;
+  const peers = state.sessions.filter(item => item.sourceKind === session.sourceKind);
+  const byId = new Map();
+  for (const item of peers) byId.set(item.id, byId.has(item.id) ? null : item);
+  const readingParent = item => (!item.parentSessionInferred && item.parentSessionId)
+    || (item.attachedThread ? item.attachedThread.parentSessionId : !item.parentSessionInferred && item.forkedFromSessionId);
+  const parentId = readingParent(session);
+  const parent = parentId && byId.get(parentId);
+  const attached = session.attachedThread;
+  const children = peers.filter(item => item.attachedThread?.parentSessionId === session.id && byId.get(item.id));
+  if (!parent && !attached && !children.length) return '';
+  const label = item => {
+    const title = shortSessionTitle(item.title) || shortId(item.id);
+    return item.attachedThread ? `${t(item.attachedThread.kind === 'tui_side_chat' ? 'sideChat' : 'attachedThread')} · ${title}` : title;
+  };
+  const button = (item, caption = label(item)) => `<button class="smallBtn" type="button" data-reading-session="${escapeHtml(item.id)}" data-reading-scope="${escapeHtml(readingScopeKey())}">${escapeHtml(caption)}</button>`;
+  const group = (key, items) => items.length ? `<details><summary>${escapeHtml(t(key))}</summary>${items.map(item => button(item)).join('')}</details>` : '';
+  const siblings = parent ? peers.filter(item => item.id !== session.id && byId.get(item.id) && readingParent(item) === parentId) : [];
+  let path = parent ? `${button(parent)} / ` : '';
+  if (parent || attached) path += `<span aria-current="page">${escapeHtml(label(session))}</span>`;
+  if (attached?.parentSessionId && (!parent || parentId !== attached.parentSessionId)) {
+    const target = byId.get(attached.parentSessionId);
+    path += target ? button(target, t('attachmentParent', { title: label(target) }))
+      : `<span>${escapeHtml(t('recordedAttachmentParent', { id: attached.parentSessionId }))}</span>`;
+  }
+  return `<nav class="sessionReadingRelations" aria-label="${escapeHtml(t('sessionReadingRelations'))}">${path}${group('sessionSiblings', siblings)}${group('attachedThreads', children)}</nav>`;
 }
 
 function rememberReadingPosition(position) {

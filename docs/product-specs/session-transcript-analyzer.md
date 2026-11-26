@@ -2,6 +2,8 @@
 
 ### Reading Codex 0.172 sessions / 阅读 Codex 0.172 会话
 
+The Session header lists attached children under a collapsed disclosure. Each link shows the child's title and either Side Chat or Attached Thread. Following the link and returning restores the selected event. The child shows its recorded parent ID when the current list cannot open it. Subagent delegation keeps its existing navigation. / 会话头中的附属线程列表默认收起。每个链接列出子会话标题，并区分旁聊与通用附属线程。打开链接后返回可恢复原先选中的事件。当前列表无法打开父会话时，子会话仍显示已记录的父级 ID。子代理沿用现有委派导航。
+
 An environment-qualified tool request keeps its recorded name in Main and search, including when it shares a short name with a native command or agent tool. A request with no result is incomplete. An ordinary output records that the call returned. Matching MCP terminals establish success or failure when their outcomes agree. If the typed and legacy terminals disagree, each stays individually searchable in Protocol with its own Raw reference. / 环境限定工具请求在 Main 和搜索中保留限定名称，即使它与原生命令或 agent 工具同名。只有请求时显示未完成，普通输出表示调用已返回。匹配的 MCP 终态可判定成功或失败。若带类型终态与旧式终态结论冲突，两条记录分别保留在 Protocol 中，可独立搜索并回查对应的 Raw。
 
 When a call ID belongs to an environment-qualified request, a receipt naming a different tool or namespace stays searchable in Protocol. An identified MCP or dynamic decline appears as `declined` even without an output. A verified failure remains visible on its request when another environment or the other call channel has records with that ID. A collaboration event with a conflicting sender or a receiver outside the request's declared thread IDs keeps its own Protocol entry. / 对环境限定请求的调用 ID，显式指向另一工具或命名空间的回执可在 Protocol 中独立检索。已核实归属的 MCP 或动态调用拒绝记录即使没有输出也显示为 `declined`。其他环境或另一调用通道复用该 ID 时，已核实的失败仍显示在对应请求上。协作事件的发送线程冲突，或接收线程超出请求明确指定的线程范围时，该事件独立保留在 Protocol。

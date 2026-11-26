@@ -13,10 +13,10 @@ async function fixture(t) {
   const repo = path.join(home, 'repo');
   await fs.mkdir(repo);
   await fs.mkdir(path.join(home, 'sessions'));
-  async function write(id, metadata = {}, text = 'child implementation') {
+  async function write(id, metadata = {}, text = 'child implementation', filename = `${id}.jsonl`) {
     const rows = [{ type: 'session_meta', payload: { id, cwd: repo, ...metadata } }];
     if (text !== null) rows.push({ type: 'event_msg', payload: { type: 'user_message', message: text } });
-    await fs.writeFile(path.join(home, 'sessions', `${id}.jsonl`), rows.map((row) =>
+    await fs.writeFile(path.join(home, 'sessions', filename), rows.map((row) =>
       JSON.stringify({ timestamp: '2026-10-22T00:00:00Z', ...row })).join('\n') + '\n');
   }
   async function service() {
@@ -95,6 +95,28 @@ test('context distinguishes indexed targets without Main records from unknown ta
   const raw = await service.execute('search', { query: 'empty-parent', session: 'empty-parent', layer: 'raw' });
   assert.equal(raw.items.length, 1);
   assert.equal((await service.execute('read', { refs: [raw.items[0].ref], parts: ['raw'] })).items.length, 1);
+});
+
+test('context retains the Codex attachment kind and resolves only a parent in this snapshot', async t => {
+  const f = await fixture(t);
+  const ids = [1, 2, 3, 4].map(i => 'aaaaaaaa-0172-4172-8172-' + String(i).padStart(12, '0'));
+  const [source, side, generic, missing] = ids;
+  await f.write(source, {}, 'Recorded parent content');
+  for (const [id, parentId, threadSource] of [[side, source, 'tui_side_chat'], [generic, missing, 'user']]) {
+    await f.write(id, { attached_thread: true, history_mode: 'paginated', forked_from_id: parentId, thread_source: threadSource },
+      'child implementation', `rollout-2026-11-24T02-00-00-${id}.jsonl`);
+  }
+  const service = await f.service();
+  for (const presentation of ['full', 'compact']) {
+    const available = (await context(service, side, presentation)).items[0];
+    assert.deepEqual(available.attachedThread, { kind: 'tui_side_chat', parentSessionId: source });
+    assert.equal(available.relatedSessions[0].sessionId, source);
+    assert.ok(available.relatedSessions[0].ref);
+    const unavailable = (await context(service, generic, presentation)).items[0];
+    assert.deepEqual(unavailable.attachedThread, { kind: 'attached_thread', parentSessionId: missing });
+    assert.equal(unavailable.unavailableRelatedSessions[0].sessionId, missing);
+    assert.deepEqual(unavailable.relatedSessions, []);
+  }
 });
 
 test('absence of recorded relationships stays distinct from an unavailable relationship', async (t) => {

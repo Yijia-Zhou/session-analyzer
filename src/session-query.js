@@ -371,6 +371,7 @@ function createSessionQuery(options = {}) {
       parentSessionInferred: Boolean(session.parentSessionInferred),
       parentSessionTitle: sanitizeLogicalEnvelopeValue(parentSession?.title || ''),
       forkedFromSessionId: session.forkedFromSessionId,
+      ...(session.attachedThread && { attachedThread: { ...session.attachedThread } }),
       forkedFromSessionTitle: sanitizeLogicalEnvelopeValue(forkedFromSession?.title || ''),
       ...forkDetails,
       supersededBySessionId: session.supersededBySessionId || '',

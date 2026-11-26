@@ -74,6 +74,8 @@ async function main() {
             ...(kind === 'audio' ? { captionHits: audio } : {}),
             mainBoundaryHits: boundary.searchEventCount, users: indexed.counts?.userMessages, bootstrap,
             fork: indexed.forkedFromSessionId === cases.source, parent: indexed.parentSessionId === cases.source,
+            attachmentKind: indexed.attachedThread?.kind || null,
+            attachmentParentMatches: indexed.attachedThread?.parentSessionId === cases.source,
             relation: indexed.derivedRelationship || null,
             revertedHits: codex.query.getTimeline(index, session, {
               layer: 'main', q: 'fixture reverted turn',
@@ -100,6 +102,8 @@ async function main() {
   }
   for (const row of rows) for (const result of Object.values(row.paths)) {
     assert.equal(result.admitted, true);
+    assert.equal(result.attachmentKind, row.kind === 'side' ? 'tui_side_chat' : row.kind === 'attached' ? 'attached_thread' : null);
+    assert.equal(result.attachmentParentMatches, row.kind === 'side' || row.kind === 'attached');
     assert.equal(result.revertedHits, 0);
     if (row.kind === 'audio') assert.deepEqual(result.captionHits, { main: 1, protocol: 0, raw: 2 });
     assert.deepEqual(result, row.paths.uncompacted);

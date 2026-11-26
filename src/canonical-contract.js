@@ -72,6 +72,7 @@ const INDEXED_SESSION_RELATIONSHIP_STRING_FIELDS = Object.freeze([
   'supersededReason',
 ]);
 const INDEXED_SESSION_OPTIONAL_FIELDS = Object.freeze([
+  'attachedThread',
   'derivedRelationship',
   'subagentToolUseId',
   'spawnDepth',
@@ -531,6 +532,15 @@ function validateCanonicalIndexedSessionShape(
     throw contractError(owner, 'queryProjectionDigest', 'must be a SHA-256 base64url digest');
   }
 
+  if (Object.hasOwn(session, 'attachedThread')) {
+    const attachment = session.attachedThread;
+    requirePlainObject(attachment, `${owner}.attachedThread`);
+    requireExactOwnKeys(attachment, ['kind', 'parentSessionId'], `${owner}.attachedThread`);
+    if (sourceKind !== 'codex' || !['attached_thread', 'tui_side_chat'].includes(attachment.kind)
+        || typeof attachment.parentSessionId !== 'string' || attachment.parentSessionId.length > 36) {
+      throw contractError(owner, 'attachedThread', 'must contain a recorded Codex attachment');
+    }
+  }
   if (Object.hasOwn(session, 'derivedRelationship') && session.derivedRelationship !== null) {
     validateBoundedPlainValue(session.derivedRelationship, `${owner}.derivedRelationship`);
     if (Buffer.byteLength(JSON.stringify(session.derivedRelationship), 'utf8') > 256 * 1024) {

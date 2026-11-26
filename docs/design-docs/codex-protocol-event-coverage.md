@@ -2,6 +2,8 @@
 
 ## 0.163–0.172 investigation / 兼容性调查
 
+An optional `attachedThread` comes from the first physical row of a named rollout whose thread identity matches its session header and whose `attached_thread` flag is true. Only a distinct declared fork ID supplies a navigation target. Paginated history with that target and the exact `tui_side_chat` source qualifies for the Side Chat label. In a selected revert chain, owned headers must agree. Inherited headers and bootstrap message text supply no attachment. History context carries the fact alongside existing snapshot-scoped fork references. / 标准命名的 rollout 首行会话头与物理线程身份一致、且 `attached_thread` 为真时，投影可选的 `attachedThread`。导航目标取自声明的、与自身不同的分叉父级 ID。在此基础上，分页历史还须具有精确的 `tui_side_chat` 来源才能标为旁聊。选中的回退链中，本线程自己的会话头须一致。继承的会话头和引导正文不能证明附属关系。History context 同时给出该事实和现有快照范围内的分叉引用。
+
 The [pinned audit and decision matrix](codex-0163-0172-audit.md) compares 0.162.1 with 0.172.0 and includes actual local writer and synthetic reader controls. At the candidate, `tool_calls_complete` can remain true when arguments are truncated. It describes the ordered call inventory; each argument needs its own truncation evidence. The implementation proposals have separate acceptance units. / [固定版本审计与决策矩阵](codex-0163-0172-audit.md)比较两个端点，并提供实际本地 writer 与合成 reader 对照。在候选版本，参数截断时 tool_calls_complete 仍可为真；它描述有序调用清单，参数完整性需另查。适配提案分别验收。
 
 ### Implemented reader decisions / 已实施的读取决策

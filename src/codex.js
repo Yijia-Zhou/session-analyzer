@@ -1656,6 +1656,18 @@ function forkedFromSessionIdFromMeta(payload) {
   return typeof payload?.forked_from_id === 'string' ? payload.forked_from_id : '';
 }
 
+function ownedAttachedThread(header, sessionId) {
+  const meta = header?.parsed?.payload;
+  if (header?.recordType !== 'session_meta' || header.source.line !== 1 || meta?.attached_thread !== true
+      || meta.id !== sessionId || rolloutHistory.parseRolloutArtifactIdentity(header.source.file)?.threadId !== sessionId.toLowerCase()) return null;
+  const parent = meta.forked_from_id;
+  const parentSessionId = typeof parent === 'string' && UUID_RE.exec(parent)?.[0] === parent
+    && parent.toLowerCase() !== sessionId.toLowerCase() ? parent : '';
+  const kind = parentSessionId && meta.history_mode === 'paginated' && meta.thread_source === 'tui_side_chat'
+    ? 'tui_side_chat' : 'attached_thread';
+  return { kind, parentSessionId };
+}
+
 function parentSessionIdFromMeta(payload) {
   const nestedValue = subagentSpawnSource(payload)?.parent_thread_id;
   const nestedParent = typeof nestedValue === 'string' ? nestedValue : '';
@@ -5230,6 +5242,8 @@ async function parseSessionFile(filePath, relFile, repoRoot, signal, options = {
   }
   observeMaterializationPhase('adapter_source_canonical_construction', () => {
     session.sourceFingerprint = sourceFingerprint;
+    const attachment = ownedAttachedThread(session.rawEvents[0], session.id);
+    if (attachment) session.attachedThread = attachment;
     session._parsedAncestry = {
       forkedFromSessionId: String(session.forkedFromSessionId || '').trim(),
     };
@@ -5320,6 +5334,8 @@ async function parseSessionHistory(plan, sessionsRoot, repoRoot, signal, options
   const session = { ...head, id: plan.sessionId, sourceSessionId: plan.sessionId, rawEvents: [],
     cwdSet: new Set(), startedAt: '', updatedAt: '', bytes: 0, lineCount: 0,
     _historyPlan: structuredClone(plan), _historySnapshots: snapshots };
+  if (session.attachedThread && parts.some(part => part.id === session.id
+      && !isDeepStrictEqual(part.attachedThread, session.attachedThread))) delete session.attachedThread;
   let initialOwnedHeader = null;
   for (const [index, part] of parts.entries()) {
     const segment = snapshots[index];
@@ -6139,7 +6155,7 @@ function projectCodexCarriedSession(session, summary) {
     inheritedContext: session.inheritedContext === null ? null : structuredClone(session.inheritedContext),
     summary: structuredClone(summary),
   };
-  for (const field of ['derivedRelationship', 'subagentToolUseId', 'spawnDepth']) {
+  for (const field of ['derivedRelationship', 'subagentToolUseId', 'spawnDepth', 'attachedThread']) {
     if (Object.hasOwn(session, field)) {
       projected[field] = session[field] === null || typeof session[field] !== 'object'
         ? session[field]

@@ -257,6 +257,57 @@ test('file navigation recovers failed lists, cancels stale requests and searches
   assert.equal(await page.locator('.fileActivityDialog').count(), 0);
 });
 
+for (const locale of ['en', 'zh-CN']) test(`attached thread reading path distinguishes side chat and restores the selected event (${locale})`, async t => {
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'attached-reading-'));
+  t.after(() => fsp.rm(home, { recursive: true, force: true }));
+  const project = path.join(home, 'repo');
+  const id = n => 'aaaaaaaa-0172-4172-8172-' + String(n).padStart(12, '0');
+  const [parent, side, generic, ordinary, orphan, outside, delegated] = [1, 2, 3, 4, 5, 6, 7].map(id);
+  for (const [thread, title, fields] of [
+    [parent, 'Implement a feature', {}],
+    [side, 'Discuss implementation', { forked_from_id: parent, attached_thread: true, thread_source: 'tui_side_chat' }],
+    [generic, 'Explore design', { forked_from_id: parent, attached_thread: true }],
+    [ordinary, 'Ordinary fork', { forked_from_id: parent }],
+    [orphan, 'Review notes', { forked_from_id: outside, attached_thread: true }],
+    [outside, 'Other project', { cwd: path.join(home, 'elsewhere') }],
+    [delegated, 'Delegate notes', { forked_from_id: parent, attached_thread: true,
+      source: { subagent: { thread_spawn: { parent_thread_id: ordinary } } } }],
+  ]) {
+    const rows = [{ type: 'session_meta', payload: { id: thread, cwd: project, history_mode: 'paginated', ...fields } },
+      ...[title, title + ' continuation'].map(message => ({ type: 'event_msg', payload: { type: 'user_message', message } }))];
+    await writeJsonl(path.join(home, 'sessions', 'rollout-2026-11-24T02-00-00-' + thread + '.jsonl'),
+      rows.map((row, ordinal) => ({ timestamp: new Date(Date.UTC(2026, 10, 24, 2, 0, ordinal)).toISOString(), ordinal, ...row })));
+  }
+  const index = await buildIndex({ repoRoot: project, codexHome: home });
+  t.after(() => require('../src/index-resources').disposeIndexResources(index));
+  const { page } = await openApp(t, index, { locale });
+  await page.locator(`[data-session-id="${parent}"]`).click();
+  const selected = page.locator('#timeline .event').nth(1);
+  await selected.click();
+  const eventId = await selected.getAttribute('data-event-id');
+  const nav = page.locator('.sessionReadingRelations');
+  await nav.locator('summary').click();
+  const sideButton = nav.locator(`[data-reading-session="${side}"]`);
+  assert.match(await sideButton.innerText(), locale === 'en' ? /Side Chat · Discuss implementation/ : /旁聊 · Discuss implementation/);
+  assert.match(await nav.locator(`[data-reading-session="${generic}"]`).innerText(),
+    locale === 'en' ? /Attached Thread · Explore design/ : /附属线程 · Explore design/);
+  assert.equal(await nav.locator(`[data-reading-session="${ordinary}"]`).count(), 0);
+  await sideButton.click();
+  await page.waitForFunction(id => document.querySelector('.sessionItem.active')?.dataset.sessionId === id, side);
+  await page.locator('#sessionHeader [data-reading-back]').click();
+  await page.waitForFunction(id => document.querySelector('#timeline .event.selected')?.dataset.eventId === id, eventId);
+  await page.locator(`[data-session-id="${orphan}"]`).click();
+  await page.waitForFunction(id => document.querySelector('.sessionReadingRelations')?.textContent.includes(id), outside);
+  assert.equal(await nav.locator('[data-reading-session]').count(), 0);
+  assert.equal(index.sessionsById.has(outside), false);
+  await page.locator(`[data-session-id="${parent}"]`).click();
+  await nav.locator('summary').click();
+  await nav.locator(`[data-reading-session="${delegated}"]`).click();
+  assert.match(await nav.locator(`[data-reading-session="${parent}"]`).innerText(),
+    locale === 'en' ? /Attachment parent · Implement a feature/ : /附属关系父会话 · Implement a feature/);
+  assert.match(await nav.locator(`[data-reading-session="${ordinary}"]`).innerText(), /Ordinary fork/);
+});
+
 test('session reading paths open siblings and resume a previously visited event with return', async (t) => {
   const { index, parentId, childId, otherId, eventId } = await makeCollaborationNavigationFixture(t);
   const { page } = await openApp(t, index, { locale: 'en' });

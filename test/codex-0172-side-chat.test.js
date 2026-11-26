@@ -32,11 +32,12 @@ test('a reverted TUI child keeps only a bootstrap proven by the original owned p
   const boundary = message('user', 'Side conversation boundary.\n\nOriginal context.', { content_item_kinds: ['unknown'] });
   const parentFile = encode(header(parent), 0);
   await fs.writeFile(file(parent), parentFile);
-  for (const [n, kept] of [4, 3, 2, 0].entries()) {
+  for (const [n, kept] of [4, 3, 2, 0, 2].entries()) {
+    const conflictingHeader = n === 4;
     const child = 'bbbbbbbb-0172-4172-8172-00000000000' + n;
     const replacement = 'cccccccc-0172-4172-8172-00000000000' + n;
     const side = { thread_source: 'tui_side_chat', forked_from_id: parent, attached_thread: true };
-    const old = [header(child, { ...side, history_base: base(parent, 1, parentFile) }),
+    const old = [header(child, { ...side, ...(conflictingHeader && { attached_thread: false }), history_base: base(parent, 1, parentFile) }),
       event('thread_settings_applied'), policy, boundary];
     const prefix = old.slice(0, kept).map((row, i) => encode(row, 1 + i)).join('');
     await fs.writeFile(file(child), old.map((row, i) => encode(row, 1 + i)).join(''));
@@ -47,7 +48,7 @@ test('a reverted TUI child keeps only a bootstrap proven by the original owned p
       event('task_started'), message('user', 'New question.')];
     await fs.writeFile(file(child, replacement), tail.map((row, i) => encode(row, 1 + kept + i)).join(''));
     chosen.set(child, file(child, replacement));
-    scenarios.push({ child, kept });
+    scenarios.push({ child, kept, conflictingHeader });
   }
   const options = { repoRoot: home, codexHome: home, currentRolloutPathsForTests: chosen };
   const cold = await codex.buildSourceBackedIndex(options);
@@ -55,11 +56,12 @@ test('a reverted TUI child keeps only a bootstrap proven by the original owned p
   for (const index of [await codex.__testOnly.buildUncompactedIndexForDetailTests(options),
     await codex.buildIndex(options), cold, reindex]) {
     t.after(() => disposeIndexResources(index));
-    for (const { child, kept } of scenarios) {
+    for (const { child, kept, conflictingHeader } of scenarios) {
       const indexed = index.sessionsById.get(child);
       assert.ok(indexed, 'admitted revert');
       assert.equal(indexed.counts.userMessages, kept === 4 ? 1 : 2, 'owned rows before revert: ' + kept);
       const session = indexed.logicalEvents ? indexed : await materializeSessionForIndex(index, indexed);
+      assert.deepEqual(session.attachedThread, conflictingHeader ? undefined : { kind: 'tui_side_chat', parentSessionId: parent });
       const boundaries = session.logicalEvents.filter(e => e.subtype === 'side_conversation_boundary');
       assert.equal(boundaries.length, kept === 4 ? 1 : 0);
       for (const row of boundaries) {
@@ -88,7 +90,7 @@ test('only the owned pre-turn TUI side-chat bootstrap leaves the user timeline',
   const boundary = message('user', 'Side conversation boundary.\n\nFixture inherited reference.', { content_item_kinds: ['unknown'] });
   const started = { type: 'event_msg', payload: { type: 'task_started', turn_id: 'side-turn' } };
   const question = message('user', 'Fixture child question.');
-  const header = { cwd: home, history_mode: 'paginated', forked_from_id: 'parent',
+  const header = { cwd: home, history_mode: 'paginated', forked_from_id: 'aaaaaaaa-0172-4172-8172-aaaaaaaaaaaa',
     attached_thread: true, thread_source: 'tui_side_chat' };
   const cases = [
     ['side', {}, [policy, boundary, started, question, boundary], 2, 1],
@@ -141,10 +143,17 @@ test('only the owned pre-turn TUI side-chat bootstrap leaves the user timeline',
       assert.ok(indexed, name);
       assert.equal(indexed.counts.userMessages, users, name);
       const session = indexed.logicalEvents ? indexed : await materializeSessionForIndex(index, indexed);
+      if (name === 'unknown-file-identity' || name === 'ordinary') assert.equal(session.attachedThread, undefined, name);
       if (['side', 'generic', 'ordinary', 'no-parent'].includes(name)) {
         if (index === warm) assert.strictEqual(indexed, cold.sessionsById.get(ids.get(name)), name);
         assert.equal(indexed.forkedFromSessionId, name === 'no-parent' ? '' : header.forked_from_id, name);
         assert.ok(!indexed.parentSessionId, name);
+        const attachment = name === 'ordinary' ? undefined : {
+          kind: name === 'side' ? 'tui_side_chat' : 'attached_thread',
+          parentSessionId: name === 'no-parent' ? '' : header.forked_from_id,
+        };
+        assert.deepEqual(indexed.attachedThread, attachment, name);
+        assert.deepEqual(session.attachedThread, attachment, name);
         const meta = session.rawEvents.find(row => row.recordType === 'session_meta');
         const { parsed } = await codex.readIndexedCodexRawRecord(index, session, meta);
         assert.equal(parsed.payload.id, indexed.id, name);
