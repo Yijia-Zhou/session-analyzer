@@ -746,7 +746,7 @@
         outcome_unavailable: 'Approval was unavailable.',
       },
       logicalLabel: {
-        'Delivered assistant message': 'Delivered assistant message',
+        'Delivered assistant message': 'Assistant messaged the user',
         'Code Mode operation': 'Code Mode tool call',
         'Other tool call': 'Other tool call',
         'Failed command': 'Failed command',
@@ -1943,7 +1943,7 @@
         outcome_unavailable: '审批不可用。',
       },
       logicalLabel: {
-        'Delivered assistant message': '已交付助手消息',
+        'Delivered assistant message': '助手发给用户的消息',
         'Code Mode operation': 'Code Mode 工具调用',
         'Other tool call': '其他工具调用',
         'Failed command': '失败命令',

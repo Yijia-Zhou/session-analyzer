@@ -2,7 +2,7 @@
 
 ### Reading Codex 0.172 sessions / 阅读 Codex 0.172 会话
 
-A host-confirmed delivery is identified on its existing assistant message. When the full body survives, the reader shows the recorded text. When only an excerpt survives, it is labeled and searchable in Main and History. If no excerpt survives, the reader shows that the body is unavailable. Confirmation refers to the host's send operation. / 宿主确认发送的消息在原助手消息上标明交付状态。正文完整时显示已记录的文本；仅保留节选时标明其来源，可在 Main 和 History 中检索。没有节选时显示正文不可用。交付确认的依据是宿主的发送操作。
+“Assistant messaged the user” identifies an assistant message the host confirmed sending to the user. When the full body survives, the reader shows the recorded text. When only an excerpt survives, it is labeled and searchable in Main and History. If no excerpt survives, the reader shows that the body is unavailable. / “助手发给用户的消息”表示宿主已确认助手向用户发送了这条消息。正文完整时显示已记录的文本；仅保留节选时标明其来源，可在 Main 和 History 中检索。没有节选时显示正文不可用。
 
 Readers can expand a tool operation or read its History `result` to see which tools the host recorded as attempted. The list follows the recorded order, preserves repeated names, and identifies partial lists, omitted arguments and any recorded result evidence. Source declarations remain in the request. Each operation keeps its existing Main count and links to the physical output. / 读者展开工具操作或读取 History 的 `result`，可查看宿主记录的工具执行尝试。清单遵循记录顺序，保留重复名称，标明清单是否完整、参数省略情况和已有的结果证据。源码声明仍在请求中呈现。每个操作保留原有的 Main 计数及物理输出引用。
 

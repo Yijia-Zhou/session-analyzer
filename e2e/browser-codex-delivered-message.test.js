@@ -88,6 +88,7 @@ test('Codex delivered assistant messages remain one searchable owner in Timeline
     ['en', CODEX_DELIVERY_CONFIRMED_TEXT, CODEX_DELIVERY_PARTIAL_TEXT, CODEX_DELIVERY_NO_EXCERPT_TEXT],
     ['zh-CN', '主机已确认发送此消息。', '已确认发送，仅保留节选。', '已确认发送，正文未保留。'],
   ]) {
+    const deliveryTitle = locale === 'zh-CN' ? '助手发给用户的消息' : 'Assistant messaged the user';
     if (locale !== 'en') await switchHiddenLocale(page, locale);
     await page.waitForFunction((lang) => document.documentElement.lang === lang, locale);
     await page.locator('#layerSelect').selectOption('main');
@@ -107,12 +108,18 @@ test('Codex delivered assistant messages remain one searchable owner in Timeline
       assert.equal(await completeCard.count(), 1);
       assert.equal(await incompleteCard.count(), 1);
       assert.equal(await emptyCard.count(), 1);
+      await ordinaryCard.waitFor({ state: 'attached' });
       assert.equal(await ordinaryCard.count(), 1);
+      for (const card of [completeCard, incompleteCard, emptyCard]) {
+        assert.equal(await card.getByText(deliveryTitle, { exact: true }).count(), 1,
+          `${locale}/${presentation}: ${await card.textContent()}`);
+      }
+      assert.equal(await ordinaryCard.getByText(deliveryTitle, { exact: true }).count(), 0);
       assert.equal(await ordinaryCard.locator('.statusChip').count(), 0);
       assert.equal(await completeCard.locator('.statusChip').count(), 0);
       assert.equal(await incompleteCard.locator('.statusChip').count(), 0);
       assert.equal(await emptyCard.locator('.statusChip').count(), 0);
-      assert.ok((await incompleteCard.textContent()).includes(excerpt));
+      await incompleteCard.getByText(excerpt, { exact: false }).first().waitFor({ state: 'attached' });
       assert.equal((await incompleteCard.textContent()).includes(CODEX_DELIVERY_UNAVAILABLE_TEXT), false);
       await emptyCard.getByText(noExcerptLabel, { exact: false }).waitFor({ state: 'attached' });
       const emptyCardText = await emptyCard.textContent();
@@ -134,7 +141,7 @@ test('Codex delivered assistant messages remain one searchable owner in Timeline
       assert.match(completeDetail, new RegExp(confirmedLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
       assert.equal(
         await page.locator('#detail .detailViewHeader h2').textContent(),
-        locale === 'zh-CN' ? '已交付助手消息' : 'Delivered assistant message',
+        deliveryTitle,
       );
       await page.locator('#detail [data-detail-action="raw"]').click();
       await waitForDetailView(page, 'rawRefs');

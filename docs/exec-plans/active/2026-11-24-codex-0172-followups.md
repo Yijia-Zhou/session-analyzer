@@ -174,7 +174,7 @@ The table tracks foundation fixes and independent follow-up units. Convert the s
 
 ## Structured detail and Attached Thread navigation / 结构化详情与附属线程导航
 
-**Confirmed message delivery.** Read the existing assistant event to see what the host sent. Check that a retained excerpt is labeled and searchable, that an absent excerpt has no invented body, and that ordinary replies keep their usual presentation. The natural corpus lacked this delivery marker. / **已确认的消息交付。** 读者可在原助手事件上查看宿主已发送的内容。验收涵盖可检索且标明来源的节选、无节选时的缺失状态和普通回复的呈现。本地自然语料未观察到该交付标记。
+**Confirmed message delivery.** Timeline, Trajectory and Detail title the existing event “Assistant messaged the user” for both complete messages and retained excerpts. Check that a retained excerpt is labeled and searchable, that an absent excerpt has no invented body, and that ordinary replies keep their usual presentation. The natural corpus lacked this delivery marker. / **已确认的消息交付。** 时间线、轨迹和详情均将原事件显示为“助手发给用户的消息”，适用于完整消息及仅保留节选的消息。验收涵盖可检索且标明来源的节选、无节选时的缺失状态和普通回复的呈现。本地自然语料未观察到该交付标记。
 
 **Attached Thread navigation implemented.** The Session header opens attached children in the current list and restores the originating event on return. Unavailable parents retain their recorded ID. The four-path header controls cover ordinary, generic attached and Side Chat sessions and disagreeing owned headers after revert. English and Chinese Chromium round trips and both History context presentations verify the reader entry points. / **附属线程导航已实现。** 会话头可打开当前列表中的附属线程，返回时恢复原选中事件。无法打开父会话时仍保留记录的 ID。四路径会话头对照覆盖普通分叉、通用附属线程、旁聊及回退后本线程自己的会话头冲突。中英文 Chromium 往返与 History context 两种输出验证阅读入口。
 

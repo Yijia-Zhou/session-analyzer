@@ -14,7 +14,6 @@ const {
   CODEX_DELIVERY_COMPLETE_MARKER,
   CODEX_DELIVERY_CONFIRMED_TEXT,
   CODEX_DELIVERY_INCOMPLETE_PREFIX,
-  CODEX_DELIVERY_LABEL,
   CODEX_DELIVERY_PARTIAL_TEXT,
   CODEX_DELIVERY_UNAVAILABLE_TEXT,
   compactDeliveredAssistantMessage,
@@ -230,11 +229,11 @@ test('0.172 delivered assistant messages stay ordinary, pair mirrors, preserve R
     assert.ok(incompleteRaw.searchText.includes(f.excerpt));
 
     const enComplete = await codex.buildHydratedEventDetail(index, session, complete.id, 'main', { locale: 'en' });
-    assert.equal(enComplete.title, CODEX_DELIVERY_LABEL);
+    assert.equal(enComplete.title, 'Assistant messaged the user');
     assert.ok(enComplete.inspectorSections.some((section) => section.title === 'Delivery status'
       && section.text === CODEX_DELIVERY_CONFIRMED_TEXT));
     const zhComplete = await codex.buildHydratedEventDetail(index, session, complete.id, 'main', { locale: 'zh-CN' });
-    assert.equal(zhComplete.title, '已交付助手消息');
+    assert.equal(zhComplete.title, '助手发给用户的消息');
     assert.ok(zhComplete.inspectorSections.some((section) => section.title === '交付状态'
       && section.text === '主机已确认发送此消息。'), JSON.stringify(zhComplete.inspectorSections));
 
