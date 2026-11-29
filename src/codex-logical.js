@@ -1284,6 +1284,8 @@ function createCodexLogicalBuilder(deps) {
         : responseById.get(raw.parsed.payload.id) || [];
       if (candidates.length !== 1) continue;
       const owner = candidates[0];
+      // Only adjacentDeliveryMirrors can attach a typed completion to a retained delivery.
+      if (owner.deliveredAssistantMessage) continue;
       if (raw.typedItemType === 'UserMessage') {
         // Media redaction can replace even identity strings in a malformed row.
         // A shared placeholder cannot identify the owner, turn or completion.

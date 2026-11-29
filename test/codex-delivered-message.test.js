@@ -183,6 +183,29 @@ test('legacy mirrors preserve distinct delivered messages when both turns are ex
   });
 });
 
+test('same-turn deliveries require a verified typed mirror and preserve ambiguous Raw owners', async (t) => {
+  const body = 'same-turn delivery';
+  for (const [variant, expected] of [
+    ['exact', [[true, [3, 4]]]],
+    ['missing thread', [[true, [3]], [false, [4]]]],
+    ['duplicate response', [[false, [3]], [true, [4]], [false, [5]]]],
+  ]) {
+    await t.test(variant, async (t) => {
+      const delivery = deliveryRecord({ complete: true, body });
+      const id = delivery.payload.id;
+      const completion = typedAssistant(id, body);
+      if (variant === 'missing thread') delete completion.payload.thread_id;
+      const duplicate = variant === 'duplicate response' ? [assistantResponse(id, body)] : [];
+      await checkReaderPaths(t, [
+        event({ type: 'task_started', turn_id: TURN_ID }), ...duplicate, delivery, completion,
+      ], session => {
+        const owners = mainEvents(session).filter(e => e.kind === 'assistant_message');
+        assert.deepEqual(owners.map(e => [Boolean(e.deliveredAssistantMessage), e.rawRefs.map(r => r.line)]), expected);
+      });
+    });
+  }
+});
+
 test('only a verified adjacent typed mirror can share a late delivery while another turn is active', async (t) => {
   const activeTurn = 'turn-with-pending-cell';
   const body = 'synthetic delivered message';
