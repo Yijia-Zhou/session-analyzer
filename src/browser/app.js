@@ -8156,14 +8156,14 @@ function renderEventBody(event, display) {
   const detail = state.detailCache[key];
   const error = state.detailErrors[key];
   if (detail) {
-    const preview = event.snippet || event.preview || event.label;
+    const preview = i18n.messagePreview(event, event.snippet || event.preview, state.locale) || event.label;
     return `<div class="eventBody">${renderTimelineSections(detail.timelineSections, preview)}${renderEventSearchSupplement(event)}</div>`;
   }
   if (error) {
     return `<div class="eventBody">${renderDetailFailure(error, 'data-action')}${renderEventSearchSupplement(event)}</div>`;
   }
   const snippet = event.hasSearchHit && event.snippet
-    ? `<div class="eventPreview eventLoadingSnippet">${escapeHtml(event.snippet)}</div>`
+    ? `<div class="eventPreview eventLoadingSnippet">${escapeHtml(i18n.messagePreview(event, event.snippet, state.locale))}</div>`
     : '';
   return `<div class="eventBody">${snippet}<div class="notice info"><p>${escapeHtml(t('loadingStructuredDetail'))}</p></div></div>`;
 }
@@ -8338,7 +8338,7 @@ function renderEventPreview(event, display, presentation = null) {
   if (display === 'expanded') return '';
   if (historyExcerptActive()) {
     const item = state.historyEvidence.context.events.find((item) => item.eventId === event.id);
-    if (item?.excerpt?.text) return `<div class="eventPreview historyContextPreview">${escapeHtml(item.excerpt.text)}</div>`;
+    if (item?.excerpt?.text) return `<div class="eventPreview historyContextPreview">${escapeHtml(i18n.messagePreview(event, item.excerpt.text, state.locale))}</div>`;
   }
   if (backgroundTerminalLabel(event?.presentationFacts?.backgroundTerminal, state.locale)) return '';
   if (event.kind === 'usage_limit_warning' && event.usageLimits?.length) {
@@ -8355,12 +8355,12 @@ function renderEventPreview(event, display, presentation = null) {
     return `${cacheUsagePreview}${renderCacheDiscontinuityContext(event)}${searchPreview}`;
   }
   if (event.hasSearchHit && event.snippet) {
-    return `<div class="eventPreview">${escapeHtml(event.snippet)}</div>`;
+    return `<div class="eventPreview">${escapeHtml(i18n.messagePreview(event, event.snippet, state.locale))}</div>`;
   }
   const codeModePreview = renderCodeModeCollapsedPreview(presentation, display);
   if (codeModePreview) return codeModePreview;
   if (presentation?.variant === codeModePresentationContract.CODE_MODE_PRESENTATION_VARIANT.SINGLE_TOOL) return '';
-  const preview = event.snippet || event.preview || presentedEventLabel(event, presentation);
+  const preview = i18n.messagePreview(event, event.snippet || event.preview, state.locale) || presentedEventLabel(event, presentation);
   return `<div class="eventPreview">${escapeHtml(preview)}</div>`;
 }
 

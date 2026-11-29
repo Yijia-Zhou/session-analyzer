@@ -46,7 +46,9 @@ test('Codex delivered assistant messages remain one searchable owner in Timeline
     internal_chat_message_metadata_passthrough: { turn_id: turn },
   }, metadata);
   const completeBody = 'BROWSER_DELIVERED_COMPLETE';
-  const excerpt = 'BROWSER_DELIVERED_EXCERPT';
+  const excerptStart = 'BROWSER_DELIVERED_EXCERPT';
+  const excerptHit = 'TAIL_DELIVERY_HIT';
+  const excerpt = `${excerptStart} ${'padding '.repeat(70)}${excerptHit}`;
   const rows = [
     { type: 'session_meta', payload: { id, cwd: home, history_mode: 'paginated', cli_version: '0.172.0' } },
     event({ type: 'task_started', turn_id: turn }),
@@ -119,17 +121,29 @@ test('Codex delivered assistant messages remain one searchable owner in Timeline
       assert.equal(await completeCard.locator('.statusChip').count(), 0);
       assert.equal(await incompleteCard.locator('.statusChip').count(), 0);
       assert.equal(await emptyCard.locator('.statusChip').count(), 0);
-      await incompleteCard.getByText(excerpt, { exact: false }).first().waitFor({ state: 'attached' });
+      await incompleteCard.getByText(excerptStart, { exact: false }).first().waitFor({ state: 'attached' });
       assert.equal((await incompleteCard.textContent()).includes(CODEX_DELIVERY_UNAVAILABLE_TEXT), false);
       await emptyCard.getByText(noExcerptLabel, { exact: false }).waitFor({ state: 'attached' });
       const emptyCardText = await emptyCard.textContent();
       assert.ok(emptyCardText.includes(noExcerptLabel), `${locale}/${presentation}: ${emptyCardText}`);
       if (locale === 'zh-CN') assert.equal(emptyCardText.includes('Delivered assistant message'), false);
 
-      if (presentation === 'trajectory') {
-        const marker = locale === 'zh-CN' ? '节选 · ' : 'Excerpt · ';
+      const marker = locale === 'zh-CN' ? '节选 · ' : 'Excerpt · ';
+      if (presentation === 'timeline') {
+        for (const card of [incompleteCard, completeCard, emptyCard, ordinaryCard]) {
+          const toggle = card.locator('.eventHeader > .eventToggle');
+          if (await toggle.getAttribute('aria-expanded') === 'true') await toggle.click();
+        }
+        const preview = await incompleteCard.locator('.eventPreview').innerText();
+        assert.ok(preview.startsWith(marker + excerptStart));
+        assert.equal(preview.includes(excerptHit), false);
+        for (const card of [completeCard, emptyCard, ordinaryCard]) {
+          assert.equal((await card.locator('.eventPreview').innerText()).includes(marker), false);
+        }
+      } else {
         const preview = await incompleteCard.locator('.trajectoryEventPreview').innerText();
-        assert.equal(preview, marker + excerpt);
+        assert.ok(preview.startsWith(marker + excerptStart));
+        assert.equal(preview.includes(excerptHit), false);
         assert.equal(await incompleteCard.getAttribute('aria-label'), `${deliveryTitle}, ${preview}`);
         for (const card of [completeCard, emptyCard, ordinaryCard]) {
           assert.equal((await card.innerText()).includes(marker), false);
@@ -137,11 +151,17 @@ test('Codex delivered assistant messages remain one searchable owner in Timeline
         }
       }
 
-      await fillSearch(page, excerpt);
+      await fillSearch(page, excerptHit);
       const hit = page.locator(`#timeline .searchHit[${attribute}]`);
       await hit.locator('.searchMark').first().waitFor({ state: 'attached' });
       assert.equal(await hit.count(), 1);
       assert.equal(await hit.getAttribute(attribute), incomplete.id);
+      if (presentation === 'timeline') {
+        const toggle = hit.locator('.eventHeader > .eventToggle');
+        if (await toggle.getAttribute('aria-expanded') === 'true') await toggle.click();
+        assert.ok((await hit.locator('.eventPreview').innerText()).startsWith(marker));
+        assert.equal(await hit.locator('.eventPreview .searchMark').first().innerText(), excerptHit);
+      }
       await fillSearch(page, '');
       await hit.waitFor({ state: 'detached' });
 

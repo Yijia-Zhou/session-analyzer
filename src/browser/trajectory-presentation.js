@@ -126,10 +126,7 @@ function trajectoryEventPreview(event, locale) {
   const preview = event?.hasSearchHit && event?.snippet
     ? event.snippet
     : event?.preview || event?.snippet || event?.label || '';
-  const text = compactTrajectoryText(preview);
-  return text && event?.presentationFacts?.hasDeliveredExcerpt
-    ? i18n.t(locale, 'ui', 'trajectoryDeliveredExcerptPreview', { text })
-    : text;
+  return i18n.messagePreview(event, compactTrajectoryText(preview), locale);
 }
 
 function trajectoryEventType(event, fallback = 'Event', locale) {

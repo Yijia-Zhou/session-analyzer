@@ -139,7 +139,7 @@
         trajectorySequence: 'Sequence',
         trajectoryLoadedPrefix: 'Loaded prefix · {loaded}/{total}',
         trajectoryLoadedSequence: 'Loaded sequence · {loaded}',
-        trajectoryDeliveredExcerptPreview: 'Excerpt · {text}',
+        deliveredExcerptPreview: 'Excerpt · {text}',
         trajectoryOverviewHint: 'Canonical sequence only',
         trajectoryOverviewSelect: 'Select an event from the loaded sequence',
         trajectorySelectedEvent: 'Selected event',
@@ -1374,7 +1374,7 @@
         trajectorySequence: '序列',
         trajectoryLoadedPrefix: '已加载前缀 · {loaded}/{total}',
         trajectoryLoadedSequence: '已加载序列 · {loaded}',
-        trajectoryDeliveredExcerptPreview: '节选 · {text}',
+        deliveredExcerptPreview: '节选 · {text}',
         trajectoryOverviewHint: '仅表示规范顺序',
         trajectoryOverviewSelect: '从已加载序列中选择事件',
         trajectorySelectedEvent: '已选事件',
@@ -2655,6 +2655,12 @@
     return t(locale, 'searchStatus', key) || statusLabel(key, locale);
   }
 
+  function messagePreview(event, text, locale) {
+    return text && event?.presentationFacts?.hasDeliveredExcerpt
+      ? t(locale, 'ui', 'deliveredExcerptPreview', { text })
+      : text;
+  }
+
   function sectionTitle(title, locale) {
     const key = String(title || '').trim();
     return t(locale, 'section', key) || key;
@@ -2789,6 +2795,7 @@
     displayStateLabel,
     statusLabel,
     searchStatusLabel,
+    messagePreview,
     sectionTitle,
     lookupKnownLabel,
     knownLabel,
