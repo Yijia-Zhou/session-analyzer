@@ -44,6 +44,10 @@ function transcriptRows(thread, root) {
           { name: 'empty_result', arguments: {}, tool_result_sources: [], tool_result_metadata: null },
           { name: 'null_result', arguments: {}, tool_result_sources: null, tool_result_metadata: null },
           { name: 'failed_capture', arguments: {}, tool_result_sources: [{ type: 'parse_failed', id: '' }] },
+          { name: 'scan  rows', arguments: {}, tool_result_metadata: 'omitted_due_to_size_limit (overage_bytes=19)' },
+          { name: 'empty_snapshot', arguments: {}, tool_result_metadata: {} },
+          { name: 'legacy_omission', arguments: {}, tool_result_metadata: 'omitted_due_to_size_limit' },
+          { name: 'provider_value', arguments: {}, tool_result_metadata: { reason: 'omitted_due_to_size_limit' } },
         ],
         tool_calls_complete: true,
       },
@@ -214,6 +218,7 @@ test('Code Mode and direct receipts expose bounded persisted attempts without ad
     assert.equal(directInventory.groups[0].availability, 'complete', mode);
     assert.deepEqual(directInventory.groups[0].calls.map((call) => call.name), [
       'duplicate_tool', 'duplicate_tool', 'argument_truncated', 'empty_result', 'null_result', 'failed_capture',
+      'scan  rows', 'empty_snapshot', 'legacy_omission', 'provider_value',
     ], mode);
     assert.equal(directInventory.groups[0].listCompleteness, 'complete', mode);
     assert.equal(directInventory.groups[0].nameCompleteness, 'complete', mode);
@@ -226,6 +231,12 @@ test('Code Mode and direct receipts expose bounded persisted attempts without ad
     assert.equal(Object.hasOwn(directInventory.groups[0].calls[3], 'result'), false, mode);
     assert.equal(Object.hasOwn(directInventory.groups[0].calls[4], 'result'), false, mode);
     assert.equal(Object.hasOwn(directInventory.groups[0].calls[5], 'result'), false, mode);
+    const [limited, empty, legacy, provider] = directInventory.groups[0].calls.slice(6);
+    assert.equal(limited.nameCompleteness, 'complete', mode);
+    assert.deepEqual(limited.result, { metadataOmitted: true }, mode);
+    assert.deepEqual(legacy.result, limited.result, mode);
+    assert.deepEqual(empty.result, { metadata: {} }, mode);
+    assert.deepEqual(provider.result.metadata, { reason: 'omitted_due_to_size_limit' }, mode);
     assert.equal(JSON.stringify(directInventory).includes('SECRET'), false, mode);
     assert.equal(JSON.stringify(detail).includes('phantom_from_prompt'), false, mode);
 
@@ -507,6 +518,8 @@ test('History CLI result read exposes the concise attempt list', async t => {
   const receiptText = receipt.items[0].parts.map(part => part.text || '').join('\n');
   assert.match(receiptText, /Result evidence: resource_link, resource_link/u);
   assert.match(receiptText, /failed_capture\nArguments: \{\}\nNo separately attributable result evidence/u);
+  assert.match(receiptText, /scan  rows\nArguments: \{\}\nResult metadata omitted by the recorded size limit\./u);
+  assert.match(receiptText, /empty_snapshot\nArguments: \{\}\nResult evidence recorded\.\nResult metadata recorded\./u);
   assert.doesNotMatch(receiptText, /parse_failed/u);
 });
 

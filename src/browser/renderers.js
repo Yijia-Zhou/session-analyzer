@@ -70,7 +70,9 @@
       ? `<p class="toolAttemptNote">${escapeHtml(tr('toolAttemptMoreSources', { count: result.sourcesOmitted }))}</p>` : '';
     const metadata = result.metadata === undefined ? ''
       : `<details><summary>${escapeHtml(tr('toolAttemptMetadata'))}</summary><pre><code>${escapeHtml(JSON.stringify(result.metadata, null, 2))}</code></pre></details>`;
-    return sources + omitted + metadata;
+    const omission = result.metadataOmitted
+      ? `<p class="toolAttemptNote">${escapeHtml(tr('toolAttemptMetadataOmitted'))}</p>` : '';
+    return sources + omitted + metadata + omission;
   }
 
   function renderAttemptBatch(group) {
@@ -80,7 +82,8 @@
       : attemptSectionLabel(group.phase === 'exec' ? 'Exec output' : 'Direct receipt');
     const partial = group.listCompleteness === 'partial' || group.nameCompleteness === 'partial';
     const rows = calls.map((call) => {
-      const name = escapeHtml(call.name || attemptSectionLabel('Unnamed tool'));
+      // HTML parsing normalizes literal CR/CRLF to LF before creating text nodes.
+      const name = escapeHtml(call.name || attemptSectionLabel('Unnamed tool')).replace(/\r/gu, '&#13;');
       const clipped = call.nameCompleteness === 'truncated'
         ? ` <span class="toolAttemptNote">(${escapeHtml(attemptSectionLabel('Tool name incomplete'))})</span>` : '';
       const result = call.result ? renderAttemptResult(call.result)
@@ -117,7 +120,11 @@
   function renderAttemptSummary(summary) {
     if (!summary) return '';
     const countText = tr(summary.partial ? 'toolAttemptPartialCount' : 'toolAttemptCount', { count: summary.count });
-    const names = summary.names.map(({ name, count }) => `<code>${escapeHtml(name)}</code>${count > 1 ? ` ×${escapeHtml(count)}` : ''}`).join(' · ');
+    const names = summary.names.map(({ name, count }) => {
+      const singleLine = /[\r\n\f\u2028\u2029]/u.test(name)
+        ? JSON.stringify(name).replace(/\u2028/gu, '\\u2028').replace(/\u2029/gu, '\\u2029') : name;
+      return `<code>${escapeHtml(singleLine)}</code>${count > 1 ? ` ×${escapeHtml(count)}` : ''}`;
+    }).join(' · ');
     const more = names && summary.names.reduce((sum, entry) => sum + entry.count, 0) < summary.count ? ' · …' : '';
     return `<button class="attemptSummary" type="button" data-action="toggle" aria-expanded="false"><strong>${escapeHtml(countText)}</strong><span class="attemptSummaryNames">${names}${more}</span><span aria-hidden="true">⌄</span></button>`;
   }

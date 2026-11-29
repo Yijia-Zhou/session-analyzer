@@ -134,7 +134,7 @@ async function makeExecutionInventoryCodeModeCodexHome(t) {
         cell_id: 'exec-browser-inventory',
         executed_tool_calls: [
           {
-            name: 'update_plan', arguments: { _codex_executed_tool_call_truncated: { original_bytes: 2, max_bytes: 4000, omitted_calls: 2 } },
+            name: '\r\nupdate_plan', arguments: { _codex_executed_tool_call_truncated: { original_bytes: 2, max_bytes: 4000, omitted_calls: 2 } },
             tool_result_sources: [
               { type: 'resource_link', id: 'browser-result-1' },
               { type: 'resource_link', id: 'A  B' },
@@ -143,7 +143,8 @@ async function makeExecutionInventoryCodeModeCodexHome(t) {
             ],
             tool_result_metadata: { isError: false, note: 'host-recorded result evidence' },
           },
-          { name: 'read_note', arguments: { note: 'long argument '.repeat(12) } },
+          { name: 'read  note', arguments: { note: 'long argument '.repeat(12) },
+            tool_result_metadata: 'omitted_due_to_size_limit (overage_bytes=9)' },
         ],
         tool_calls_complete: true,
       },
@@ -536,6 +537,11 @@ test('browser Code Mode shows declared source and readable recorded attempts wit
     const partialSummary = event.locator('.attemptSummary');
     assert.match(await partialSummary.innerText(), zh ? /已记录 2 次尝试 · 部分记录/u : /2 recorded attempts · partial record/u);
     assert.doesNotMatch(await partialSummary.innerText(), /long argument|browser-result-1/u);
+    assert.match(await partialSummary.innerText(), /read  note/u);
+    const shownNames = partialSummary.locator('.attemptSummaryNames code');
+    assert.deepEqual(await shownNames.allInnerTexts(), ['"\\r\\nupdate_plan"', 'read  note']);
+    const nameTops = await shownNames.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().top));
+    assert.equal(nameTops[0], nameTops[1], 'a newline in the first tool name must keep the second on the same line');
     const weeklyCard = page.locator(`#timeline .event[data-event-id="${weekly.id}"]`);
     const weeklySummary = weeklyCard.locator('.attemptSummary');
     assert.match(await weeklySummary.innerText(), /inspect_export ×2/u);
@@ -573,6 +579,9 @@ test('browser Code Mode shows declared source and readable recorded attempts wit
     ]);
     assert.doesNotMatch(attemptsText, /parse_failed/u);
     assert.match(attemptsText, /4,000/u);
+    assert.match(attemptsText, /read  note/u);
+    assert.equal(await attempts.locator('.toolAttemptName').first().textContent(), '\r\nupdate_plan');
+    assert.match(attemptsText, zh ? /记录时因大小超限省略了结果元数据/u : /Result metadata omitted by the recorded size limit/u);
     await attempts.evaluate(el => { el.style.maxWidth = '220px'; });
     assert.equal(await attempts.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
     const disclosure = event.locator('.toolAttempts summary').filter({ hasText: zh ? '查看参数' : 'View arguments' });

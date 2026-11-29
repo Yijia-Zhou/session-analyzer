@@ -130,6 +130,7 @@ function toolAttemptsText(section) {
         else if (call.result.sources?.length || call.result.metadata !== undefined) lines.push('Result evidence recorded.');
         if (call.result.sourcesOmitted) lines.push(`${call.result.sourcesOmitted} additional result sources omitted.`);
         if (call.result.metadata !== undefined) lines.push('Result metadata recorded.');
+        if (call.result.metadataOmitted) lines.push('Result metadata omitted by the recorded size limit.');
       } else if (hasResult) {
         lines.push('No separately attributable result evidence.');
       }

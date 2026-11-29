@@ -296,7 +296,11 @@ function validateToolAttemptGroups(groups, path) {
       }
       if (call.result !== undefined) {
         assertRecord(call.result, `${callPath}.result`);
-        assertAllowedKeys(call.result, ['sources', 'sourcesOmitted', 'metadata'], `${callPath}.result`);
+        assertAllowedKeys(call.result, ['sources', 'sourcesOmitted', 'metadata', 'metadataOmitted'], `${callPath}.result`);
+        if (call.result.metadataOmitted !== undefined
+            && (call.result.metadataOmitted !== true || call.result.metadata !== undefined)) {
+          throw detailContractError('invalid omitted result metadata', `${callPath}.result.metadataOmitted`);
+        }
         if (call.result.sources !== undefined) {
           assertArray(call.result.sources, `${callPath}.result.sources`);
           call.result.sources.forEach((source, sourceIndex) => {

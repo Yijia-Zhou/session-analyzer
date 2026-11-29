@@ -2771,9 +2771,14 @@ function executedToolCallResultEvidence(call) {
       if (omitted) result.sourcesOmitted = omitted;
     }
   }
-  if (Object.hasOwn(call, 'tool_result_metadata') && call.tool_result_metadata !== undefined) {
-    const metadata = sanitizeExecutionInventoryValue(call.tool_result_metadata, CODE_MODE_EXECUTION_INVENTORY_MAX_RESULT_CHARS);
-    if (hasMeaningfulToolValue(metadata)) result.metadata = metadata;
+  const recorded = call.tool_result_metadata;
+  if (typeof recorded === 'string' && /^omitted_due_to_size_limit(?: \(overage_bytes=\d+\))?$/u.test(recorded)) {
+    result.metadataOmitted = true;
+  } else if (recorded != null) {
+    const metadata = sanitizeExecutionInventoryValue(recorded, CODE_MODE_EXECUTION_INVENTORY_MAX_RESULT_CHARS);
+    if ((typeof recorded === 'object' && !Array.isArray(recorded)) || hasMeaningfulToolValue(metadata)) {
+      result.metadata = metadata;
+    }
   }
   return Object.keys(result).length ? result : null;
 }
@@ -2786,7 +2791,7 @@ function executedToolCallEntry(call, index) {
   // establish an attempted tool and is not promoted into Detail.
   if (!name && truncation?.originalNameBytes == null) return null;
   const redactedName = redactEmbeddedDataUrls(name, TIMELINE_DATA_URL_MARKER);
-  const boundedName = truncate(redactedName, CODE_MODE_EXECUTION_INVENTORY_MAX_NAME_CHARS);
+  const boundedName = truncatePreservingWhitespace(redactedName, CODE_MODE_EXECUTION_INVENTORY_MAX_NAME_CHARS);
   const nameWasBounded = boundedName.length < redactedName.length || redactedName !== name;
   const entry = {
     ordinal: index + 1,
