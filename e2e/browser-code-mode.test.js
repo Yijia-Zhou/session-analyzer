@@ -165,7 +165,7 @@ async function makeExecutionInventoryCodeModeCodexHome(t, { earlierMessages = 0 
       internal_chat_message_metadata_passthrough: {
         cell_id: 'weekly-export', tool_calls_complete: true,
         executed_tool_calls: [
-          { name: 'inspect_export', arguments: { name: 'weekly' } },
+          { name: 'inspect_export', arguments: { name: 'weekly', path: 'a  b.txt' } },
           { name: 'inspect_export', arguments: { _codex_executed_tool_call_truncated: { original_bytes: 8000, max_bytes: 4096 } } },
         ],
       },
@@ -557,7 +557,7 @@ test('browser Code Mode shows declared source and readable recorded attempts wit
     await weeklyList.waitFor();
     const entries = weeklyList.locator('ol > li');
     assert.equal(await entries.count(), 2);
-    assert.match(await entries.first().innerText(), /name="weekly"/u);
+    assert.equal(await entries.first().locator('code.toolAttemptArguments').innerText(), 'name="weekly", path="a  b.txt"');
     assert.match(await entries.last().innerText(), /8,000/u);
     assert.doesNotMatch(await entries.last().innerText(), /4,096/u);
     assert.equal(await weeklyList.locator('.toolAttemptBatch > p').count(), 1);
@@ -601,7 +601,9 @@ test('browser Code Mode shows declared source and readable recorded attempts wit
     for (const group of await page.locator('.trajectoryToolGroup:not([open]) > summary').all()) await group.click();
     const trajectoryCard = page.locator(`#timeline [data-trajectory-event-id="${weekly.id}"]`);
     await trajectoryCard.click();
-    await page.locator('#detail .toolAttempts').getByText('name="weekly"', { exact: true }).waitFor();
+    const inlineArgs = page.locator('#detail code.toolAttemptArguments');
+    await inlineArgs.waitFor();
+    assert.equal(await inlineArgs.innerText(), 'name="weekly", path="a  b.txt"');
     assert.equal(await page.locator('#detail .toolAttempts').count(), 1);
     await page.locator('#detail [data-detail-action="raw"]').click();
     await waitForDetailView(page, 'rawRefs');
@@ -646,7 +648,8 @@ test('keyboard focus stays on the next attempt summary when the previous card fi
     await firstCard.locator('.toolAttempts').waitFor();
     assert.equal(await secondSummary.evaluate(node => node === document.activeElement), true);
     await page.keyboard.press('Enter');
-    await secondCard.locator('.toolAttempts').getByText('name="weekly"', { exact: true }).waitFor();
+    await secondCard.locator('code.toolAttemptArguments').waitFor();
+    assert.equal(await secondCard.locator('code.toolAttemptArguments').innerText(), 'name="weekly", path="a  b.txt"');
   } finally {
     releaseFull.resolve();
   }
