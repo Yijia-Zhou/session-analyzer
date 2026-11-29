@@ -8,6 +8,7 @@ const path = require('node:path');
 const codex = require('../src/codex');
 const { materializeSessionForIndex } = require('../src/source-adapters');
 const { disposeIndexResources } = require('../src/index-resources');
+const { recordedConfigurationSection } = require('../src/codex-configuration');
 const { runHistoryCli } = require('../src/history-cli');
 const { startHistoryServer } = require('../src/history-server');
 const {
@@ -34,10 +35,10 @@ const response = (payload, metadata) => ({
   ...(metadata ? { metadata } : {}),
 });
 const event = (payload) => ({ type: 'event_msg', payload });
-const typedAssistant = (id, text) => event({
+const typedAssistant = (id, text, turnId = TURN_ID) => event({
   type: 'item_completed',
   thread_id: SESSION_ID,
-  turn_id: TURN_ID,
+  turn_id: turnId,
   item: { type: 'AgentMessage', id, content: [{ type: 'Text', text }], phase: 'final_answer' },
 });
 const assistantResponse = (id, text, metadata = {}) => response({
@@ -70,21 +71,14 @@ function deliveryRecord({ complete, body, excerpt = '', withSource = false } = {
     withSource ? retainedSource({ complete, revision: REVISION }) : undefined));
 }
 
-async function fixture(t) {
+async function rollout(t, messages) {
   const codexHome = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-delivered-message-'));
   const repoRoot = path.join(codexHome, 'repo');
   await fs.mkdir(repoRoot);
   await fs.mkdir(path.join(codexHome, 'sessions'));
-  const completeBody = 'DELIVERED_COMPLETE_BODY';
-  const excerpt = 'DELIVERED_INCOMPLETE_EXCERPT';
   const rows = [
     { type: 'session_meta', payload: { id: SESSION_ID, cwd: repoRoot, history_mode: 'paginated', cli_version: '0.172.0' } },
-    event({ type: 'task_started', turn_id: TURN_ID }),
-    assistantResponse('ordinary-assistant', 'ORDINARY_ASSISTANT_BODY'),
-    typedAssistant('ordinary-assistant', 'ORDINARY_ASSISTANT_BODY'),
-    deliveryRecord({ complete: true, body: completeBody, withSource: true }),
-    typedAssistant('delivered-complete', completeBody),
-    deliveryRecord({ complete: false, body: CODEX_DELIVERY_UNAVAILABLE_TEXT, excerpt, withSource: true }),
+    ...messages,
   ].map((row, index) => ({
     timestamp: new Date(Date.parse('2026-11-01T00:00:00Z') + index * 1000).toISOString(),
     ...row,
@@ -92,12 +86,21 @@ async function fixture(t) {
   const file = path.join(codexHome, 'sessions', `rollout-${SESSION_ID}.jsonl`);
   await fs.writeFile(file, rows.map(JSON.stringify).join('\n') + '\n', 'utf8');
   t.after(async () => fs.rm(codexHome, { recursive: true, force: true }));
-  return {
-    records: rows,
-    options: { codexHome, repoRoot },
-    completeBody,
-    excerpt,
-  };
+  return { records: rows, options: { codexHome, repoRoot } };
+}
+
+async function fixture(t) {
+  const completeBody = 'DELIVERED_COMPLETE_BODY';
+  const excerpt = 'DELIVERED_INCOMPLETE_EXCERPT';
+  const source = await rollout(t, [
+    event({ type: 'task_started', turn_id: TURN_ID }),
+    assistantResponse('ordinary-assistant', 'ORDINARY_ASSISTANT_BODY'),
+    typedAssistant('ordinary-assistant', 'ORDINARY_ASSISTANT_BODY'),
+    deliveryRecord({ complete: true, body: completeBody, withSource: true }),
+    typedAssistant('delivered-complete', completeBody),
+    deliveryRecord({ complete: false, body: CODEX_DELIVERY_UNAVAILABLE_TEXT, excerpt, withSource: true }),
+  ]);
+  return { ...source, completeBody, excerpt };
 }
 
 function mainEvents(session) {
@@ -109,6 +112,132 @@ async function sessionFor(index, sourceBacked) {
   assert.ok(indexed);
   return sourceBacked ? materializeSessionForIndex(index, indexed) : indexed;
 }
+
+async function checkReaderPaths(t, messages, check) {
+  const { options } = await rollout(t, messages);
+  const resident = await codex.__testOnly.buildUncompactedIndexForDetailTests(options);
+  const compact = await codex.buildIndex(options);
+  const cold = await codex.buildSourceBackedIndex(options);
+  const warm = await codex.buildSourceBackedIndex({ ...options, previousIndex: cold });
+  t.after(async () => {
+    for (const index of [warm, cold, compact, resident]) await disposeIndexResources(index);
+  });
+  assert.equal(warm.totals.reusedFileCount, 1);
+  for (const [index, sourceBacked] of [[resident, false], [compact, false], [cold, true], [warm, true]]) {
+    check(await sessionFor(index, sourceBacked), index);
+  }
+}
+
+for (const stamped of [false, true]) {
+  test(`a late delivery keeps its turn while the active cell continues (explicit exec turn: ${stamped})`, async (t) => {
+    const activeTurn = 'turn-with-pending-cell';
+    await checkReaderPaths(t, [
+      event({ type: 'task_started', turn_id: TURN_ID }),
+      event({ type: 'task_complete', turn_id: TURN_ID }),
+      event({ type: 'task_started', turn_id: activeTurn }),
+      { type: 'turn_context', payload: { turn_id: activeTurn, model: 'model-b' } },
+      response({ type: 'custom_tool_call', ...(stamped ? { turn_id: activeTurn } : {}), name: 'exec', call_id: 'exec-b', input: 'text(42)' }),
+      response({ type: 'custom_tool_call_output', call_id: 'exec-b', output: 'Script running with cell ID 42' }),
+      response({ type: 'message', role: 'assistant', id: 'message-b', content: [{ type: 'output_text', text: 'active message' }] }),
+      deliveryRecord({ complete: true, body: 'message from the earlier turn' }),
+      typedAssistant('message-b', 'active message', activeTurn),
+      response({ type: 'function_call', name: 'wait', call_id: 'wait-b', arguments: '{"cell_id":"42"}' }),
+      response({ type: 'function_call_output', call_id: 'wait-b', output: 'Script completed' }),
+      event({ type: 'task_complete', turn_id: activeTurn }),
+    ], (session, index) => {
+      const main = mainEvents(session);
+      const cell = main.find(e => e.kind === 'code_mode_operation');
+      assert.equal(cell.codeModeOperation.observationState, 'terminal');
+      assert.deepEqual(cell.codeModeOperation.phases.map(p => p.kind), ['exec', 'wait']);
+      assert.deepEqual(cell.rawRefs.map(r => r.line), [6, 7, 11, 12]);
+      if (stamped) assert.equal(cell.turnId, activeTurn);
+      const message = main.find(e => e.deliveredAssistantMessage);
+      assert.equal(message.turnId, TURN_ID);
+      assert.deepEqual(message.rawRefs.map(r => r.line), [9]);
+      assert.deepEqual(main.filter(e => e.searchText === 'active message').map(e => e.rawRefs.map(r => r.line)), [[8, 10]]);
+      const configuration = recordedConfigurationSection(index, SESSION_ID, cell.id);
+      assert.equal(configuration.status, 'recorded');
+      assert.equal(configuration.observations[0].model.value, 'model-b');
+      assert.equal(configuration.observations[0].end.line, 13);
+      assert.equal(recordedConfigurationSection(index, SESSION_ID, message.id), null);
+    });
+  });
+}
+
+test('legacy mirrors preserve distinct delivered messages when both turns are explicit and conflict', async (t) => {
+  const legacy = (message, turn_id) => event({ type: 'agent_message', message, turn_id });
+  await checkReaderPaths(t, [
+    legacy('conflicting turns', 'other-turn'), deliveryRecord({ complete: true, body: 'conflicting turns' }),
+    legacy('same turn', TURN_ID), deliveryRecord({ complete: true, body: 'same turn' }),
+    legacy('legacy turn omitted'), deliveryRecord({ complete: true, body: 'legacy turn omitted' }),
+    legacy('ordinary legacy mirror'), response({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ordinary legacy mirror' }] }),
+    legacy(CODEX_DELIVERY_UNAVAILABLE_TEXT, 'other-turn'), deliveryRecord({
+      complete: false, body: CODEX_DELIVERY_UNAVAILABLE_TEXT, excerpt: 'foreign excerpt',
+    }),
+  ], (session) => {
+    const owners = mainEvents(session).filter(e => e.kind === 'assistant_message');
+    assert.deepEqual(owners.map(e => [e.turnId, Boolean(e.deliveredAssistantMessage), e.rawRefs.map(r => r.line)]), [
+      ['other-turn', false, [2]], [TURN_ID, true, [3]], [TURN_ID, true, [4, 5]],
+      [TURN_ID, true, [6, 7]], ['', false, [8, 9]], ['other-turn', false, [10]], [TURN_ID, true, [11]],
+    ]);
+  });
+});
+
+test('only a verified adjacent typed mirror can share a late delivery while another turn is active', async (t) => {
+  const activeTurn = 'turn-with-pending-cell';
+  const body = 'synthetic delivered message';
+  for (const variant of ['exact', 'different ID', 'no response ID', 'different text', 'extra part', 'missing thread',
+    'different turn', 'duplicate response ID', 'duplicate typed ID', 'lifecycle between rows']) {
+    await t.test(variant, async (t) => {
+      const delivered = deliveryRecord({ complete: true, body });
+      const typed = typedAssistant('delivered-complete', body);
+      const intervening = [];
+      const earlier = [];
+      switch (variant) {
+        case 'different ID': typed.payload.item.id = 'independent'; break;
+        case 'no response ID': delete delivered.payload.id; break;
+        case 'different text': typed.payload.item.content[0].text += '!'; break;
+        case 'extra part': typed.payload.item.content.push({ type: 'Image', image_url: 'attachment-id' }); break;
+        case 'missing thread': delete typed.payload.thread_id; break;
+        case 'different turn': typed.payload.turn_id = activeTurn; break;
+        case 'duplicate response ID': earlier.push(assistantResponse(delivered.payload.id, 'separate response')); break;
+        case 'duplicate typed ID': earlier.push(typedAssistant(typed.payload.item.id, 'separate typed item')); break;
+        case 'lifecycle between rows': intervening.push(event({ type: 'task_complete', turn_id: activeTurn })); break;
+      }
+      const messages = [
+        event({ type: 'task_started', turn_id: TURN_ID }), ...earlier, event({ type: 'task_complete', turn_id: TURN_ID }),
+        event({ type: 'task_started', turn_id: activeTurn }), { type: 'turn_context', payload: { turn_id: activeTurn, model: 'model-b' } },
+        response({ type: 'custom_tool_call', name: 'exec', call_id: 'exec-b', input: 'text(42)' }),
+        response({ type: 'custom_tool_call_output', call_id: 'exec-b', output: 'Script running with cell ID 42' }),
+        delivered, ...intervening, typed,
+        response({ type: 'function_call', name: 'wait', call_id: 'wait-b', arguments: '{"cell_id":"42"}' }),
+        response({ type: 'function_call_output', call_id: 'wait-b', output: 'Script completed' }),
+        event({ type: 'task_complete', turn_id: activeTurn }),
+      ];
+      await checkReaderPaths(t, messages, (session, index) => {
+        const deliveryLine = messages.indexOf(delivered) + 2;
+        const typedLine = messages.indexOf(typed) + 2;
+        const main = mainEvents(session);
+        const delivery = main.find(e => e.deliveredAssistantMessage);
+        const cell = main.find(e => e.kind === 'code_mode_operation');
+        const terminal = variant === 'exact' || variant === 'different turn';
+        assert.equal(cell.codeModeOperation.observationState, terminal ? 'terminal' : 'unobserved_terminal');
+        assert.deepEqual(cell.codeModeOperation.phases.map(p => p.kind), terminal ? ['exec', 'wait'] : ['exec']);
+        assert.equal(delivery.turnId, TURN_ID);
+        assert.deepEqual(delivery.rawRefs.map(ref => ref.line), variant === 'exact' ? [deliveryLine, typedLine] : [deliveryLine]);
+        assert.equal(session.logicalEvents.filter(e => e.rawRefs.some(ref => ref.line === typedLine)).length, 1);
+        if (variant === 'exact') {
+          assert.equal(main.filter(e => e.kind === 'assistant_message').length, 1);
+          const config = recordedConfigurationSection(index, SESSION_ID, cell.id);
+          assert.equal(config.status, 'recorded');
+          assert.equal(config.observations[0].model.value, 'model-b');
+          assert.equal(config.observations[0].end.line, messages.length + 1);
+          assert.equal(recordedConfigurationSection(index, SESSION_ID, delivery.id), null);
+        }
+      });
+    });
+  }
+});
 
 async function cli(server, args) {
   let output = '';

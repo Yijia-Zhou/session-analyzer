@@ -1039,6 +1039,19 @@ function createCodexLogicalBuilder(deps) {
       && mirroredAttachmentIdentityMatches(leftRaw, rightRaw);
   }
 
+  function isLegacyAssistantMirror(legacy, response) {
+    if (legacy?.recordType !== 'event_msg' || legacy.payloadType !== 'agent_message'
+        || response?.recordType !== 'response_item' || response.payloadType !== 'message' || response.role !== 'assistant'
+        || (legacy.turnId && response.turnId && legacy.turnId !== response.turnId)
+        || !mirroredMessageTextMatches(legacy.messageText, response.messageText)
+        || !mirroredAttachmentIdentityMatches(legacy, response)) return false;
+    const legacyAsync = asyncAgentMessageFromRaw(legacy);
+    const responseAsync = asyncAgentMessageFromRaw(response);
+    return legacyAsync
+      ? Boolean(responseAsync && asyncMessageRawIdentityMatches(legacy, legacyAsync, response, responseAsync))
+      : !responseAsync;
+  }
+
   function buildDeveloperMessageEvent(raw) {
     return createLogicalEvent({
       id: `${raw.sessionId}:logical:developer:${raw.line}`,
@@ -1203,12 +1216,54 @@ function createCodexLogicalBuilder(deps) {
     return null;
   }
 
+  function adjacentDeliveryMirrors(rawEvents) {
+    const candidates = new Map();
+    for (let i = 1; i < rawEvents.length; i++) {
+      const owner = rawEvents[i - 1];
+      if (!owner.deliveredAssistantMessage) continue;
+      const mirror = rawEvents[i];
+      const id = owner.parsed.payload.id;
+      const completion = mirror.parsed?.payload;
+      const item = completion?.item;
+      const text = owner.parsed.payload.content[0].text;
+      if (typeof id !== 'string' || !id || mirror.sessionId !== owner.sessionId
+          || mirror.source.file !== owner.source.file || mirror.source.line !== owner.source.line + 1
+          || mirror.recordType !== 'event_msg' || mirror.payloadType !== 'item_completed'
+          || completion.thread_id !== owner.sessionId || completion.turn_id !== owner.turnId
+          || item?.type !== 'AgentMessage' || item.delivery === 'async' || item.id !== id
+          || !Array.isArray(item.content) || item.content.length !== 1
+          || item.content[0]?.type !== 'Text' || item.content[0].text !== text
+          || [owner.sessionId, owner.turnId, id, text].some(hasExternalizedImage)
+          || !mirroredAttachmentIdentityMatches(owner, mirror)) continue;
+      candidates.set(id, { owner, mirror });
+    }
+    if (candidates.size) {
+      // A repeated response or completion ID makes the pair ambiguous, even
+      // if the duplicate itself lacks enough content to become a message.
+      for (const raw of rawEvents) {
+        const payload = raw.parsed?.payload;
+        if (raw.recordType === 'response_item') {
+          const pair = candidates.get(payload?.id);
+          if (pair && pair.owner !== raw) candidates.delete(payload.id);
+        } else if (raw.recordType === 'event_msg' && raw.payloadType === 'item_completed') {
+          const pair = candidates.get(payload?.item?.id);
+          if (pair && pair.mirror !== raw) candidates.delete(payload.item.id);
+        }
+      }
+    }
+    return new Map([...candidates.values()].map(({ owner, mirror }) => [owner.rawId, mirror]));
+  }
+
   function buildLogicalEvents(rawEvents, initialOwnedHeader = rawEvents[0]) {
     const sideBoundary = sideChatBoundary(rawEvents, initialOwnedHeader);
+    // A verified completion mirrors the retained delivery's owner, including
+    // when both are written during a later turn. Remove the mirror before
+    // computing positional scopes; the normal mirror pass appends its Raw ref.
+    const typedMirrors = adjacentDeliveryMirrors(rawEvents);
+    const omittedTyped = new Set([...typedMirrors.values()].map(raw => raw.rawId));
+    if (omittedTyped.size) rawEvents = rawEvents.filter(raw => !omittedTyped.has(raw.rawId));
     const requestCwds = new Map();
     rawEvents = semanticRawEvents(rawEvents, remainingToolPeer, requestCwds);
-    const typedMirrors = new Map();
-    const omittedTyped = new Set();
     const responseById = new Map();
     const epochs = turnBoundaryEpochs(rawEvents);
     for (const raw of rawEvents) {
@@ -1734,21 +1789,13 @@ function createCodexLogicalBuilder(deps) {
       }
 
       if (raw.recordType === 'event_msg' && raw.payloadType === 'agent_message') {
-        const asyncMessage = asyncAgentMessageFromRaw(raw);
-        if (next && next.recordType === 'response_item' && next.payloadType === 'message' && next.role === 'assistant'
-            && mirroredMessageTextMatches(next.messageText, raw.messageText)
-            && mirroredAttachmentIdentityMatches(raw, next)) {
-          const nextAsyncMessage = asyncAgentMessageFromRaw(next);
-          const canMergeMirror = asyncMessage
-            ? Boolean(nextAsyncMessage && asyncMessageRawIdentityMatches(raw, asyncMessage, next, nextAsyncMessage))
-            : !nextAsyncMessage && mirroredAttachmentIdentityMatches(raw, next);
-          if (canMergeMirror) {
-            logicalEvents.push(buildConversationEvent(`${raw.sessionId}:logical:assistant:${raw.line}`, 'assistant_message', 'assistant', next.messageText, [raw, next]));
-            consumed.add(raw.rawId);
-            consumed.add(next.rawId);
-            continue;
-          }
+        if (isLegacyAssistantMirror(raw, next)) {
+          logicalEvents.push(buildConversationEvent(`${raw.sessionId}:logical:assistant:${raw.line}`, 'assistant_message', 'assistant', next.messageText, [raw, next]));
+          consumed.add(raw.rawId);
+          consumed.add(next.rawId);
+          continue;
         }
+        const asyncMessage = asyncAgentMessageFromRaw(raw);
         if (asyncMessage) {
           const event = buildConversationEvent(`${raw.sessionId}:logical:assistant:${raw.line}`, 'assistant_message', 'assistant', raw.messageText, [raw]);
           logicalEvents.push(event);
@@ -1762,17 +1809,7 @@ function createCodexLogicalBuilder(deps) {
       }
 
       if (raw.recordType === 'response_item' && raw.payloadType === 'message' && raw.role === 'assistant') {
-        const previousAsyncMessage = prev ? asyncAgentMessageFromRaw(prev) : null;
-        const currentAsyncMessage = asyncAgentMessageFromRaw(raw);
-        const canMergeMirror = prev
-          && prev.recordType === 'event_msg'
-          && prev.payloadType === 'agent_message'
-          && mirroredMessageTextMatches(prev.messageText, raw.messageText)
-          && mirroredAttachmentIdentityMatches(prev, raw)
-          && (previousAsyncMessage
-            ? Boolean(currentAsyncMessage && asyncMessageRawIdentityMatches(prev, previousAsyncMessage, raw, currentAsyncMessage))
-            : !currentAsyncMessage);
-        if (canMergeMirror) {
+        if (isLegacyAssistantMirror(prev, raw)) {
           consumed.add(raw.rawId);
           continue;
         }

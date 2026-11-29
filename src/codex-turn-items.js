@@ -126,13 +126,18 @@ function transportTurnMatches(row, turnId) {
   return !turnId || typeof recorded !== 'string' || !recorded || recorded === turnId;
 }
 
+// Transport rows and confirmed deliveries name their originating turn, even
+// when persistence places them among another turn's records.
+function hasNonPositionalTurn(raw) {
+  return isDynamicTransport(raw) || Boolean(raw?.deliveredAssistantMessage);
+}
+
 function turnBoundaryEpochs(rawEvents) {
   const epochs = new Map();
   let epoch = { number: 0, turnId: '' };
   let turnId = '';
   for (const raw of rawEvents) {
-    // A transport message names the turn of its invocation, even if it arrives later.
-    if (isDynamicTransport(raw)) {
+    if (hasNonPositionalTurn(raw)) {
       epochs.set(raw.rawId, epoch);
       continue;
     }
@@ -1318,4 +1323,4 @@ function additionalToolsSummary(payload) {
   return { valid: payload?.type === 'additional_tools' && payload.role === 'developer' && Array.isArray(payload.tools), entries: tools.length, count, names, unsupported, incomplete, shortened: incomplete || names.length >= 24 };
 }
 
-module.exports = { captureToolArgumentEvidence, collaborationThreadId, typedItemRecord, semanticRaw, semanticRawEvents, turnBoundaryEpochs, resolvedSubAgentStartup, additionalToolsSummary, hasGeneratedImageFile, scopedRequestToolName, scopedRequestPeer, followsToolRequest, toolRowMatchesTurn, mergeToolTurn, toolPeersInTurn, legacyMcpStatus, historicalMcpPeer, matchesToolOutput, dynamicToolPeer, legacyCommandOrPatchMatches };
+module.exports = { captureToolArgumentEvidence, collaborationThreadId, typedItemRecord, semanticRaw, semanticRawEvents, hasNonPositionalTurn, turnBoundaryEpochs, resolvedSubAgentStartup, additionalToolsSummary, hasGeneratedImageFile, scopedRequestToolName, scopedRequestPeer, followsToolRequest, toolRowMatchesTurn, mergeToolTurn, toolPeersInTurn, legacyMcpStatus, historicalMcpPeer, matchesToolOutput, dynamicToolPeer, legacyCommandOrPatchMatches };
