@@ -8714,7 +8714,24 @@ function presentCommittedTimelineAppend(boundary, suffixEvents) {
   }
 }
 
-function renderTimeline() {
+function captureTimelineAttemptDisclosures() {
+  const disclosures = el.timeline.querySelectorAll('.event details[data-attempt-disclosure]:is([open], :focus-within)');
+  return Array.from(disclosures, node => {
+    const eventId = node.closest('.event').dataset.eventId;
+    const key = node.dataset.attemptDisclosure;
+    const summary = node.querySelector('summary');
+    const pre = node.querySelector('pre');
+    return {
+      selector: `.event[data-event-id="${CSS.escape(eventId)}"] details[data-attempt-disclosure="${CSS.escape(key)}"]`,
+      open: node.open,
+      focusedPart: summary === document.activeElement ? 'summary' : pre === document.activeElement ? 'pre' : null,
+      scrollTop: pre.scrollTop,
+      scrollLeft: pre.scrollLeft,
+    };
+  });
+}
+
+function renderTimeline({ preserveAttemptDisclosures = false } = {}) {
   syncMainPresentationUi();
   if (state.searchScope !== 'session') {
     clearContextReveal({ render: false });
@@ -8737,7 +8754,19 @@ function renderTimeline() {
     && !excerpt
     && state.currentEvents.length > 0
     && Boolean(state.timelineDataContext);
+  const disclosures = preserveAttemptDisclosures ? captureTimelineAttemptDisclosures() : [];
   replaceTimelineRoot(markup, ownsMountedMainCards ? 'main' : 'non-main');
+  for (const saved of disclosures) {
+    const node = el.timeline.querySelector(saved.selector);
+    if (!node) continue;
+    node.open = saved.open;
+    if (saved.scrollTop || saved.scrollLeft) {
+      node.querySelector('pre').scrollTo(saved.scrollLeft, saved.scrollTop);
+    }
+    if (saved.focusedPart && document.activeElement === document.body) {
+      node.querySelector(saved.focusedPart).focus({ preventScroll: true });
+    }
+  }
   state.searchSurfaceContexts.timeline = state.timelineDataContext === timelineDataContextKey()
     ? timelineSearchSurfaceContextKey()
     : '';
@@ -9093,9 +9122,9 @@ function presentDetailWithFullRenderFallback(transaction) {
   const restoreOverviewFocus = trajectoryPresentationActive()
     && document.activeElement === el.timeline.querySelector('.trajectoryOverviewViewport');
   // The reader may have tabbed to another card while Code Mode Detail loaded.
-  const focusedControl = transaction.event.kind === 'code_mode_operation'
-    ? document.activeElement?.closest('.eventToggle, .attemptSummary') : null;
-  const focusedEventId = focusedControl?.closest('.event')?.dataset.eventId;
+  const focusedControlSelector = transaction.event.kind === 'code_mode_operation'
+    && ['.eventToggle', '.attemptSummary', '.eventCollapseBtn'].find(selector => document.activeElement?.matches(selector));
+  const focusedEventId = focusedControlSelector && document.activeElement.closest('.event')?.dataset.eventId;
   if (selectedInspectorNeedsDetailFallback(transaction)) {
     const current = currentTimelineEvent(transaction.event.id)
       || detachedContextEvent(transaction.event.id);
@@ -9106,12 +9135,11 @@ function presentDetailWithFullRenderFallback(transaction) {
       });
     }
   }
-  renderTimeline();
+  renderTimeline({ preserveAttemptDisclosures: true });
   if (restoreOverviewFocus && trajectoryPresentationActive() && document.activeElement === document.body) {
     el.timeline.querySelector('.trajectoryOverviewViewport')?.focus({ preventScroll: true });
   } else if (focusedEventId && document.activeElement === document.body) {
-    const selector = focusedControl.matches('.attemptSummary') ? '.attemptSummary' : '.eventToggle';
-    el.timeline.querySelector(`.event[data-event-id="${CSS.escape(focusedEventId)}"] ${selector}`)?.focus({ preventScroll: true });
+    el.timeline.querySelector(`.event[data-event-id="${CSS.escape(focusedEventId)}"] ${focusedControlSelector}`)?.focus({ preventScroll: true });
   }
 }
 

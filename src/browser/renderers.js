@@ -43,7 +43,7 @@
     return i18n.t(locale(), 'section', key, vars);
   }
 
-  function renderAttemptArguments(call) {
+  function renderAttemptArguments(call, attemptKey) {
     if (call.argumentCompleteness === 'truncated') {
       const limits = call.arguments;
       const label = limits.omittedCalls != null ? 'toolAttemptListLimit' : 'toolAttemptTruncated';
@@ -60,22 +60,22 @@
     if (inline.length <= 72) {
       return `<code class="toolAttemptArguments">${escapeHtml(inline)}</code>`;
     }
-    return `<details><summary>${escapeHtml(tr('toolAttemptArguments'))}</summary><pre><code>${escapeHtml(JSON.stringify(args, null, 2))}</code></pre></details>`;
+    return `<details data-attempt-disclosure="${attemptKey}:arguments"><summary>${escapeHtml(tr('toolAttemptArguments'))}</summary><pre><code>${escapeHtml(JSON.stringify(args, null, 2))}</code></pre></details>`;
   }
 
-  function renderAttemptResult(result) {
+  function renderAttemptResult(result, attemptKey) {
     const sources = (result.sources || []).map((source) =>
       `<p>${escapeHtml(tr('toolAttemptSource'))} · <code class="toolAttemptSource">${escapeHtml([source.type, source.id].filter(Boolean).join(' · '))}</code></p>`).join('');
     const omitted = result.sourcesOmitted
       ? `<p class="toolAttemptNote">${escapeHtml(tr('toolAttemptMoreSources', { count: result.sourcesOmitted }))}</p>` : '';
     const metadata = result.metadata === undefined ? ''
-      : `<details><summary>${escapeHtml(tr('toolAttemptMetadata'))}</summary><pre><code>${escapeHtml(JSON.stringify(result.metadata, null, 2))}</code></pre></details>`;
+      : `<details data-attempt-disclosure="${attemptKey}:metadata"><summary>${escapeHtml(tr('toolAttemptMetadata'))}</summary><pre><code>${escapeHtml(JSON.stringify(result.metadata, null, 2))}</code></pre></details>`;
     const omission = result.metadataOmitted
       ? `<p class="toolAttemptNote">${escapeHtml(tr('toolAttemptMetadataOmitted'))}</p>` : '';
     return sources + omitted + metadata + omission;
   }
 
-  function renderAttemptBatch(group) {
+  function renderAttemptBatch(group, groupIndex) {
     const calls = group.calls;
     const hasResults = calls.some((call) => call.result);
     const phase = group.phase === 'wait' ? tr('toolAttemptWait', { count: group.waitIndex })
@@ -86,9 +86,10 @@
       const name = escapeHtml(call.name || attemptSectionLabel('Unnamed tool')).replace(/\r/gu, '&#13;');
       const clipped = call.nameCompleteness === 'truncated'
         ? ` <span class="toolAttemptNote">(${escapeHtml(attemptSectionLabel('Tool name incomplete'))})</span>` : '';
-      const result = call.result ? renderAttemptResult(call.result)
+      const attemptKey = escapeHtml(`${group.phaseIndex ?? groupIndex}:${call.ordinal}`);
+      const result = call.result ? renderAttemptResult(call.result, attemptKey)
         : hasResults ? `<p class="toolAttemptNote">${escapeHtml(tr('toolAttemptNoResult'))}</p>` : '';
-      return `<li value="${escapeHtml(call.ordinal)}"><code class="toolAttemptName">${name}</code>${clipped} ${renderAttemptArguments(call)}${result}</li>`;
+      return `<li value="${escapeHtml(call.ordinal)}"><code class="toolAttemptName">${name}</code>${clipped} ${renderAttemptArguments(call, attemptKey)}${result}</li>`;
     }).join('');
     const notes = [];
     if (calls.length && !hasResults) notes.push(tr('toolAttemptGroupNoResult'));

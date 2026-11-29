@@ -118,7 +118,7 @@ async function makeSingleLineRawCodeModeCodexHome(t) {
   return { codexHome, repoRoot: rawRepoRoot };
 }
 
-async function makeExecutionInventoryCodeModeCodexHome(t, { earlierMessages = 0 } = {}) {
+async function makeExecutionInventoryCodeModeCodexHome(t, { earlierMessages = 0, attemptArguments = { note: 'long argument '.repeat(12) } } = {}) {
   const codexHome = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-analyzer-browser-code-mode-inventory-'));
   const inventoryRepoRoot = path.join(codexHome, 'repo');
   const sessionId = 'c1c1c1c1-c1c1-41c1-81c1-c1c1c1c1c1c1';
@@ -149,7 +149,7 @@ async function makeExecutionInventoryCodeModeCodexHome(t, { earlierMessages = 0 
             ],
             tool_result_metadata: { isError: false, note: 'host-recorded result evidence' },
           },
-          { name: 'read  note', arguments: { note: 'long argument '.repeat(12) },
+          { name: 'read  note', arguments: attemptArguments,
             tool_result_metadata: 'omitted_due_to_size_limit (overage_bytes=9)' },
         ],
         tool_calls_complete: true,
@@ -655,6 +655,65 @@ test('keyboard focus stays on the next attempt summary when the previous card fi
   }
 });
 
+test('a late sibling preview preserves open tool attempts and the current keyboard focus', async (t) => {
+  const attemptArguments = Object.fromEntries(Array.from({ length: 90 }, (_, i) => [`argument_${i}`, i]));
+  const fixture = await makeExecutionInventoryCodeModeCodexHome(t, { attemptArguments });
+  const index = await buildIndex({ repoRoot: fixture.repoRoot, codexHome: fixture.codexHome });
+  const session = await materializeIndexedSession(index, fixture.sessionId);
+  const [first, second] = session.logicalEvents.filter(event => event.kind === 'code_mode_operation');
+  for (const focus of ['arguments', 'metadata', 'closed arguments', 'argument text', 'collapse button', 'other card']) {
+    await t.test(focus, async t => {
+      const releasePreview = deferred();
+      const { page } = await openWave1bM2App(t, index, {
+        locale: 'en',
+        serverOptions: {
+          async buildEventDetail(index, session, id, layer, options) {
+            if (id === second.id && options.foldedCodeMode) await releasePreview.promise;
+            return buildEventDetailForSession(index, session, id, layer, options);
+          },
+        },
+      });
+      try {
+        if (focus === 'argument text') await page.setViewportSize({ width: 1000, height: 400 });
+        const card = page.locator(`#timeline .event[data-event-id="${first.id}"]`);
+        const sibling = page.locator(`#timeline .event[data-event-id="${second.id}"]`);
+        await card.locator('.codeModeCollapsedPreview').waitFor();
+        await card.locator('.attemptSummary').press('Enter');
+        const summaries = card.locator('.toolAttempts details > summary');
+        const args = summaries.filter({ hasText: 'View arguments' });
+        const metadata = summaries.filter({ hasText: 'Result metadata' });
+        const pre = args.locator('..').locator('pre');
+        await metadata.press('Enter');
+        await args.press('Enter');
+        if (focus === 'closed arguments') await args.press('Enter');
+        const target = {
+          arguments: args,
+          metadata,
+          'closed arguments': args,
+          'argument text': pre,
+          'collapse button': card.locator('.eventCollapseBtn'),
+          'other card': sibling.locator('.attemptSummary'),
+        }[focus];
+        if (focus === 'argument text') {
+          await args.press('Tab');
+          assert.equal(await pre.evaluate(node => node === document.activeElement), true);
+          assert.equal(await pre.evaluate(node => { node.scrollTop = 64; return node.scrollTop; }), 64);
+        } else {
+          await target.focus();
+        }
+        releasePreview.resolve();
+        await sibling.locator('.codeModeCollapsedPreview').waitFor();
+        assert.equal(await args.evaluate(node => node.parentElement.open), focus !== 'closed arguments');
+        assert.equal(await metadata.evaluate(node => node.parentElement.open), true);
+        assert.equal(await target.evaluate(node => node === document.activeElement), true);
+        if (focus === 'argument text') assert.equal(await pre.evaluate(node => node.scrollTop), 64);
+      } finally {
+        releasePreview.resolve();
+      }
+    });
+  }
+});
+
 test('scrolling a folded Code Mode card reads only its declaration and a late preview cannot replace expanded Detail', async (t) => {
   const fixture = await makeExecutionInventoryCodeModeCodexHome(t, { earlierMessages: 30 });
   const index = await buildIndex({ repoRoot: fixture.repoRoot, codexHome: fixture.codexHome });
@@ -740,7 +799,7 @@ test('browser Code Mode projects direct write_stdin emissions as terminal reques
   assert.equal((await poll.locator('.eventHeader').textContent()).includes('npm test'), false);
 
   await poll.locator('.eventHeader > .eventToggle').click();
-  await page.waitForSelector(`#timeline .event[data-event-id="${operations[0].id}"] .eventBody`);
+  await poll.locator('.eventBody .kvTable').waitFor();
   assert.match(await poll.textContent(), /Background terminal poll request.*Process ID.*49497.*Output.*still working/s);
   assert.equal((await poll.textContent()).match(/Background terminal poll request/g)?.length, 1);
   assert.equal((await poll.textContent()).includes('Request type'), false);
@@ -751,7 +810,7 @@ test('browser Code Mode projects direct write_stdin emissions as terminal reques
   assert.equal(await poll.locator('.codeModeSource').count(), 0);
 
   await input.locator('.eventHeader > .eventToggle').click();
-  await page.waitForSelector(`#timeline .event[data-event-id="${operations[1].id}"] .eventBody`);
+  await input.locator('.eventBody').getByText('Requested input (JSON string)', { exact: true }).waitFor();
   assert.match(await input.textContent(), /Background terminal input request.*Requested input \(JSON string\).*q\\n/s);
   assert.equal((await input.textContent()).includes('Originating command'), false);
   assert.equal((await input.textContent()).match(/Background terminal input request/g)?.length, 1);
@@ -788,7 +847,7 @@ test('background terminal metadata keeps differing response IDs and raw evidence
     const card = page.locator(`#timeline .event[data-event-id="${event.id}"]`);
     await page.waitForFunction((id) => document.querySelector(`[data-event-id="${CSS.escape(id)}"]`)?.classList.contains('code-mode-single-tool'), event.id);
     await card.locator('.eventHeader > .eventToggle').click();
-    await card.locator('.eventBody').waitFor();
+    await card.locator('.eventBody .kvTable').waitFor();
     assert.equal(await card.locator('.kvTable').count(), 1);
     const metadata = await card.locator('.kvTable').textContent();
     assert.match(metadata, /49497.*49498.*0/s);
