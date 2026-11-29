@@ -1532,12 +1532,13 @@ function kindLabel(value) {
   return i18n.eventKindLabel(value, state.locale) || KIND_LABELS[value] || humanizeKind(value) || value;
 }
 
-function timelineEventDetail(event) {
-  if (!event) return null;
-  return state.detailCache[detailKey(state.selectedSessionId, activeLayerId(), event.id)] || null;
+function timelineEventDetail(eventId) {
+  const layer = activeLayerId();
+  return state.detailCache[detailKey(state.selectedSessionId, layer, eventId)]
+    || (layer === 'main' && state.detailCache[detailKey(state.selectedSessionId, 'folded-main', eventId)]) || null;
 }
 
-function codeModeEventPresentation(event, detail = timelineEventDetail(event)) {
+function codeModeEventPresentation(event, detail = timelineEventDetail(event?.id)) {
   if (event?.kind !== 'code_mode_operation') return null;
   const presentation = detail?.presentation;
   return presentation && codeModePresentationContract.isCodeModePresentationVariant(presentation.variant)
@@ -1546,6 +1547,7 @@ function codeModeEventPresentation(event, detail = timelineEventDetail(event)) {
 }
 
 function detailHasWebProjection(detail) {
+  if (detail?.hasWebProjection) return true;
   if (detail?.presentation?.variant
       === codeModePresentationContract.CODE_MODE_PRESENTATION_VARIANT.SINGLE_TOOL
       && detail.presentation.toolName === 'web__run') return true;
@@ -1554,18 +1556,10 @@ function detailHasWebProjection(detail) {
   ));
 }
 
-function compactCodeModeWebLifecycleIds() {
-  const ids = new Set();
-  for (const detail of Object.values(state.detailCache)) {
-    if (detail?.kind !== 'code_mode_operation' || !detailHasWebProjection(detail)) continue;
-    for (const section of detail.inspectorSections || []) {
-      if (section?.type !== 'event_refs') continue;
-      for (const item of section.items || []) {
-        if (item?.kind === 'web_search' && item.id) ids.add(item.id);
-      }
-    }
-  }
-  return ids;
+function isCompactWebLifecycle(event) {
+  if (event.kind !== 'web_search') return false;
+  const parentId = navigationApi.enclosingOperationParentId(event);
+  return Boolean(parentId && detailHasWebProjection(timelineEventDetail(parentId)));
 }
 
 function codeModeRequestEvidenceBadge(value) {
@@ -5325,13 +5319,13 @@ function focusHistoryEvent(eventId) {
   header.scrollIntoView({ block: 'start', behavior: 'instant' });
 }
 
-function renderHistoryContextCards(events, compactWebLifecycleIds) {
+function renderHistoryContextCards(events) {
   const context = state.historyEvidence.context;
   const gap = (label) => `<div class="historyContextGap">⋯ <span>${escapeHtml(label)}</span></div>`;
   return `${context.previous ? gap(t('historyEarlierRecords')) : ''}${events.map((event, index) => {
     const before = events[index - 1];
     const omitted = before && context.gaps?.find((item) => item.beforeEventId === before.id && item.afterEventId === event.id);
-    return `${omitted?.count > 0 ? gap(t('historySkippedRecords', { count: omitted.count })) : ''}${renderTimelineCardMarkup(event, compactWebLifecycleIds)}`;
+    return `${omitted?.count > 0 ? gap(t('historySkippedRecords', { count: omitted.count })) : ''}${renderTimelineCardMarkup(event)}`;
   }).join('')}${context.next ? gap(t('historyLaterRecords')) : ''}`;
 }
 
@@ -7068,12 +7062,25 @@ function captureReadingPosition(button) {
   const visibleExpandedIds = new Set([...el.timeline.querySelectorAll('.event.expanded[data-event-id]')]
     .filter((node) => rectIntersectsScrollport(node.getBoundingClientRect(), bounds, true))
     .map((node) => node.dataset.eventId));
+  const layer = activeLayerId();
+  const detailRequests = [];
+  for (const event of renderedTimelineEvents()) {
+    const key = detailKey(state.selectedSessionId, layer, event.id);
+    if (state.detailCache[key] || state.detailPending[key] || visibleExpandedIds.has(event.id)) {
+      detailRequests.push({ eventId: event.id, key, foldedCodeMode: false });
+    } else if (layer === 'main' && event.kind === 'code_mode_operation') {
+      const foldedKey = detailKey(state.selectedSessionId, 'folded-main', event.id);
+      if (state.detailCache[foldedKey] || state.detailPending[foldedKey]) {
+        detailRequests.push({ eventId: event.id, key: foldedKey, foldedCodeMode: true });
+      }
+    }
+  }
   return {
     scope: readingScopeKey(), sessionId: state.selectedSessionId,
     historyContext: historyExcerptActive() ? { ref: state.historyEvidence.ref,
       originalRef: state.historyEvidence.originalRef, displayOverrides: { ...state.historyEvidence.displayOverrides },
       viewport: historyContextViewport() } : null,
-    layerId: activeLayerId(), searchQuery: state.searchQuery, searchFilters: { ...state.searchFilters },
+    layerId: layer, searchQuery: state.searchQuery, searchFilters: { ...state.searchFilters },
     mainPresentationId: state.mainPresentationId, profileId: state.profileId,
     profileDraft: cloneProfile(state.profileDraft || activeProfile()),
     projectReturnContext: state.projectReturnContext,
@@ -7086,10 +7093,7 @@ function captureReadingPosition(button) {
     detailScrollTop: el.detail.closest('.detailPane').scrollTop,
     mobileView: state.mobileView,
     returnFocus: captureCollaborationAction(button),
-    detailEventIds: renderedTimelineEvents().filter((item) => {
-      const key = detailKey(state.selectedSessionId, activeLayerId(), item.id);
-      return state.detailCache[key] || state.detailPending[key] || visibleExpandedIds.has(item.id);
-    }).map((item) => item.id),
+    detailRequests,
     navigationEventReveal: structuredClone(state.navigationEventReveal),
     temporaryEventReveal: state.temporaryEventReveal ? {
       eventId: state.temporaryEventReveal.event.id,
@@ -7196,6 +7200,14 @@ function startReadingRestoration(position, { historyPosition = position, consume
   return operation.promise;
 }
 
+async function restoreReadingDetails(requests) {
+  await Promise.all(requests.map(({ eventId, key, foldedCodeMode }) => {
+    const event = currentTimelineEvent(eventId);
+    return event && (state.detailPending[key] || ensureEventDetail(event, { foldedCodeMode }));
+  }));
+  return requests.map(({ key }) => state.detailErrors[key]).find(Boolean);
+}
+
 async function restoreReadingPosition(position, operation, { historyPosition = position, consumeHistory = true,
   historyCurrent = () => state.readingHistory.at(-1) === historyPosition, piNavigation = false } = {}) {
   state.searchQuery = position.searchQuery;
@@ -7211,11 +7223,12 @@ async function restoreReadingPosition(position, operation, { historyPosition = p
   el.profileSelect.value = position.profileId;
   syncSearchInputValue();
   updateProfileApplicabilityUi();
+  // Retry failures for the same representation saved at departure.
+  for (const { key } of position.detailRequests) delete state.detailErrors[key];
   if (position.historyContext) {
     const current = () => (piNavigation || state.readingRestoration === operation) && historyCurrent()
       && position.scope === readingScopeKey();
     operation.current = current;
-    for (const id of position.detailEventIds) delete state.detailErrors[detailKey(position.sessionId, position.layerId, id)];
     const opened = await openHistoryEvidence(position.historyContext.ref, {
       originalRef: position.historyContext.originalRef, preserveReadingHistory: true,
       displayOverrides: position.historyContext.displayOverrides, piNavigation,
@@ -7228,9 +7241,8 @@ async function restoreReadingPosition(position, operation, { historyPosition = p
       if (position.detailView.type === 'rawRefs') await showRaw(selected, { replace: true, passive: true });
       else showInspector(selected, { replace: true, passive: true, mobileView: 'events' });
     } else resetDetailPane();
-    await Promise.all(position.detailEventIds.map((id) => currentTimelineEvent(id)).filter(Boolean).map((event) => loadEventDetail(event)));
+    const detailFailure = await restoreReadingDetails(position.detailRequests);
     if (!operation.current()) return false;
-    const detailFailure = position.detailEventIds.map((id) => state.detailErrors[detailKey(position.sessionId, position.layerId, id)]).find(Boolean);
     if (detailFailure) throw Object.assign(new Error(detailFailure.message), detailFailure);
     setMobileView(position.mobileView, { scroll: false });
     restoreHistoryContextViewport(position.historyContext.viewport);
@@ -7253,8 +7265,6 @@ async function restoreReadingPosition(position, operation, { historyPosition = p
     && state.searchScope === 'session' && state.searchQuery === position.searchQuery
     && JSON.stringify(state.searchFilters) === JSON.stringify(position.searchFilters);
   operation.current = current;
-  // A previous attempt may have cached a detail failure for this same session.
-  for (const id of position.detailEventIds) delete state.detailErrors[detailKey(position.sessionId, position.layerId, id)];
   const loading = selectSession(position.sessionId, { mobileView: 'events', preserveReadingHistory: true, settleRequests: true, piNavigation });
   searchKey = searchTargetKey();
   await loading;
@@ -7289,10 +7299,8 @@ async function restoreReadingPosition(position, operation, { historyPosition = p
     }
   }
   setNavigationEventReveal(position.navigationEventReveal);
-  await Promise.all(position.detailEventIds.map((id) => currentTimelineEvent(id)).filter(Boolean).map((event) =>
-    state.detailPending[detailKey(position.sessionId, position.layerId, event.id)] || ensureEventDetail(event)));
+  const detailFailure = await restoreReadingDetails(position.detailRequests);
   if (!current()) return false;
-  const detailFailure = position.detailEventIds.map((id) => state.detailErrors[detailKey(position.sessionId, position.layerId, id)]).find(Boolean);
   if (detailFailure) throw Object.assign(new Error(detailFailure.message), detailFailure);
   // Detail arrival can change card heights. Restore the viewport after those details settle.
   state.trajectoryPresentationState = structuredClone(position.trajectory);
@@ -8389,10 +8397,9 @@ function renderRawForkSegmentHeading(event, previousEvent) {
   return key ? `<h3 class="rawForkSegmentHeading" data-fork-segment="${escapeHtml(event.forkSegment)}">${escapeHtml(t(key))}</h3>` : '';
 }
 
-function renderTimelineCardMarkup(event, compactWebLifecycleIds) {
+function renderTimelineCardMarkup(event, compactWebLifecycle = isCompactWebLifecycle(event)) {
   const ds = displayState(event);
   const presentation = codeModeEventPresentation(event);
-  const compactWebLifecycle = event.kind === 'web_search' && compactWebLifecycleIds.has(event.id);
   const temporaryReveal = state.temporaryEventReveal?.event.id === event.id
     && !hasCanonicalTimelineEvent(event.id);
   const historyLinked = historyContextCurrent() && state.historyEvidence.target.eventId === event.id;
@@ -8505,10 +8512,9 @@ function validateIncrementalMainAppend(boundary, suffixEvents) {
 
 function prepareIncrementalMainAppend(boundary, suffixEvents) {
   const eligibility = validateIncrementalMainAppend(boundary, suffixEvents);
-  const compactWebLifecycleIds = compactCodeModeWebLifecycleIds();
   const template = document.createElement('template');
   template.innerHTML = suffixEvents.map((event) => (
-    renderTimelineCardMarkup(event, compactWebLifecycleIds)
+    renderTimelineCardMarkup(event)
   )).join('');
   const fragment = template.content;
   const articles = [...fragment.querySelectorAll('.event[data-event-id]')];
@@ -8642,7 +8648,7 @@ function prependTrajectoryDetachedReference() {
       <h3>${escapeHtml(t('trajectoryDetachedReference'))}</h3>
       <p>${escapeHtml(t('trajectoryDetachedReferenceHint'))}</p>
     </header>
-    ${renderTimelineCardMarkup(event, new Set())}
+    ${renderTimelineCardMarkup(event, false)}
   </section>`;
   el.timeline.prepend(template.content);
 }
@@ -8720,13 +8726,12 @@ function renderTimeline() {
     renderTrajectoryProjection();
     return;
   }
-  const compactWebLifecycleIds = compactCodeModeWebLifecycleIds();
   const timelineEvents = renderedTimelineEvents();
   const excerpt = historyExcerptActive();
   const viewport = excerpt && el.timeline.dataset.historyContextRef === state.historyEvidence.ref ? historyContextViewport() : null;
-  const markup = excerpt ? renderHistoryContextCards(timelineEvents, compactWebLifecycleIds)
+  const markup = excerpt ? renderHistoryContextCards(timelineEvents)
     : `${renderInheritedContextCard()}${timelineEvents.map((event, index) => (
-      `${renderRawForkSegmentHeading(event, timelineEvents[index - 1])}${renderTimelineCardMarkup(event, compactWebLifecycleIds)}`
+      `${renderRawForkSegmentHeading(event, timelineEvents[index - 1])}${renderTimelineCardMarkup(event)}`
     )).join('')}`;
   const ownsMountedMainCards = activeLayerId() === 'main'
     && !excerpt
@@ -9087,6 +9092,10 @@ function presentDetailWithFullRenderFallback(transaction) {
   // Capture focus at settlement time, not request time: the user may have moved elsewhere.
   const restoreOverviewFocus = trajectoryPresentationActive()
     && document.activeElement === el.timeline.querySelector('.trajectoryOverviewViewport');
+  // The reader may have tabbed to another card while Code Mode Detail loaded.
+  const focusedControl = transaction.event.kind === 'code_mode_operation'
+    ? document.activeElement?.closest('.eventToggle, .attemptSummary') : null;
+  const focusedEventId = focusedControl?.closest('.event')?.dataset.eventId;
   if (selectedInspectorNeedsDetailFallback(transaction)) {
     const current = currentTimelineEvent(transaction.event.id)
       || detachedContextEvent(transaction.event.id);
@@ -9100,6 +9109,9 @@ function presentDetailWithFullRenderFallback(transaction) {
   renderTimeline();
   if (restoreOverviewFocus && trajectoryPresentationActive() && document.activeElement === document.body) {
     el.timeline.querySelector('.trajectoryOverviewViewport')?.focus({ preventScroll: true });
+  } else if (focusedEventId && document.activeElement === document.body) {
+    const selector = focusedControl.matches('.attemptSummary') ? '.attemptSummary' : '.eventToggle';
+    el.timeline.querySelector(`.event[data-event-id="${CSS.escape(focusedEventId)}"] ${selector}`)?.focus({ preventScroll: true });
   }
 }
 
@@ -9174,11 +9186,12 @@ function presentAcceptedDetailMutation(transaction, accepted) {
   return result;
 }
 
-function loadEventDetail(event) {
+function loadEventDetail(event, { foldedCodeMode = false } = {}) {
   const layer = activeLayerId();
   const sessionId = state.selectedSessionId;
   const generation = state.detailCacheGeneration;
-  const key = detailKey(sessionId, layer, event.id);
+  const fullKey = detailKey(sessionId, layer, event.id);
+  const key = foldedCodeMode ? detailKey(sessionId, 'folded-main', event.id) : fullKey;
   if (state.detailCache[key] || state.detailErrors[key]) {
     return Promise.resolve(closedDetailRequestResult({ requestOutcome: 'alreadyAvailable' }));
   }
@@ -9193,12 +9206,14 @@ function loadEventDetail(event) {
       presentationSettled: false,
     };
     detailRequestControllers.set(key, controller);
-    const transportPromise = api(`/api/sessions/${encodeURIComponent(sessionId)}/events/${encodeURIComponent(event.id)}/detail?layer=${encodeURIComponent(layer)}`, {
+    const view = foldedCodeMode ? '&view=folded' : '';
+    const transportPromise = api(`/api/sessions/${encodeURIComponent(sessionId)}/events/${encodeURIComponent(event.id)}/detail?layer=${encodeURIComponent(layer)}${view}`, {
       signal: controller.signal,
     });
     const classifiedPromise = transportPromise.then(
       (detail) => {
         if (detailRequestControllers.get(key) !== controller
+            || (foldedCodeMode && state.detailCache[fullKey])
             || state.selectedSessionId !== sessionId
             || state.detailCacheGeneration !== generation) {
           return { requestOutcome: 'stale', acceptedMutation: false };
@@ -9224,6 +9239,7 @@ function loadEventDetail(event) {
           return { requestOutcome: 'abort', acceptedMutation: false };
         }
         if (detailRequestControllers.get(key) !== controller
+            || (foldedCodeMode && state.detailCache[fullKey])
             || state.selectedSessionId !== sessionId
             || state.detailCacheGeneration !== generation) {
           return { requestOutcome: 'stale', acceptedMutation: false };
@@ -9278,10 +9294,11 @@ function loadEventDetail(event) {
   return state.detailPending[key];
 }
 
-function ensureEventDetail(event) {
+function ensureEventDetail(event, { foldedCodeMode = false } = {}) {
   const key = detailKey(state.selectedSessionId, activeLayerId(), event.id);
-  if (state.detailCache[key] || state.detailErrors[key]) return undefined;
-  return loadEventDetail(event);
+  if (state.detailCache[key] || (!foldedCodeMode && state.detailErrors[key])) return undefined;
+  if (foldedCodeMode && state.detailPending[key]) return state.detailPending[key];
+  return loadEventDetail(event, { foldedCodeMode });
 }
 
 function rectIntersectsScrollport(rect, bounds, hasScroller) {
@@ -9325,7 +9342,7 @@ function loadVisibleExpandedDetails() {
     const rect = article.getBoundingClientRect();
     articleGeometryReadCount += 1;
     if (!rectIntersectsScrollport(rect, bounds, Boolean(scroller))) continue;
-    ensureEventDetail(item);
+    ensureEventDetail(item, { foldedCodeMode: state.sourceKind === 'codex' && !article.classList.contains('expanded') });
     ensuredDetailCount += 1;
   }
   recordVisibleDetailScanObservation({

@@ -23,7 +23,7 @@ const {
   switchToProjectScope,
 } = require('./browser-helpers');
 
-async function makeCollaborationNavigationFixture(t, { precedingCount = 12, statusOnly = false, repeatedWait = false, nested = false } = {}) {
+async function makeCollaborationNavigationFixture(t, { precedingCount = 12, statusOnly = false, repeatedWait = false, nested = false, foldedCodeMode = false } = {}) {
   const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'collaboration-navigation-'));
   t.after(() => fsp.rm(home, { recursive: true, force: true }));
   const project = path.join(home, 'repo');
@@ -35,6 +35,12 @@ async function makeCollaborationNavigationFixture(t, { precedingCount = 12, stat
   await writeJsonl(path.join(home, 'sessions', `rollout-${parentId}.jsonl`), [
     { timestamp, type: 'session_meta', payload: { id: parentId, cwd: project } },
     ...Array.from({ length: precedingCount }, (_, i) => message(`Parent navigation context ${i}`)),
+    ...(foldedCodeMode ? ['cached-preview', 'pending-preview'].flatMap((callId) => [
+      { timestamp, type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: callId,
+        input: 'const result = await tools.update_plan({plan: []}); text(result);' } },
+      { timestamp, type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: callId, output: 'Script completed\nOutput:\n{}',
+        internal_chat_message_metadata_passthrough: { cell_id: callId, executed_tool_calls: [{ name: 'update_plan', arguments: { plan: [] } }], tool_calls_complete: true } } },
+    ]) : []),
     { timestamp, type: 'response_item', payload: { type: 'function_call', name: statusOnly ? 'list_agents' : 'wait_agent', call_id: 'wait-nav', arguments: JSON.stringify(statusOnly ? {} : { targets: [childId, otherId, 'missing-agent'], timeout_ms: 1000 }) } },
     { timestamp, type: 'response_item', payload: { type: 'function_call_output', call_id: 'wait-nav', output: JSON.stringify({ status: { [childId]: { completed: 'Child recorded result' }, [otherId]: { completed: 'Other recorded result' }, ...(statusOnly ? { 'missing-agent': 'running', status: 'running' } : {}) } }) } },
     ...(repeatedWait ? [
@@ -59,6 +65,7 @@ async function makeCollaborationNavigationFixture(t, { precedingCount = 12, stat
   const parent = await materializeSessionForIndex(index, index.sessionsById.get(parentId));
   const eventId = parent.logicalEvents.find((event) => event.kind === 'agent_coordination').id;
   return { index, parentId, childId, otherId, eventId,
+    foldedEventIds: parent.logicalEvents.filter((event) => event.kind === 'code_mode_operation').map((event) => event.id),
     repeatedEventId: parent.logicalEvents.find((event) => event.id.endsWith(':wait-nav-again'))?.id,
     sourceEventId: parent.logicalEvents.find((event) => event.layer === 'main').id };
 }
@@ -471,6 +478,62 @@ test('collaboration return rebases hidden search expansion after sorting', async
   assert.equal(await page.locator('[data-reading-back]').count(), 0);
   await fillSearch(page, '');
   await page.waitForSelector(`#timeline .event[data-event-id="${eventId}"].hiddenByProfile`, { state: 'attached' });
+});
+
+test('collaboration Back settles cached and pending folded Code Mode previews before restoring focus', async (t) => {
+  const { index, parentId, childId, eventId, foldedEventIds } =
+    await makeCollaborationNavigationFixture(t, { precedingCount: 48, foldedCodeMode: true });
+  assert.equal(foldedEventIds.length, 2);
+  const eventPath = (id) => `/api/sessions/${parentId}/events/${encodeURIComponent(id)}/detail`;
+  const [cachedPath, pendingPath] = foldedEventIds.map(eventPath);
+  const departureGate = deferred();
+  const returnGate = deferred();
+  const profile = { id: 'custom:folded-reading-return', name: 'Folded reading return',
+    rules: { fallback: 'collapsed', kindStates: { agent_coordination: 'expanded' }, conditions: [] } };
+  let returning = false;
+  const { page, requestedUrls } = await openApp(t, index, {
+    locale: 'en',
+    localStorage: { 'sessionAnalyzer.customProfiles': JSON.stringify([profile]), 'sessionAnalyzer.profile': profile.id },
+    beforeGoto: (page) => page.route('**/events/*/detail?*', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get('view') === 'folded') {
+        if (returning && [cachedPath, pendingPath].includes(url.pathname)) await returnGate.promise;
+        else if (url.pathname === pendingPath) await departureGate.promise;
+      }
+      await route.continue();
+    }),
+  });
+  try {
+    await page.locator(`[data-session-id="${parentId}"]`).click();
+    const actionCard = page.locator(`#timeline [data-event-id="${eventId}"]`);
+    const pendingStarted = page.waitForRequest(request => new URL(request.url()).pathname === pendingPath);
+    await actionCard.scrollIntoViewIfNeeded();
+    const preview = (id) => page.locator(`#timeline [data-event-id="${id}"] .codeModeCollapsedPreview`);
+    await preview(foldedEventIds[0]).waitFor();
+    await pendingStarted;
+    const origin = actionCard.locator(`[data-open-collaboration-session="${childId}"]`).first();
+    await origin.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#timeline')?.textContent.includes('Child own work'));
+    departureGate.resolve();
+    returning = true;
+    const start = requestedUrls.length;
+    const returnReads = [cachedPath, pendingPath].map(path => page.waitForRequest(request => new URL(request.url()).pathname === path));
+    await page.locator('#sessionHeader [data-reading-back]').click();
+    await Promise.all(returnReads);
+    assert.equal(await origin.evaluate((node) => node === document.activeElement), false);
+    returnGate.resolve();
+    await page.waitForFunction((id) => document.activeElement?.dataset.openCollaborationSession === id, childId);
+    for (const id of foldedEventIds) await preview(id).waitFor();
+    await page.waitForLoadState('networkidle');
+    assert.equal(await origin.evaluate((node) => node === document.activeElement), true);
+    for (const path of [cachedPath, pendingPath]) {
+      const reads = requestedUrls.slice(start).filter(url => url.startsWith(path + '?'));
+      assert.deepEqual(reads.map(url => new URLSearchParams(url.split('?')[1]).get('view')), ['folded']);
+    }
+  } finally {
+    departureGate.resolve();
+    returnGate.resolve();
+  }
 });
 
 test('collaboration failed paginated return retries the complete saved position', async (t) => {

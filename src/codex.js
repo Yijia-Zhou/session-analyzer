@@ -65,6 +65,7 @@ const { projectDeclaredCodeModeCalls } = require('./codex-code-mode-declared');
 const {
   buildCodeModePresentationIndexes,
   CODE_MODE_SCRIPT_OPERATION_KIND,
+  codeModeExecPhase,
   codeModePresentationFactsForEvent,
   codeModeRequestMatches,
   codeModeExecSource,
@@ -8612,6 +8613,21 @@ async function buildHydratedEventDetail(index, session, eventId, layer = 'main',
   });
 }
 
+async function buildFoldedCodeModePresentation(index, session, event, rawById, options = {}) {
+  // Folded labels and previews come from the exec declaration. Output and wait
+  // rows can contain a much larger inventory and are only hydrated for full Detail.
+  const rawId = codeModeExecPhase(event)?.callRef?.rawId;
+  const call = rawId && event.rawRefs.some((ref) => ref.rawId === rawId)
+    ? rawById.get(rawId) : null;
+  return withCodexHydrationSlot(index, options.signal, async () => {
+    const raws = call ? await hydrateCodexRawEvents(index, session, [call], {
+      ...options, [CODEX_HYDRATION_SLOT_OWNED]: true,
+    }) : [];
+    throwIfAborted(options.signal);
+    return codexDetailBuilder.buildFoldedCodeModePresentation(event, raws, session, options.locale);
+  });
+}
+
 async function readIndexedCodexRawRecord(index, session, raw, options = {}) {
   if (!options[CODEX_HYDRATION_SLOT_OWNED]) {
     return withCodexHydrationSlot(index, options.signal, () => readIndexedCodexRawRecord(index, session, raw, {
@@ -8777,6 +8793,7 @@ module.exports = {
   __testOnly,
   buildCodexLegacyRawOwnerIndex,
   buildHydratedEventDetail,
+  buildFoldedCodeModePresentation,
   buildIndex,
   buildSourceBackedIndex,
   discoverProjects,

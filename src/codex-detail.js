@@ -866,6 +866,53 @@ function createCodexDetailBuilder(deps) {
     return [...source.slice(0, firstResult), attemptSection, ...source.slice(firstResult)];
   }
 
+  function projectCodeModePresentation(execSource, session, outputFragments = [], hasOutput = false) {
+    const declared = projectDeclaredCodeModeCalls(execSource, { outputFragments });
+    const projections = declared.supported ? declared.calls.map((call) => codeModeToolProjectionSection(call, session)) : [];
+    const hasUnassociatedOutput = hasOutput && !declared.hasCompleteOutputAssociation;
+    let presentation;
+    if (projections.length === 1) {
+      const [single] = projections;
+      presentation = codeModePresentationDescriptor(CODE_MODE_PRESENTATION_VARIANT.SINGLE_TOOL, {
+        label: single.title,
+        toolName: single.toolName,
+        declaredToolCount: 1,
+        requestEvidence: single.requestEvidence,
+        resultAssociation: single.resultAssociation,
+        hasUnassociatedOutput,
+        collapsedPreview: codeModeSingleRequestCollapsedPreview(single, declared.calls[0]),
+      });
+    } else if (projections.length > 1) {
+      presentation = codeModePresentationDescriptor(CODE_MODE_PRESENTATION_VARIANT.MULTI_TOOL, {
+        label: 'Multiple operations',
+        declaredToolCount: projections.length,
+        requestEvidence: projections[0].requestEvidence,
+        resultAssociation: projections[0].resultAssociation,
+        hasUnassociatedOutput,
+        collapsedPreview: codeModeDeclaredSequenceCollapsedPreview(projections, declared.calls),
+      });
+    } else {
+      presentation = codeModePresentationDescriptor(CODE_MODE_PRESENTATION_VARIANT.RAW_CODE_MODE, {
+        label: 'Scripted operation',
+        toolName: 'exec',
+        collapsedPreview: codeModeSourceExcerptCollapsedPreview(execSource),
+      });
+    }
+    return { presentation, projections, hasUnassociatedOutput };
+  }
+
+  function buildFoldedCodeModePresentation(event, raws, session, locale) {
+    const rawById = new Map(raws.map((raw) => [raw.rawId, semanticRaw(raw)]));
+    const source = codeModeExecSource(event, rawById);
+    const { presentation, projections } = projectCodeModePresentation(source, session);
+    const { variant, label, toolName, declaredToolCount, collapsedPreview } =
+      localizeCodeModePresentation(sanitizeCodeModePresentation(presentation), locale);
+    return {
+      presentation: { variant, label, toolName, declaredToolCount, collapsedPreview },
+      hasWebProjection: projections.some((projection) => projection.toolName === 'web__run'),
+    };
+  }
+
   function extractCodeModeOperationSections(event, raws, session = {}, options = {}) {
     const operation = event.codeModeOperation || {};
     const rawById = new Map(raws.map((raw) => [raw.rawId, raw]));
@@ -898,19 +945,8 @@ function createCodexDetailBuilder(deps) {
       && finalObservedOutput?.phase === execPhase
       ? codeModeAssociableOutputFragments(finalObservedOutput.raw)
       : [];
-    const declaredProjection = projectDeclaredCodeModeCalls(execSource, {
-      outputFragments: associableFragments,
-    });
-    const hasUnassociatedOutput = Boolean(finalObservedOutput && !declaredProjection.hasCompleteOutputAssociation);
-
-    let presentation = codeModePresentationDescriptor(CODE_MODE_PRESENTATION_VARIANT.RAW_CODE_MODE, {
-      label: 'Scripted operation',
-      toolName: 'exec',
-      collapsedPreview: codeModeSourceExcerptCollapsedPreview(execSource),
-    });
-    const projections = declaredProjection.supported
-      ? declaredProjection.calls.map((call) => codeModeToolProjectionSection(call, session))
-      : [];
+    const { presentation, projections, hasUnassociatedOutput } =
+      projectCodeModePresentation(execSource, session, associableFragments, Boolean(finalObservedOutput));
     const singleProjection = projections.length === 1 ? projections[0] : null;
 
     if (singleProjection) {
@@ -927,15 +963,6 @@ function createCodexDetailBuilder(deps) {
           language: 'javascript',
         },
       );
-      presentation = codeModePresentationDescriptor(CODE_MODE_PRESENTATION_VARIANT.SINGLE_TOOL, {
-        label: singleProjection.title,
-        toolName: singleProjection.toolName,
-        declaredToolCount: 1,
-        requestEvidence: singleProjection.requestEvidence,
-        resultAssociation: singleProjection.resultAssociation,
-        hasUnassociatedOutput,
-        collapsedPreview: codeModeSingleRequestCollapsedPreview(singleProjection, declaredProjection.calls[0]),
-      });
     } else if (projections.length > 1) {
       timelineSections.push(...projections);
       if (attemptInventory) timelineSections.push(attemptInventory);
@@ -947,14 +974,6 @@ function createCodexDetailBuilder(deps) {
         language: 'javascript',
       });
       inspectorSections.push(codeModeProjectionEvidenceSection(projections[0], projections.length));
-      presentation = codeModePresentationDescriptor(CODE_MODE_PRESENTATION_VARIANT.MULTI_TOOL, {
-        label: 'Multiple operations',
-        declaredToolCount: projections.length,
-        requestEvidence: projections[0].requestEvidence,
-        resultAssociation: projections[0].resultAssociation,
-        hasUnassociatedOutput,
-        collapsedPreview: codeModeDeclaredSequenceCollapsedPreview(projections, declaredProjection.calls),
-      });
     } else {
       maybePushCodeSection(timelineSections, 'Command', execSource, 'javascript', 'request');
       if (timelineSections.at(-1)?.type === 'code') timelineSections.at(-1).role = 'command';
@@ -1288,6 +1307,7 @@ function createCodexDetailBuilder(deps) {
 
   return {
     buildEventDetail,
+    buildFoldedCodeModePresentation,
     extractLogicalDetailSections,
     extractRawSections,
   };

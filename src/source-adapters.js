@@ -1734,6 +1734,7 @@ async function buildEventDetailForSessionOwned(index, session, eventId, layer, o
   const sessionSourceKind = validateCanonicalSessionShape(session, indexKind);
   const requestedLayer = layer === undefined ? 'main' : layer;
   let selectedLogicalEvent = null;
+  let rawById;
   if (requestedLayer === 'raw') {
     const raw = session.rawEvents.find((candidate) => candidate.rawId === eventId);
     if (!raw) return null;
@@ -1745,13 +1746,17 @@ async function buildEventDetailForSessionOwned(index, session, eventId, layer, o
     if (!event) return null;
     selectedLogicalEvent = event;
     validateCanonicalLogicalEventShape(event, sessionSourceKind);
-    validateLogicalEventRawReferences(session, event, sessionSourceKind);
+    rawById = validateLogicalEventRawReferences(session, event, sessionSourceKind);
   }
   const adapter = adapterForSession(session);
   if (adapter.kind !== indexKind) {
     const error = new Error(`Source ownership mismatch: index ${indexKind}, session ${session?.id || '<unknown>'} ${adapter.kind}`);
     error.code = 'SOURCE_OWNERSHIP_MISMATCH';
     throw error;
+  }
+  if (options.foldedCodeMode) {
+    return indexKind === SOURCE_KIND.CODEX && requestedLayer === 'main' && selectedLogicalEvent?.kind === 'code_mode_operation'
+      ? codex.buildFoldedCodeModePresentation(index, session, selectedLogicalEvent, rawById, options) : null;
   }
   const detail = await adapter.buildEventDetail(index, session, eventId, layer, options);
   if (requestedLayer === 'raw') return detailNavigation(session, detail, options.locale);
@@ -1803,6 +1808,7 @@ function validateLogicalEventRawReferences(session, event, expectedSourceKind) {
     }
     validateCanonicalRawEventShape(raw, expectedSourceKind);
   }
+  return rawById;
 }
 
 async function readImagePreviewForSession(index, session, eventId, previewId, options = {}) {

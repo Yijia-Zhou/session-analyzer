@@ -6,6 +6,7 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { buildEventDetailForSession } = require('../src/source-adapters');
 const {
   buildIndex: buildResidentCodexIndex,
   buildSourceBackedIndex: buildIndex,
@@ -14,6 +15,7 @@ const {
 
 const {
   repoRoot,
+  deferred,
   materializeIndexedSession,
   openApp,
   switchHiddenLocale,
@@ -116,7 +118,7 @@ async function makeSingleLineRawCodeModeCodexHome(t) {
   return { codexHome, repoRoot: rawRepoRoot };
 }
 
-async function makeExecutionInventoryCodeModeCodexHome(t) {
+async function makeExecutionInventoryCodeModeCodexHome(t, { earlierMessages = 0 } = {}) {
   const codexHome = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-analyzer-browser-code-mode-inventory-'));
   const inventoryRepoRoot = path.join(codexHome, 'repo');
   const sessionId = 'c1c1c1c1-c1c1-41c1-81c1-c1c1c1c1c1c1';
@@ -125,6 +127,10 @@ async function makeExecutionInventoryCodeModeCodexHome(t) {
   const source = "const declared = await tools.update_plan({ explanation: 'declared request', plan: [] }); text(declared);";
   const rows = [
     { timestamp: '2026-11-26T01:00:00.000Z', type: 'session_meta', payload: { id: sessionId, cwd: inventoryRepoRoot } },
+    ...Array.from({ length: earlierMessages }, (_, index) => ({
+      timestamp: new Date(Date.parse('2026-11-26T01:00:00Z') + index + 1).toISOString(),
+      type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `Earlier message ${index}` }] },
+    })),
     { timestamp: '2026-11-26T01:00:01.000Z', type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Inspect recorded Code Mode attempts.' }] } },
     { timestamp: '2026-11-26T01:00:02.000Z', type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'exec-browser-inventory', turn_id: 'turn-browser-inventory', input: source } },
     { timestamp: '2026-11-26T01:00:03.000Z', type: 'response_item', payload: {
@@ -606,6 +612,107 @@ test('browser Code Mode shows declared source and readable recorded attempts wit
 
   await inspectInventoryInLocale('en');
   await inspectInventoryInLocale('zh-CN');
+});
+
+test('keyboard focus stays on the next attempt summary when the previous card finishes loading', async (t) => {
+  const fixture = await makeExecutionInventoryCodeModeCodexHome(t);
+  const index = await buildIndex({ repoRoot: fixture.repoRoot, codexHome: fixture.codexHome });
+  const session = await materializeIndexedSession(index, fixture.sessionId);
+  const [first, second] = session.logicalEvents.filter((event) => event.kind === 'code_mode_operation');
+  const releaseFull = deferred();
+  const { page } = await openApp(t, index, {
+    locale: 'en',
+    beforeGoto: (page) => page.route('**/api/sessions/*/events/*/detail?*', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith(`/events/${encodeURIComponent(first.id)}/detail`) && !url.searchParams.has('view')) {
+        await releaseFull.promise;
+      }
+      await route.continue();
+    }),
+  });
+  const firstCard = page.locator(`#timeline .event[data-event-id="${first.id}"]`);
+  const secondCard = page.locator(`#timeline .event[data-event-id="${second.id}"]`);
+  const secondSummary = secondCard.locator('.attemptSummary');
+  await firstCard.locator('.codeModeCollapsedPreview').waitFor();
+  await secondCard.locator('.codeModeCollapsedPreview').waitFor();
+  try {
+    await firstCard.locator('.attemptSummary').press('Enter');
+    await firstCard.locator('.eventBody .notice').waitFor();
+    for (let tab = 0; tab < 6 && !await secondSummary.evaluate(node => node === document.activeElement); tab += 1) {
+      await page.keyboard.press('Tab');
+    }
+    assert.equal(await secondSummary.evaluate(node => node === document.activeElement), true);
+    releaseFull.resolve();
+    await firstCard.locator('.toolAttempts').waitFor();
+    assert.equal(await secondSummary.evaluate(node => node === document.activeElement), true);
+    await page.keyboard.press('Enter');
+    await secondCard.locator('.toolAttempts').getByText('name="weekly"', { exact: true }).waitFor();
+  } finally {
+    releaseFull.resolve();
+  }
+});
+
+test('scrolling a folded Code Mode card reads only its declaration and a late preview cannot replace expanded Detail', async (t) => {
+  const fixture = await makeExecutionInventoryCodeModeCodexHome(t, { earlierMessages: 30 });
+  const index = await buildIndex({ repoRoot: fixture.repoRoot, codexHome: fixture.codexHome });
+  const session = await materializeIndexedSession(index, fixture.sessionId);
+  const operation = session.logicalEvents.find((event) => event.kind === 'code_mode_operation');
+  const phase = operation.codeModeOperation.phases[0];
+  const reads = [];
+  const releaseFolded = deferred();
+  const path = `/events/${encodeURIComponent(operation.id)}/detail`;
+  const profile = { id: 'custom:folded-inventory', name: 'Folded inventory', rules: { fallback: 'collapsed', kindStates: {}, conditions: [] } };
+  const { page, requestedUrls } = await openApp(t, index, {
+    locale: 'en',
+    localStorage: {
+      'sessionAnalyzer.customProfiles': JSON.stringify([profile]), 'sessionAnalyzer.profile': profile.id,
+    },
+    serverOptions: {
+      async buildEventDetail(index, session, eventId, layer, options) {
+        if (eventId !== operation.id) return buildEventDetailForSession(index, session, eventId, layer, options);
+        const lines = [];
+        const data = await buildEventDetailForSession(index, session, eventId, layer, {
+          ...options, onSourceLine: (_file, line) => lines.push(line),
+        });
+        reads.push({ folded: options.foldedCodeMode, lastLine: lines.at(-1) });
+        if (options.foldedCodeMode) await releaseFolded.promise;
+        return data;
+      },
+    },
+  });
+  const event = page.locator(`#timeline .event[data-event-id="${operation.id}"]`);
+  assert.equal(await event.evaluate((el) => el.getBoundingClientRect().top > innerHeight), true);
+  assert.equal(requestedUrls.some((url) => url.includes(path)), false);
+  const folded = (url) => url.includes(path) && new URL(url).searchParams.get('view') === 'folded';
+  const requestStarted = page.waitForRequest((request) => folded(request.url()));
+  await event.scrollIntoViewIfNeeded();
+  await requestStarted;
+  try {
+    assert.equal(requestedUrls.filter((url) => url.includes(path)).length, 1);
+    assert.equal(await event.locator('.attemptSummary').isVisible(), true);
+    const fullResponse = page.waitForResponse((response) => response.url().includes(path) && !folded(response.url()));
+    await event.locator('.eventKind').click();
+    const full = await (await fullResponse).json();
+    assert.ok(full.timelineSections.some((section) => section.type === 'tool_attempts'));
+    await event.locator('.toolAttempts').getByText('resource_link · browser-result-1').waitFor();
+    await page.locator('#detail .toolAttempts').getByText('resource_link · browser-result-1').waitFor();
+    const foldedResponse = page.waitForResponse((response) => folded(response.url()));
+    releaseFolded.resolve();
+    const preview = await (await foldedResponse).json();
+    assert.deepEqual(Object.keys(preview).sort(), ['hasWebProjection', 'presentation']);
+    assert.deepEqual(preview.presentation.collapsedPreview, full.presentation.collapsedPreview);
+    assert.doesNotMatch(JSON.stringify(preview), /long argument|browser-result-1|tool_attempts|host-recorded result evidence/);
+    assert.deepEqual(reads, [
+      { folded: true, lastLine: phase.callRef.line },
+      { folded: false, lastLine: phase.outputRef.line },
+    ]);
+    await event.locator('.eventToggle').click();
+    await event.locator('.attemptSummary').click();
+    await event.locator('.toolAttempts').getByText('resource_link · browser-result-1').waitFor();
+    assert.equal(requestedUrls.filter((url) => url.includes(path)).length, 2);
+  } finally {
+    releaseFolded.resolve();
+  }
 });
 
 test('browser Code Mode projects direct write_stdin emissions as terminal requests without native origin relation', async (t) => {
