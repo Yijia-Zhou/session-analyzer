@@ -154,7 +154,7 @@ function assertDataContainer(value, path) {
   }
 }
 
-function validateBoundedStructure(value, options = {}) {
+function countBoundedStructureNodes(value, options = {}) {
   const limits = { ...DEFAULT_STRUCTURE_LIMITS, ...options };
   const ancestors = new WeakSet();
   let nodes = 0;
@@ -185,6 +185,11 @@ function validateBoundedStructure(value, options = {}) {
   }
 
   visit(value, options.path || 'detail', 0);
+  return nodes;
+}
+
+function validateBoundedStructure(value, options = {}) {
+  countBoundedStructureNodes(value, options);
   return value;
 }
 
@@ -866,6 +871,7 @@ function sanitizeLeafString(value, state) {
     if (state.remainingStringChars != null) state.remainingStringChars -= redacted.length;
     return redacted;
   }
+  state.truncated = true;
   const prefix = available > 0 ? redacted.slice(0, available).trimEnd() : '';
   if (state.remainingStringChars != null) state.remainingStringChars = Math.max(0, state.remainingStringChars - available);
   return prefix ? `${prefix}\n${state.marker}` : state.marker;
@@ -914,9 +920,13 @@ function sanitizeToolAttemptsSectionValue(section, state) {
   return output;
 }
 
+function isSchemaTokenString(value, key) {
+  return typeof value === 'string' && (key === 'purpose' || key === 'type');
+}
+
 function sanitizeTypedValue(value, state, key = '', sectionRoot = false, preserveSchemaTokens = true) {
   if (typeof value === 'string') {
-    if (preserveSchemaTokens && (key === 'purpose' || key === 'type')) return value;
+    if (preserveSchemaTokens && isSchemaTokenString(value, key)) return value;
     return sanitizeLeafString(value, state);
   }
   if (!value || typeof value !== 'object') return value;
@@ -958,6 +968,102 @@ function sanitizeStructuredLogicalDetailDto(dto, options = {}) {
   return sanitized;
 }
 
+// Meter the final, already-sanitized body, including navigation added after
+// conformance. Identity, locators, rawRefs and schema tokens do not spend the
+// string sanitizer's budget. Every occurrence of a container spends a node.
+function remainingToolAttemptBudget(body) {
+  const strings = createSanitizerState({});
+  let nodes = DEFAULT_STRUCTURE_LIMITS.maxNodes - 1;
+  function visit(value, chargeText, key = '') {
+    if (typeof value === 'string' && chargeText && !isSchemaTokenString(value, key)) {
+      strings.remainingStringChars = Math.max(0, strings.remainingStringChars - Math.min(value.length, strings.maxStringChars));
+    }
+    if (!value || typeof value !== 'object') return;
+    nodes -= 1;
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, chargeText);
+    } else {
+      for (const [childKey, child] of Object.entries(value)) visit(child, chargeText, childKey);
+    }
+  }
+  for (const [key, value] of Object.entries(body)) {
+    visit(value, ['title', 'meta', 'timelineSections', 'inspectorSections', 'presentation'].includes(key));
+  }
+  return { nodes, strings };
+}
+
+function fitToolAttemptSection(section, budget) {
+  // A section and its groups array are the smallest representable omission.
+  if (budget.nodes < 2) return null;
+  const { limit, ...header } = section;
+  const visible = sanitizeToolAttemptsSectionValue({ ...header, groups: [] }, budget.strings);
+  budget.nodes -= 2;
+  const groups = section.groups.slice(0, Math.floor(budget.nodes / 2));
+  budget.nodes -= groups.length * 2; // Each group owns one calls array.
+  const omittedOutputs = (section.omittedOutputs || 0) + section.groups.length - groups.length;
+  let omittedCalls = (section.omittedCalls || 0) + section.groups.reduce((sum, g) => sum + g.calls.length, 0);
+  let full = false;
+  for (const group of groups) {
+    const displayed = { ...group, calls: [] };
+    visible.groups.push(displayed);
+    for (const call of group.calls) {
+      if (full) break;
+      const nodes = countBoundedStructureNodes(call);
+      const trial = { ...budget.strings, truncated: false };
+      const row = sanitizeToolAttemptsCallValue(call, trial);
+      if (nodes > budget.nodes || trial.truncated) {
+        full = true;
+        break;
+      }
+      budget.nodes -= nodes;
+      budget.strings.remainingStringChars = trial.remainingStringChars;
+      displayed.calls.push(row);
+      omittedCalls -= 1;
+    }
+  }
+  if (omittedCalls) visible.omittedCalls = omittedCalls;
+  if (omittedOutputs) visible.omittedOutputs = omittedOutputs;
+  if (limit && budget.nodes > 0) {
+    visible.limit = limit;
+    budget.nodes -= 1;
+  }
+  return visible;
+}
+
+// Codex already bounds each persisted inventory. Conform the rest of the
+// Detail first, then reinsert complete display rows in producer order.
+function deferToolAttemptSections(dto) {
+  const fields = ['timelineSections', 'inspectorSections'];
+  if (!fields.some(field => dto[field]?.some(section => section.type === 'tool_attempts'))) return null;
+  const pending = [];
+  const body = { ...dto };
+  for (const field of fields) {
+    body[field] = [];
+    for (const section of dto[field]) {
+      if (section.type === 'tool_attempts') {
+        validateLogicalDetailSection(section);
+        pending.push({ field, section, before: body[field].length });
+      } else {
+        body[field].push(section);
+      }
+    }
+  }
+  function restore(linked) {
+    const budget = remainingToolAttemptBudget(linked);
+    const result = { ...linked, timelineSections: [...linked.timelineSections], inspectorSections: [...linked.inspectorSections] };
+    for (const { field, section, before } of pending) {
+      if (result[field].length >= DEFAULT_STRUCTURE_LIMITS.maxArrayItems) continue;
+      const visible = fitToolAttemptSection(section, budget);
+      if (!visible) continue;
+      // Navigation prepends supplemental sections to the already conformed body.
+      const position = result[field].length - (body[field].length - before);
+      result[field].splice(position, 0, visible);
+    }
+    return result;
+  }
+  return { body, restore };
+}
+
 module.exports = {
   DEFAULT_SANITIZER_LIMITS,
   DEFAULT_STRUCTURE_LIMITS,
@@ -966,6 +1072,7 @@ module.exports = {
   DETAIL_METADATA_FACTS,
   DETAIL_RESPONSIBILITIES,
   DETAIL_RENDERER_TYPES,
+  deferToolAttemptSections,
   sanitizeStructuredLogicalDetailDto,
   validateBoundedStructure,
   validateLogicalDetailEnvelope,

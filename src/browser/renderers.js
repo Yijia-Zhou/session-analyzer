@@ -114,7 +114,8 @@
     const limit = omitted.length ? `<p class="toolAttemptNote">${escapeHtml(attemptSectionLabel('Detail display limit'))} · ${escapeHtml(omitted.join(' · '))}</p>` : '';
     const phaseGap = section.phasesWithoutInventory
       ? `<p class="toolAttemptNote">${escapeHtml(tr('toolAttemptPhaseGap', { count: section.phasesWithoutInventory }))}</p>` : '';
-    return `<section class="eventSection toolAttempts"><h4>${escapeHtml(section.title)} · ${escapeHtml(count)}</h4>${section.groups.map(renderAttemptBatch).join('')}${phaseGap}${limit}</section>`;
+    const heading = section.omittedOutputs ? section.title : `${section.title} · ${count}`;
+    return `<section class="eventSection toolAttempts"><h4>${escapeHtml(heading)}</h4>${section.groups.map(renderAttemptBatch).join('')}${phaseGap}${limit}</section>`;
   }
 
   function renderAttemptSummary(summary) {

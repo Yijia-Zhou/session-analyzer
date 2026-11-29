@@ -41,6 +41,7 @@ const {
   validateProjectQueryStoreForCommit,
 } = require('./project-query-store');
 const {
+  deferToolAttemptSections,
   sanitizeStructuredLogicalDetailDto,
   validateLogicalDetailEnvelope,
   validateStructuredLogicalDetailDto,
@@ -1755,7 +1756,8 @@ async function buildEventDetailForSessionOwned(index, session, eventId, layer, o
   const detail = await adapter.buildEventDetail(index, session, eventId, layer, options);
   if (requestedLayer === 'raw') return detailNavigation(session, detail, options.locale);
 
-  const conformed = conformStructuredLogicalDetail(detail, selectedLogicalEvent, {
+  const attempts = indexKind === SOURCE_KIND.CODEX && detail ? deferToolAttemptSections(detail) : null;
+  const conformed = conformStructuredLogicalDetail(attempts?.body || detail, selectedLogicalEvent, {
     layer: requestedLayer,
   });
   const navigable = collaborationNavigation(
@@ -1772,8 +1774,9 @@ async function buildEventDetailForSessionOwned(index, session, eventId, layer, o
     inspected = { ...inspected, inspectorSections: [configuration, ...inspected.inspectorSections] };
   }
   const linked = detailNavigation(session, inspected, options.locale);
-  validateStructuredLogicalDetailDto(linked);
-  return linked;
+  const result = attempts ? attempts.restore(linked) : linked;
+  validateStructuredLogicalDetailDto(result);
+  return result;
 }
 
 function conformStructuredLogicalDetail(detail, selectedLogicalEvent, options = {}) {
