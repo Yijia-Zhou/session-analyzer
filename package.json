@@ -92,6 +92,7 @@
     "src/codex-rollout-history.js",
     "src/codex-current-rollout.js",
     "src/codex-rollout-snapshots.js",
+    "src/codex-delivered-message.js",
     "src/codex-detail.js",
     "src/codex-forks.js",
     "src/codex-goal.js",
