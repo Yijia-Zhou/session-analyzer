@@ -298,6 +298,8 @@ for (const locale of ['en', 'zh-CN']) test(`attached thread reading path disting
   await page.waitForFunction(id => document.querySelector('#timeline .event.selected')?.dataset.eventId === id, eventId);
   await page.locator(`[data-session-id="${orphan}"]`).click();
   await page.waitForFunction(id => document.querySelector('.sessionReadingRelations')?.textContent.includes(id), outside);
+  const recordedParentLabel = locale === 'en' ? 'Recorded parent' : '已记录的父会话';
+  assert.ok((await nav.textContent()).includes(`${await nav.locator('[aria-current="page"]').innerText()} · ${recordedParentLabel} · ${outside}`));
   assert.equal(await nav.locator('[data-reading-session]').count(), 0);
   assert.equal(index.sessionsById.has(outside), false);
   await page.locator(`[data-session-id="${parent}"]`).click();
@@ -306,6 +308,8 @@ for (const locale of ['en', 'zh-CN']) test(`attached thread reading path disting
   assert.match(await nav.locator(`[data-reading-session="${parent}"]`).innerText(),
     locale === 'en' ? /Attachment parent · Implement a feature/ : /附属关系父会话 · Implement a feature/);
   assert.match(await nav.locator(`[data-reading-session="${ordinary}"]`).innerText(), /Ordinary fork/);
+  const attachedParentLabel = await nav.locator(`[data-reading-session="${parent}"]`).innerText();
+  assert.ok((await nav.textContent()).includes(`${await nav.locator('[aria-current="page"]').innerText()} · ${attachedParentLabel}`));
 });
 
 test('session reading paths open siblings and resume a previously visited event with return', async (t) => {

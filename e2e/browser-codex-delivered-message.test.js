@@ -126,6 +126,17 @@ test('Codex delivered assistant messages remain one searchable owner in Timeline
       assert.ok(emptyCardText.includes(noExcerptLabel), `${locale}/${presentation}: ${emptyCardText}`);
       if (locale === 'zh-CN') assert.equal(emptyCardText.includes('Delivered assistant message'), false);
 
+      if (presentation === 'trajectory') {
+        const marker = locale === 'zh-CN' ? '节选 · ' : 'Excerpt · ';
+        const preview = await incompleteCard.locator('.trajectoryEventPreview').innerText();
+        assert.equal(preview, marker + excerpt);
+        assert.equal(await incompleteCard.getAttribute('aria-label'), `${deliveryTitle}, ${preview}`);
+        for (const card of [completeCard, emptyCard, ordinaryCard]) {
+          assert.equal((await card.innerText()).includes(marker), false);
+          assert.equal((await card.getAttribute('aria-label')).includes(marker), false);
+        }
+      }
+
       await fillSearch(page, excerpt);
       const hit = page.locator(`#timeline .searchHit[${attribute}]`);
       await hit.locator('.searchMark').first().waitFor({ state: 'attached' });

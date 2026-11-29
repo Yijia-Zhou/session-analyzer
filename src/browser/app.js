@@ -6813,6 +6813,7 @@ function renderSessionReadingRelations(session) {
   if (parent || attached) path += `<span aria-current="page">${escapeHtml(label(session))}</span>`;
   if (attached?.parentSessionId && (!parent || parentId !== attached.parentSessionId)) {
     const target = byId.get(attached.parentSessionId);
+    path += ' · ';
     path += target ? button(target, t('attachmentParent', { title: label(target) }))
       : `<span>${escapeHtml(t('recordedAttachmentParent', { id: attached.parentSessionId }))}</span>`;
   }

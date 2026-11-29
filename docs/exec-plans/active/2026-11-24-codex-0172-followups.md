@@ -174,6 +174,8 @@ The table tracks foundation fixes and independent follow-up units. Convert the s
 
 ## Structured detail and Attached Thread navigation / 结构化详情与附属线程导航
 
+The compact Trajectory preview now labels retained delivery excerpts in its visible text and accessible name. The Session header also includes a text separator before a separately listed attachment parent. Bilingual browser tests cover both parent cases (unavailable and distinct from the delegation parent) and distinguish excerpt-only deliveries from complete, unavailable and ordinary messages. / 紧凑轨迹在预览文字和无障碍名称中标明交付节选。会话头在另列的附属父会话前加入文字分隔符。双语浏览器用例覆盖父会话不可用、附属父会话与委派父会话不同两种情况，并区分仅保留节选、正文完整、正文缺失以及普通消息。
+
 **Confirmed message delivery.** Timeline, Trajectory and Detail title the existing event “Assistant messaged the user” for both complete messages and retained excerpts. Check that a retained excerpt is labeled and searchable, that an absent excerpt has no invented body, and that ordinary replies keep their usual presentation. The natural corpus lacked this delivery marker. / **已确认的消息交付。** 时间线、轨迹和详情均将原事件显示为“助手发给用户的消息”，适用于完整消息及仅保留节选的消息。验收涵盖可检索且标明来源的节选、无节选时的缺失状态和普通回复的呈现。本地自然语料未观察到该交付标记。
 
 **Attached Thread navigation implemented.** The Session header opens attached children in the current list and restores the originating event on return. Unavailable parents retain their recorded ID. The four-path header controls cover ordinary, generic attached and Side Chat sessions and disagreeing owned headers after revert. English and Chinese Chromium round trips and both History context presentations verify the reader entry points. / **附属线程导航已实现。** 会话头可打开当前列表中的附属线程，返回时恢复原选中事件。无法打开父会话时仍保留记录的 ID。四路径会话头对照覆盖普通分叉、通用附属线程、旁聊及回退后本线程自己的会话头冲突。中英文 Chromium 往返与 History context 两种输出验证阅读入口。

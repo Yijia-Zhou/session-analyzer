@@ -252,7 +252,11 @@ test('0.172 delivered assistant messages stay ordinary, pair mirrors, preserve R
       && JSON.stringify(section).includes(f.excerpt)));
 
     assert.equal(codex.query.getTimeline(index, session, { layer: 'main', q: f.completeBody }).searchEventCount, 1);
-    assert.equal(codex.query.getTimeline(index, session, { layer: 'main', q: f.excerpt }).searchEventCount, 1);
+    const excerptSearch = codex.query.getTimeline(index, session, { layer: 'main', q: f.excerpt });
+    assert.equal(excerptSearch.searchEventCount, 1);
+    const marked = excerptSearch.events.filter(event => event.presentationFacts?.hasDeliveredExcerpt);
+    assert.deepEqual(marked.map(event => [event.id, event.preview]), [[incomplete.id, incomplete.preview]]);
+    assert.equal(codex.query.getTimeline(index, session, { layer: 'main', q: '节选' }).searchEventCount, 0);
     assert.equal(codex.query.getTimeline(index, session, { layer: 'main', q: CODEX_DELIVERY_UNAVAILABLE_TEXT }).searchEventCount, 0);
     assert.equal(codex.query.getTimeline(index, session, { layer: 'raw', q: CODEX_DELIVERY_UNAVAILABLE_TEXT }).searchEventCount, 1);
     assert.equal(codex.query.getTimeline(index, session, { layer: 'main', q: CODEX_DELIVERY_COMPLETE_MARKER }).searchEventCount, 0);
