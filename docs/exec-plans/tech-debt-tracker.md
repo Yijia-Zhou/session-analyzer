@@ -42,6 +42,18 @@ The [2026-09-29 follow-up](../design-docs/claude-2.1.283-compatibility.md) captu
 
 ## Tracked items / 跟踪条目
 
+### 33. Search matches near the end of a long line / 长行末尾的搜索命中
+
+Open (P2), present on development base `629a8aa` since `f6dbeab`. For a single line of 400 ASCII `x` characters followed by `needle`, `excerptText(line, 400)` returns an 88-character excerpt. Passing it with the identical full line to `excerptCoveredByText` returns `false`. The History viewer can consequently offer to reveal a match that the reader already sees. / 待修复（P2），由 `f6dbeab` 引入，在开发基线 `629a8aa` 中已存在。一行由 400 个 ASCII 字符 `x` 和末尾的 `needle` 组成，在偏移 400 处得到 88 字符的节选。将节选和完整原行传入覆盖判断会返回 `false`，History 界面因而可能提示查看一处已经可见的命中。[Excerpt producer](../../src/history-search-text.js) · [Browser comparison](../../src/browser/search-excerpt.js)
+
+Acceptance should distinguish clipping markers from literal ellipses. A visible match at the start, middle or end of a long line should suppress the extra disclosure. A match absent from the displayed body should still offer it. / 验收需区分截断标记与原文省略号。长行开头、中间及末尾的命中在正文中可见时均应省去额外入口，正文未显示命中时仍应提供入口。
+
+### 32. Physical path identity for Codex rollout pointers / Codex rollout 指针的物理路径身份
+
+Open (P2), present on development base `629a8aa` since `619fc38`. In a synthetic planner call with one valid rollout under `Archive/` and a current-path pointer naming `archive/` with the same basename, the planner selects the former as the `state-pointer` head without a diagnostic. Lowercasing and treating backslashes as separators can equate distinct physical paths on a case-sensitive POSIX filesystem. The reproduction exercises the planner with path strings. / 待修复（P2），由 `619fc38` 引入，在开发基线 `629a8aa` 中已存在。合成用例将唯一合法的 rollout 放在 `Archive/`，指针使用 `archive/` 和相同文件名，规划器将前者标为 `state-pointer` 链头且无诊断。统一转小写并将反斜杠视为分隔符，在区分大小写的 POSIX 文件系统上可能混淆不同的物理路径。该复现使用路径字符串调用规划器。[Pointer reader](../../src/codex-current-rollout.js) · [Head selection](../../src/codex-rollout-history.js)
+
+Acceptance should exercise the reader on a case-sensitive filesystem with a case-only difference and a literal backslash. A stale pointer should produce a diagnostic. Exact physical matches, supported Windows path spellings and the verified plain/`.zst` sibling should still resolve to the intended file. / 验收应在区分大小写的文件系统上覆盖仅大小写不同的路径及文件名中的反斜杠。失效指针应产生诊断；精确匹配、受支持的 Windows 路径写法以及已核实的普通／`.zst` 对应文件均应定位到预期文件。
+
 ### 31. Duplicate Codex Session IDs across rollout files / 多个 rollout 文件共用 Codex 会话 ID
 
 Resolved on 2026-10-14; final real-project acceptance indexed 999 Sessions with zero source diagnostics. See the [completed execution plan](completed/2026-10-14-codex-rollout-history-chains.md). Official `rust-v0.162.1` evidence confirms stable logical identity plus physical RolloutId on `thread/revert`. The reader follows verified prefixes, reads only the current-path SQLite pointer, preserves physical Raw ownership and supports archived ancestors as dependencies. Missing/ambiguous chains stay explicit diagnostics. / 已于 2026-10-14 解决；最终真实项目验收索引 999 个会话、来源诊断为零。参见[已完成计划](completed/2026-10-14-codex-rollout-history-chains.md)。官方固定版本依据确认 thread/revert 保留逻辑身份并新增物理 RolloutId。Reader 跟随已验证前缀，仅从 SQLite 读取当前路径指针，保留物理 Raw 归属，并支持归档祖先依赖；缺失／歧义链保持明确诊断。
