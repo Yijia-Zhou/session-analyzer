@@ -317,6 +317,40 @@ test('Code Mode and direct receipts expose bounded persisted attempts without ad
   }
 });
 
+test('omitted output groups are counted without projecting arguments or result evidence', async t => {
+  const fixture = await makeFixture(t);
+  const index = await codex.__testOnly.buildUncompactedIndexForDetailTests(fixture.options);
+  t.after(() => disposeIndexResources(index));
+  const session = index.sessionsById.get(fixture.thread);
+  const event = session.logicalEvents.find(e => e.kind === 'code_mode_operation');
+  const [exec, wait] = event.codeModeOperation.phases;
+  event.codeModeOperation.phases = [...Array(16).fill(exec), wait];
+  const raw = session.rawEvents.find(r => r.rawId === wait.outputRef.rawId);
+  const metadata = raw.parsed.payload.internal_chat_message_metadata_passthrough;
+  const hidden = {
+    name: 'overflow',
+    arguments: { get value() { assert.fail('projected omitted arguments'); } },
+    get tool_result_metadata() { assert.fail('projected omitted result metadata'); },
+    get tool_result_sources() { assert.fail('projected omitted result sources'); },
+  };
+  for (const [calls, complete, omitted] of [
+    [[hidden], false, 1],
+    [[], true, 1],
+    [[{ name: '', arguments: { _codex_executed_tool_call_truncated: {
+      original_bytes: 90, max_bytes: 40, original_name_bytes: 10,
+    } } }], false, 1],
+    [[...Array(32).fill(null), hidden], false, 0],
+  ]) {
+    metadata.executed_tool_calls = calls;
+    metadata.tool_calls_complete = complete;
+    const detail = codex.buildEventDetail(session, event.id, 'main');
+    const inventory = detail.timelineSections.find(section => section.type === 'tool_attempts');
+    assert.equal(inventory.groups.length, 16);
+    assert.equal(inventory.omittedOutputs || 0, omitted);
+    assert.equal(inventory.phasesWithoutInventory || 0, 1 - omitted);
+  }
+});
+
 test('the final wait confirms the cell delta in both the folded and expanded operation', async t => {
   const fixture = await makeFixture(t);
   fixture.rows[4].payload.internal_chat_message_metadata_passthrough = {

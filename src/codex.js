@@ -59,7 +59,8 @@ const {
 } = require('./codex-code-mode');
 const { summarizeCodeModeToolAttempts } = require('./codex-code-mode-attempt-summary');
 const {
-  completedInventoryCellId, executedToolCallMetadataForRaw, hasCompleteInventoryClaim, ownedInventoryForPhase,
+  completedInventoryCellId, confirmedExecutedToolCall, executedToolCallMetadataForRaw,
+  executedToolCallTruncation, hasCompleteInventoryClaim, ownedInventoryForPhase,
 } = require('./codex-code-mode-attempt-inventory');
 const { projectDeclaredCodeModeCalls } = require('./codex-code-mode-declared');
 const {
@@ -2709,31 +2710,6 @@ function recordedTruncationSections(raws) {
   return sections;
 }
 
-function finiteNonNegativeInteger(value) {
-  return Number.isSafeInteger(value) && value >= 0 ? value : null;
-}
-
-function executedToolCallTruncation(argumentsValue) {
-  if (!argumentsValue || typeof argumentsValue !== 'object' || Array.isArray(argumentsValue)) return null;
-  // The host-generated marker is an object containing only the marker key. A
-  // model argument with the same reserved key is wrapped upstream under
-  // `_codex_executed_tool_call_raw`; that wrapper must remain ordinary input.
-  const marker = argumentsValue._codex_executed_tool_call_truncated;
-  if (!marker || typeof marker !== 'object' || Array.isArray(marker)
-      || Object.keys(argumentsValue).length !== 1) return null;
-  const markerKeys = new Set(['original_bytes', 'max_bytes', 'omitted_calls', 'original_name_bytes']);
-  if (Object.keys(marker).some((key) => !markerKeys.has(key))) return null;
-  const originalBytes = finiteNonNegativeInteger(marker.original_bytes);
-  const maxBytes = finiteNonNegativeInteger(marker.max_bytes);
-  if (originalBytes == null || maxBytes == null) return null;
-  const omittedCalls = marker.omitted_calls == null ? null : finiteNonNegativeInteger(marker.omitted_calls);
-  const originalNameBytes = marker.original_name_bytes == null
-    ? null : finiteNonNegativeInteger(marker.original_name_bytes);
-  if ((marker.omitted_calls != null && omittedCalls == null)
-      || (marker.original_name_bytes != null && originalNameBytes == null)) return null;
-  return { originalBytes, maxBytes, omittedCalls, originalNameBytes };
-}
-
 function sanitizeExecutionInventoryValue(value, maxTotalStringChars) {
   return sanitizeToolValue(value, {
     marker: TIMELINE_DATA_URL_MARKER,
@@ -2785,12 +2761,9 @@ function executedToolCallResultEvidence(call) {
 }
 
 function executedToolCallEntry(call, index) {
-  if (!call || typeof call !== 'object' || Array.isArray(call) || !Object.hasOwn(call, 'arguments')) return null;
-  const name = typeof call.name === 'string' ? call.name : '';
-  const truncation = executedToolCallTruncation(call.arguments);
-  // A truncated name can be empty, but an otherwise malformed entry cannot
-  // establish an attempted tool and is not promoted into Detail.
-  if (!name && truncation?.originalNameBytes == null) return null;
+  const admitted = confirmedExecutedToolCall(call);
+  if (!admitted) return null;
+  const { name, truncation } = admitted;
   const redactedName = redactEmbeddedDataUrls(name, TIMELINE_DATA_URL_MARKER);
   const boundedName = truncatePreservingWhitespace(redactedName, CODE_MODE_EXECUTION_INVENTORY_MAX_NAME_CHARS);
   const nameWasBounded = boundedName.length < redactedName.length || redactedName !== name;
@@ -4208,15 +4181,23 @@ function codeModeAttemptInventorySection(operation, phases, rawById) {
       expectedCellId,
       expectedPayloadType,
     );
-    const inventory = owned
-      ? executedToolCallInventoryForRaw(owned.raw, expectedCellId, completedCellId)
-      : null;
-    if (!inventory) {
+    if (!owned) {
       phasesWithoutInventory += 1;
       continue;
     }
     if (outputs.length >= CODE_MODE_EXECUTION_INVENTORY_MAX_OUTPUTS) {
-      outputsOmitted += 1;
+      const metadata = owned.metadata;
+      if (hasCompleteInventoryClaim(metadata, completedCellId)
+          || metadata.executed_tool_calls.slice(0, CODE_MODE_EXECUTION_INVENTORY_MAX_CALLS).some(confirmedExecutedToolCall)) {
+        outputsOmitted += 1;
+      } else {
+        phasesWithoutInventory += 1;
+      }
+      continue;
+    }
+    const inventory = executedToolCallInventoryForRaw(owned.raw, expectedCellId, completedCellId);
+    if (!inventory) {
+      phasesWithoutInventory += 1;
       continue;
     }
     const group = toolAttemptsGroup(inventory, {
