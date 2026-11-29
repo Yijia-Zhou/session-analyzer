@@ -135,7 +135,12 @@ async function makeExecutionInventoryCodeModeCodexHome(t) {
         executed_tool_calls: [
           {
             name: 'update_plan', arguments: { _codex_executed_tool_call_truncated: { original_bytes: 2, max_bytes: 4000, omitted_calls: 2 } },
-            tool_result_sources: [{ type: 'resource_link', id: 'browser-result-1' }],
+            tool_result_sources: [
+              { type: 'resource_link', id: 'browser-result-1' },
+              { type: 'resource_link', id: 'A  B' },
+              { type: 'resource_link', id: 'A B' },
+              { type: 'parse_failed', id: '' },
+            ],
             tool_result_metadata: { isError: false, note: 'host-recorded result evidence' },
           },
           { name: 'read_note', arguments: { note: 'long argument '.repeat(12) } },
@@ -563,6 +568,10 @@ test('browser Code Mode shows declared source and readable recorded attempts wit
     const attemptsText = await attempts.innerText();
     assert.match(attemptsText, zh ? /记录上限省略了 2 次尝试/u : /2 attempts omitted by recorded limit/u);
     assert.match(attemptsText, /resource_link · browser-result-1/u);
+    assert.deepEqual(await attempts.locator('.toolAttemptSource').allInnerTexts(), [
+      'resource_link · browser-result-1', 'resource_link · A  B', 'resource_link · A B',
+    ]);
+    assert.doesNotMatch(attemptsText, /parse_failed/u);
     assert.match(attemptsText, /4,000/u);
     await attempts.evaluate(el => { el.style.maxWidth = '220px'; });
     assert.equal(await attempts.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);

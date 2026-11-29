@@ -58,7 +58,9 @@ const {
   projectCodeModeOperations,
 } = require('./codex-code-mode');
 const { summarizeCodeModeToolAttempts } = require('./codex-code-mode-attempt-summary');
-const { ownedInventoryForPhase } = require('./codex-code-mode-attempt-inventory');
+const {
+  completedInventoryCellId, executedToolCallMetadataForRaw, hasCompleteInventoryClaim, ownedInventoryForPhase,
+} = require('./codex-code-mode-attempt-inventory');
 const { projectDeclaredCodeModeCalls } = require('./codex-code-mode-declared');
 const {
   buildCodeModePresentationIndexes,
@@ -2706,16 +2708,6 @@ function recordedTruncationSections(raws) {
   return sections;
 }
 
-function executedToolCallMetadataForRaw(raw) {
-  if (!raw || raw.recordType !== 'response_item'
-      || !['function_call_output', 'custom_tool_call_output', 'tool_search_output'].includes(raw.payloadType)) return null;
-  const record = raw.originalRaw?.parsed || raw.parsed;
-  const metadata = record?.payload?.internal_chat_message_metadata_passthrough;
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)
-      || !Array.isArray(metadata.executed_tool_calls)) return null;
-  return metadata;
-}
-
 function finiteNonNegativeInteger(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
@@ -2758,18 +2750,25 @@ function executedToolCallResultEvidence(call) {
   const result = {};
   if (Object.hasOwn(call, 'tool_result_sources') && Array.isArray(call.tool_result_sources)
       && call.tool_result_sources.length > 0) {
-    const sources = call.tool_result_sources.slice(0, 16).flatMap((source) => {
+    const scanned = call.tool_result_sources.slice(0, 16);
+    let captureMarkers = 0;
+    const sources = scanned.flatMap((source) => {
       if (!source || typeof source !== 'object' || Array.isArray(source)) return [];
+      if (source.type === 'parse_failed' && source.id === '') {
+        captureMarkers += 1;
+        return [];
+      }
       const type = typeof source.type === 'string' ? source.type : '';
       const id = typeof source.id === 'string' ? source.id : '';
       return type || id ? [{
-        type: truncate(redactEmbeddedDataUrls(type, TIMELINE_DATA_URL_MARKER), 256),
-        id: truncate(redactEmbeddedDataUrls(id, TIMELINE_DATA_URL_MARKER), 256),
+        type: truncatePreservingWhitespace(redactEmbeddedDataUrls(type, TIMELINE_DATA_URL_MARKER), 256),
+        id: truncatePreservingWhitespace(redactEmbeddedDataUrls(id, TIMELINE_DATA_URL_MARKER), 256),
       }] : [];
     });
     if (sources.length) {
       result.sources = sources;
-      if (call.tool_result_sources.length > sources.length) result.sourcesOmitted = call.tool_result_sources.length - sources.length;
+      const omitted = call.tool_result_sources.length - captureMarkers - sources.length;
+      if (omitted) result.sourcesOmitted = omitted;
     }
   }
   if (Object.hasOwn(call, 'tool_result_metadata') && call.tool_result_metadata !== undefined) {
@@ -2810,7 +2809,7 @@ function executedToolCallEntry(call, index) {
   return entry;
 }
 
-function executedToolCallInventoryForRaw(raw, expectedCellId = '') {
+function executedToolCallInventoryForRaw(raw, expectedCellId = '', completedCellId = '') {
   const metadata = executedToolCallMetadataForRaw(raw);
   if (!metadata) return null;
   const cellId = typeof metadata.cell_id === 'string' ? metadata.cell_id : '';
@@ -2826,7 +2825,7 @@ function executedToolCallInventoryForRaw(raw, expectedCellId = '') {
   }
   const displayedEntries = entries;
   const uninspectedEntries = Math.max(0, sourceCalls.length - callScanLimit);
-  const completeClaim = metadata.tool_calls_complete === true;
+  const completeClaim = hasCompleteInventoryClaim(metadata, completedCellId);
   let hasHostOmission = false;
   let hostOmittedCalls = 0;
   for (let index = 0; index < callScanLimit; index += 1) {
@@ -4185,6 +4184,8 @@ function backgroundTerminalResultSections(value) {
 function codeModeAttemptInventorySection(operation, phases, rawById) {
   const outputs = [];
   const sourcePhases = Array.isArray(phases) ? phases : [];
+  const expectedCellId = String(operation?.outerCallId || '');
+  const completedCellId = completedInventoryCellId(sourcePhases, rawById, expectedCellId);
   let outputsOmitted = 0;
   let phasesWithoutInventory = 0;
   let waitPhaseCount = 0;
@@ -4198,11 +4199,11 @@ function codeModeAttemptInventorySection(operation, phases, rawById) {
     const owned = ownedInventoryForPhase(
       phase,
       rawById,
-      String(operation?.outerCallId || ''),
+      expectedCellId,
       expectedPayloadType,
     );
     const inventory = owned
-      ? executedToolCallInventoryForRaw(owned.raw)
+      ? executedToolCallInventoryForRaw(owned.raw, expectedCellId, completedCellId)
       : null;
     if (!inventory) {
       phasesWithoutInventory += 1;
@@ -4345,9 +4346,6 @@ function extractProtocolDetailSections(event, raws, locale = 'en') {
   const timelineSections = [];
   const inspectorSections = [];
   const primary = raws[0];
-  if (event.subtype === 'tool_search_output') {
-    inspectorSections.push(...executedToolCallInventorySections(raws));
-  }
   if (event.subtype === 'additional_tools' && primary.recordType === 'response_item') {
     const summary = additionalToolsSummary(primary.parsed?.payload);
     if (!summary.valid) {
@@ -4427,7 +4425,22 @@ function extractProtocolDetailSections(event, raws, locale = 'en') {
     maybePushMarkdownSection(timelineSections, 'Protocol text', primary.messageText, 'content');
     hideSectionTitle(timelineSections[0]);
   }
-  if (!timelineSections.length) inspectorSections.push(makeRawJsonSection('Unmodeled protocol fields', logicalFallbackPayload(raws), false, 'fallback'));
+  // Unpaired receipts own their physical evidence independently of any Main request.
+  const metadata = raws.length === 1 && executedToolCallMetadataForRaw(primary);
+  const inventory = metadata && executedToolCallInventorySections(raws)[0];
+  if (inventory) inspectorSections.push(inventory);
+  if (!timelineSections.length) {
+    let payload = logicalFallbackPayload(raws);
+    if (inventory) {
+      const key = 'internal_chat_message_metadata_passthrough';
+      const consumed = ['executed_tool_calls'];
+      if (typeof metadata.tool_calls_complete === 'boolean') consumed.push('tool_calls_complete');
+      const residual = withoutKeys(metadata, consumed);
+      payload = withoutKeys(payload, [key]);
+      if (Object.keys(residual).length) payload[key] = residual;
+    }
+    inspectorSections.push(makeRawJsonSection('Unmodeled protocol fields', payload, false, 'fallback'));
+  }
   return { timelineSections, inspectorSections };
 }
 

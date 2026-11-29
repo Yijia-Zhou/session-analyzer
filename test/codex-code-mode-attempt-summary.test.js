@@ -164,6 +164,29 @@ test('summary keeps operation-wide first-two name counts and separates uncertain
   })]])), null);
 });
 
+test('a cell-wide completion claim only covers owned deltas and preserves evidence gaps', () => {
+  function summarize(delta, claim = {}, extraPhases = [], state = 'terminal') {
+    const exec = phase('exec', 'exec', 'out');
+    const wait = { ...phase('wait', 'wait', 'end'), observationState: state };
+    const records = new Map([
+      ['out', outputRaw('out', 'exec', { cell_id: 'exec', executed_tool_calls: [{ name: 'one', arguments: {} }], ...delta })],
+      ['end', outputRaw('end', 'wait', { cell_id: 'exec', executed_tool_calls: [], tool_calls_complete: true, ...claim }, 'function_call_output')],
+    ]);
+    return summarizeCodeModeToolAttempts({ outerCallId: 'exec', phases: [exec, ...extraPhases, wait] }, records);
+  }
+  assert.equal(summarize({}).partial, false);
+  assert.equal(summarize({ cell_id: undefined }).partial, true);
+  assert.equal(summarize({}, { cell_id: undefined }).partial, true);
+  assert.equal(summarize({}, { cell_id: 'other' }).partial, true);
+  assert.equal(summarize({ tool_calls_complete: false }).partial, true);
+  assert.equal(summarize({}, {}, [phase('wait', 'middle', 'missing')]).partial, true);
+  assert.equal(summarize({}, {}, [], 'pending').partial, true);
+  assert.equal(summarize({ executed_tool_calls: [{ arguments: {} }] }).invalid, true);
+  assert.equal(summarize({ executed_tool_calls: [{ name: 'last', arguments: {
+    _codex_executed_tool_call_truncated: { original_bytes: 10, max_bytes: 2, omitted_calls: 4 },
+  } }] }).hostOmitted, true);
+});
+
 async function makeFixture(t, operationCount = 1) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-attempt-summary-'));
   const root = path.join(home, 'repo');

@@ -179,8 +179,9 @@ function createCodexDetailBuilder(deps) {
   function extractRawSections(raw, relatedEvent, session = {}, options = {}) {
     const sections = [];
     const primary = rawPrimarySections(raw, relatedEvent, session, i18n.resolveLocale(options.locale));
+    const needsPayload = !primary.sections.some(section => section.type !== 'tool_attempts');
     sections.push(...primary.sections);
-    if (!primary.sections.length && raw.messageText) {
+    if (needsPayload && raw.messageText) {
       const subtype = classifyProtocolText(raw.messageText, raw.role);
       if (subtype === 'user_shell_command') {
         maybePushCodeSection(sections, 'Message', raw.messageText, 'shell');
@@ -188,14 +189,14 @@ function createCodexDetailBuilder(deps) {
         maybePushMarkdownSection(sections, 'Message', raw.messageText);
       }
     }
-    if (!primary.sections.length && raw.commandText) {
+    if (needsPayload && raw.commandText) {
       maybePushCodeSection(sections, 'Command', raw.commandText, inferCommandLanguage(raw.commandText, {}, commandLanguageContext(session)));
       maybePushTerminalSection(sections, 'stdout', raw.stdout, 'stdout');
       maybePushTerminalSection(sections, 'stderr', raw.stderr, 'stderr');
       if (raw.stdout) maybePushStructuredSection(sections, 'stdout (structured)', raw.stdout);
       if (raw.stderr) maybePushStructuredSection(sections, 'stderr (structured)', raw.stderr);
     }
-    if (!primary.sections.length && raw.output) {
+    if (needsPayload && raw.output) {
       maybePushStructuredSection(sections, 'Payload', structuredOutputValue(raw.output));
     }
     const recordFields = withoutKeys(raw.parsed?.payload, primary.omitPayloadKeys);

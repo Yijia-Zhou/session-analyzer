@@ -10,6 +10,8 @@ const {
   MAX_OUTPUTS,
   MAX_SCAN: MAX_PHASES,
   confirmedExecutedToolCall,
+  completedInventoryCellId,
+  hasCompleteInventoryClaim,
   ownedInventoryForPhase,
 } = require('./codex-code-mode-attempt-inventory');
 
@@ -34,7 +36,7 @@ function callEvidence(call) {
   };
 }
 
-function inventoryForPhase(phase, rawById, expectedCellId) {
+function inventoryForPhase(phase, rawById, expectedCellId, completedCellId) {
   const expectedPayloadType = phase.kind === 'exec'
     ? 'custom_tool_call_output' : 'function_call_output';
   const owned = ownedInventoryForPhase(phase, rawById, expectedCellId, expectedPayloadType);
@@ -67,7 +69,7 @@ function inventoryForPhase(phase, rawById, expectedCellId) {
     }
   }
   const uninspected = Math.max(0, sourceCalls.length - callScanLimit);
-  const completeClaim = metadata.tool_calls_complete === true;
+  const completeClaim = hasCompleteInventoryClaim(metadata, completedCellId);
   // An empty, non-complete host list is not evidence of zero executions.
   if (!count && !completeClaim) return null;
   const partial = !completeClaim || invalid || nameIncomplete || uninspected > 0 || hostOmitted;
@@ -112,6 +114,8 @@ function summarizeCodeModeToolAttempts(operation, rawById) {
     eligibleGap: false,
   };
   const phaseLimit = Math.min(phases.length, MAX_PHASES);
+  const expectedCellId = String(operation.outerCallId || '');
+  const completedCellId = completedInventoryCellId(phases, rawById, expectedCellId);
   if (phases.length > phaseLimit) summary.capped = true;
   for (let index = 0; index < phaseLimit; index += 1) {
     const phase = phases[index];
@@ -120,7 +124,7 @@ function summarizeCodeModeToolAttempts(operation, rawById) {
       summary.eligibleGap = true;
       continue;
     }
-    const inventory = inventoryForPhase(phase, rawById, String(operation.outerCallId || ''));
+    const inventory = inventoryForPhase(phase, rawById, expectedCellId, completedCellId);
     if (!inventory) {
       summary.eligibleGap = true;
       continue;

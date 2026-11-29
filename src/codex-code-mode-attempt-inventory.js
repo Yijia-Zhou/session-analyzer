@@ -70,6 +70,20 @@ function ownedInventoryForPhase(phase, rawById, expectedCellId = '', expectedPay
   return { raw, metadata, cellId };
 }
 
+function completedInventoryCellId(phases, rawById, expectedCellId) {
+  if (!expectedCellId || phases.length > MAX_SCAN) return '';
+  const last = phases.at(-1);
+  if (last?.kind !== 'wait' || last.observationState !== 'terminal') return '';
+  const owned = ownedInventoryForPhase(last, rawById, expectedCellId, 'function_call_output');
+  return owned?.cellId === expectedCellId && owned.metadata.tool_calls_complete === true
+    ? expectedCellId : '';
+}
+
+function hasCompleteInventoryClaim(metadata, completedCellId) {
+  return metadata.tool_calls_complete === true || Boolean(completedCellId
+    && metadata.cell_id === completedCellId && metadata.tool_calls_complete === undefined);
+}
+
 module.exports = {
   INVENTORY_OUTPUT_TYPES,
   MAX_CALLS,
@@ -77,8 +91,10 @@ module.exports = {
   MAX_OUTPUTS,
   MAX_SCAN,
   confirmedExecutedToolCall,
+  completedInventoryCellId,
   executedToolCallMetadataForRaw,
   executedToolCallTruncation,
   finiteNonNegativeInteger,
+  hasCompleteInventoryClaim,
   ownedInventoryForPhase,
 };

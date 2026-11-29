@@ -65,7 +65,7 @@
 
   function renderAttemptResult(result) {
     const sources = (result.sources || []).map((source) =>
-      `<p>${escapeHtml(tr('toolAttemptSource'))} · <code>${escapeHtml([source.type, source.id].filter(Boolean).join(' · '))}</code></p>`).join('');
+      `<p>${escapeHtml(tr('toolAttemptSource'))} · <code class="toolAttemptSource">${escapeHtml([source.type, source.id].filter(Boolean).join(' · '))}</code></p>`).join('');
     const omitted = result.sourcesOmitted
       ? `<p class="toolAttemptNote">${escapeHtml(tr('toolAttemptMoreSources', { count: result.sourcesOmitted }))}</p>` : '';
     const metadata = result.metadata === undefined ? ''

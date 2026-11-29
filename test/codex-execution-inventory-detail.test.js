@@ -30,7 +30,11 @@ function transcriptRows(thread, root) {
         executed_tool_calls: [
           {
             name: 'duplicate_tool', arguments: { query: 'data:text/plain;base64,SECRET' },
-            tool_result_sources: [{ type: 'resource_link', id: 'resource-1' }],
+            tool_result_sources: [
+              { type: 'resource_link', id: ' A  B ' },
+              { type: 'parse_failed', id: '' },
+              { type: 'resource_link', id: ' A B ' },
+            ],
             tool_result_metadata: { isError: false, detail: 'recorded only' },
           },
           { name: 'duplicate_tool', arguments: { query: 'second invocation' } },
@@ -39,6 +43,7 @@ function transcriptRows(thread, root) {
           } },
           { name: 'empty_result', arguments: {}, tool_result_sources: [], tool_result_metadata: null },
           { name: 'null_result', arguments: {}, tool_result_sources: null, tool_result_metadata: null },
+          { name: 'failed_capture', arguments: {}, tool_result_sources: [{ type: 'parse_failed', id: '' }] },
         ],
         tool_calls_complete: true,
       },
@@ -208,15 +213,19 @@ test('Code Mode and direct receipts expose bounded persisted attempts without ad
     assert.equal(directInventory.groups.length, 1, mode);
     assert.equal(directInventory.groups[0].availability, 'complete', mode);
     assert.deepEqual(directInventory.groups[0].calls.map((call) => call.name), [
-      'duplicate_tool', 'duplicate_tool', 'argument_truncated', 'empty_result', 'null_result',
+      'duplicate_tool', 'duplicate_tool', 'argument_truncated', 'empty_result', 'null_result', 'failed_capture',
     ], mode);
     assert.equal(directInventory.groups[0].listCompleteness, 'complete', mode);
     assert.equal(directInventory.groups[0].nameCompleteness, 'complete', mode);
     assert.equal(directInventory.groups[0].calls[2].argumentCompleteness, 'truncated', mode);
-    assert.equal(directInventory.groups[0].calls[0].result.sources[0].id, 'resource-1', mode);
+    assert.deepEqual(directInventory.groups[0].calls[0].result.sources, [
+      { type: 'resource_link', id: ' A  B ' }, { type: 'resource_link', id: ' A B ' },
+    ], mode);
+    assert.equal(directInventory.groups[0].calls[0].result.sourcesOmitted, undefined, mode);
     assert.equal(directInventory.groups[0].calls[0].result.metadata.isError, false, mode);
     assert.equal(Object.hasOwn(directInventory.groups[0].calls[3], 'result'), false, mode);
     assert.equal(Object.hasOwn(directInventory.groups[0].calls[4], 'result'), false, mode);
+    assert.equal(Object.hasOwn(directInventory.groups[0].calls[5], 'result'), false, mode);
     assert.equal(JSON.stringify(directInventory).includes('SECRET'), false, mode);
     assert.equal(JSON.stringify(detail).includes('phantom_from_prompt'), false, mode);
 
@@ -295,6 +304,91 @@ test('Code Mode and direct receipts expose bounded persisted attempts without ad
       operation.codeModeOperation.phases = originalPhases;
     }
   }
+});
+
+test('the final wait confirms the cell delta in both the folded and expanded operation', async t => {
+  const fixture = await makeFixture(t);
+  fixture.rows[4].payload.internal_chat_message_metadata_passthrough = {
+    cell_id: 'exec-call', executed_tool_calls: [{ name: 'early_tool', arguments: {} }],
+  };
+  await fs.writeFile(fixture.file, fixture.rows.map(JSON.stringify).join('\n') + '\n');
+  const index = await codex.buildSourceBackedIndex(fixture.options);
+  t.after(() => disposeIndexResources(index));
+  const session = await materializeSessionForIndex(index, index.sessionsById.get(fixture.thread));
+  const operation = codex.getTimeline(index, session, { layer: 'main' }).events.find(e => e.kind === 'code_mode_operation');
+  assert.deepEqual(operation.presentationFacts.toolAttempts, {
+    count: 1, partial: false, names: [{ name: 'early_tool', count: 1 }],
+  });
+  const detail = await buildEventDetailForSession(index, session, operation.id, 'main');
+  const inventory = detail.timelineSections.find(s => s.type === 'tool_attempts');
+  assert.deepEqual(inventory.groups.map(g => [g.phase, g.availability, g.calls.length]),
+    [['exec', 'complete', 1], ['wait', 'complete', 0]]);
+});
+
+test('adding inventory keeps the body of a generic physical receipt readable', async t => {
+  const fixture = await makeFixture(t);
+  const index = await codex.buildSourceBackedIndex(fixture.options);
+  t.after(() => disposeIndexResources(index));
+  const session = await materializeSessionForIndex(index, index.sessionsById.get(fixture.thread));
+  const raw = session.rawEvents.find(row => row.source.line === 3);
+  const detail = await codex.buildHydratedEventDetail(index, session, raw.rawId, 'raw');
+  assert.ok(detail.timelineSections.some(s => s.title === 'Payload' && JSON.stringify(s).includes('direct fixture result')));
+  assert.equal(detail.inspectorSections.filter(s => s.type === 'tool_attempts').length, 1);
+});
+
+test('a disputed function or custom receipt keeps its attempts in Protocol and Raw', async t => {
+  const fixture = await makeFixture(t);
+  const rows = [fixture.rows[0]];
+  for (const type of ['function_call', 'custom_tool_call']) {
+    rows.push({ type: 'response_item', payload: { type, name: 'local', namespace: 'mcp__106cd32d0170__notes',
+      call_id: type, ...(type === 'function_call' ? { arguments: '{}' } : { input: 'fixture' }) } });
+    rows.push({ type: 'response_item', payload: { type: type + '_output', call_id: type,
+      name: 'foreign', output: 'detached output', internal_chat_message_metadata_passthrough: {
+        executed_tool_calls: [{ name: 'detached_attempt', arguments: {} }], tool_calls_complete: true,
+      } } });
+  }
+  await fs.writeFile(fixture.file, rows.map(JSON.stringify).join('\n') + '\n');
+  const index = await codex.buildSourceBackedIndex(fixture.options);
+  t.after(() => disposeIndexResources(index));
+  const session = await materializeSessionForIndex(index, index.sessionsById.get(fixture.thread));
+  for (const line of [3, 5]) {
+    const main = session.logicalEvents.find(e => e.rawRefs[0].line === line - 1);
+    assert.deepEqual([main.layer, main.status, main.rawRefs.length], ['main', 'incomplete', 1]);
+    const mainDetail = await buildEventDetailForSession(index, session, main.id, 'main');
+    assert.doesNotMatch(JSON.stringify(mainDetail), /detached_attempt/u);
+    const owner = session.logicalEvents.find(e => e.rawRefs[0].line === line);
+    assert.deepEqual([owner.layer, owner.rawRefs.length], ['protocol', 1]);
+    for (const [id, layer] of [[owner.id, 'protocol'], [owner.rawRefs[0].rawId, 'raw']]) {
+      const detail = await buildEventDetailForSession(index, session, id, layer);
+      const lists = detail.inspectorSections.filter(s => s.type === 'tool_attempts');
+      assert.deepEqual(lists.map(s => s.groups[0].calls[0].name), ['detached_attempt']);
+    }
+  }
+});
+
+test('tool search keeps unmodeled fields and reads a dense inventory within the Protocol detail budget', async t => {
+  const fixture = await makeFixture(t);
+  const calls = Array.from({ length: 32 }, () => ({ name: 'dense', arguments: Array.from({ length: 615 }, () => ({})) }));
+  const receipt = { type: 'response_item', payload: {
+    type: 'tool_search_output', call_id: 'search', tools: [], output: 'search body',
+    internal_chat_message_metadata_passthrough: {
+      executed_tool_calls: calls, tool_calls_complete: true, additional_field: 'keep this',
+    },
+  } };
+  await fs.appendFile(fixture.file, JSON.stringify(receipt) + '\n');
+  const index = await codex.buildSourceBackedIndex(fixture.options);
+  t.after(() => disposeIndexResources(index));
+  const session = await materializeSessionForIndex(index, index.sessionsById.get(fixture.thread));
+  const owner = session.logicalEvents.find(e => e.subtype === 'tool_search_output');
+  const detail = await buildEventDetailForSession(index, session, owner.id, 'protocol');
+  assert.ok(detail.inspectorSections.some(s => s.type === 'tool_attempts'));
+  const residual = detail.inspectorSections.find(s => s.title === 'Unmodeled protocol fields');
+  assert.deepEqual(residual.value.internal_chat_message_metadata_passthrough, { additional_field: 'keep this' });
+  assert.equal(residual.value.output, 'search body');
+  assert.equal(owner.rawRefs.length, 1);
+  const raw = session.rawEvents.find(row => row.rawId === owner.rawRefs[0].rawId);
+  const exact = await codex.readIndexedCodexRawRecord(index, session, raw);
+  assert.equal(exact.raw, JSON.stringify(receipt));
 });
 
 test('partial or malformed persisted inventory never becomes a phantom tool or outcome', async t => {
@@ -405,6 +499,15 @@ test('History CLI result read exposes the concise attempt list', async t => {
   assert.match(text, /Arguments:/u);
   assert.match(text, /No separate result was recorded/u);
   assert.doesNotMatch(text, /cellId|rawId|inventoryCompleteness/u);
+  const direct = await requestHistory(endpoint, 'search', { query: 'direct fixture result', presentation: 'full' });
+  assert.equal(direct.items.length, 1);
+  const receipt = await requestHistory(endpoint, 'read', {
+    refs: [direct.items[0].ref], parts: ['result'], textFormat: 'text', presentation: 'full',
+  });
+  const receiptText = receipt.items[0].parts.map(part => part.text || '').join('\n');
+  assert.match(receiptText, /Result evidence: resource_link, resource_link/u);
+  assert.match(receiptText, /failed_capture\nArguments: \{\}\nNo separately attributable result evidence/u);
+  assert.doesNotMatch(receiptText, /parse_failed/u);
 });
 
 test('native custom patch and JS receipts, plus ToolSearchOutput, keep inventory on their owning details', async t => {
