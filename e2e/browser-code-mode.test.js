@@ -138,8 +138,24 @@ async function makeExecutionInventoryCodeModeCodexHome(t) {
             tool_result_sources: [{ type: 'resource_link', id: 'browser-result-1' }],
             tool_result_metadata: { isError: false, note: 'host-recorded result evidence' },
           },
+          { name: 'read_note', arguments: { note: 'long argument '.repeat(12) } },
         ],
         tool_calls_complete: true,
+      },
+    } },
+    { timestamp: '2026-11-26T01:00:04.000Z', type: 'response_item', payload: {
+      type: 'custom_tool_call', name: 'exec', call_id: 'weekly-export', turn_id: 'turn-browser-inventory',
+      input: 'const report = await tools.inspect_export({name:"weekly"}); text(report);',
+    } },
+    { timestamp: '2026-11-26T01:00:05.000Z', type: 'response_item', payload: {
+      type: 'custom_tool_call_output', call_id: 'weekly-export', turn_id: 'turn-browser-inventory',
+      output: [{ type: 'input_text', text: 'Script completed\nOutput:' }, { type: 'input_text', text: 'weekly.csv' }],
+      internal_chat_message_metadata_passthrough: {
+        cell_id: 'weekly-export', tool_calls_complete: true,
+        executed_tool_calls: [
+          { name: 'inspect_export', arguments: { name: 'weekly' } },
+          { name: 'inspect_export', arguments: { _codex_executed_tool_call_truncated: { original_bytes: 8000, max_bytes: 4096 } } },
+        ],
       },
     } },
   ];
@@ -501,39 +517,73 @@ test('browser Code Mode shows declared source and readable recorded attempts wit
   const fixture = await makeExecutionInventoryCodeModeCodexHome(t);
   const index = await buildIndex({ repoRoot: fixture.repoRoot, codexHome: fixture.codexHome });
   const session = await materializeIndexedSession(index, fixture.sessionId);
-  const operation = session.logicalEvents.find((event) => event.kind === 'code_mode_operation');
-  assert.ok(operation, 'fixture should create one Code Mode operation');
+  const [operation, weekly] = session.logicalEvents.filter((event) => event.kind === 'code_mode_operation');
+  assert.ok(operation && weekly);
 
   async function inspectInventoryInLocale(locale) {
     const { page } = await openWave1bM2App(t, index, { locale });
     const cards = page.locator('#timeline .event[data-event-id]');
     const initialCardCount = await cards.count();
-    assert.equal(initialCardCount, 2, 'the user message and one operation should be the only Main cards');
+    assert.equal(initialCardCount, 3, 'the user message and two operations should be the only Main cards');
     const event = page.locator(`#timeline .event[data-event-id="${operation.id}"]`);
     assert.equal(await event.count(), 1);
-    const collapsedText = await event.textContent();
-    assert.doesNotMatch(collapsedText, /Attempted tools|result evidence recorded|尝试的工具|已记录结果证据/u);
+    const zh = locale === 'zh-CN';
+    const partialSummary = event.locator('.attemptSummary');
+    assert.match(await partialSummary.innerText(), zh ? /已记录 2 次尝试 · 部分记录/u : /2 recorded attempts · partial record/u);
+    assert.doesNotMatch(await partialSummary.innerText(), /long argument|browser-result-1/u);
+    const weeklyCard = page.locator(`#timeline .event[data-event-id="${weekly.id}"]`);
+    const weeklySummary = weeklyCard.locator('.attemptSummary');
+    assert.match(await weeklySummary.innerText(), /inspect_export ×2/u);
+    await weeklySummary.focus();
+    await weeklySummary.press(zh ? 'Space' : 'Enter');
+    const weeklyList = weeklyCard.locator('.toolAttempts');
+    await weeklyList.waitFor();
+    const entries = weeklyList.locator('ol > li');
+    assert.equal(await entries.count(), 2);
+    assert.match(await entries.first().innerText(), /name="weekly"/u);
+    assert.match(await entries.last().innerText(), /8,000/u);
+    assert.doesNotMatch(await entries.last().innerText(), /4,096/u);
+    assert.equal(await weeklyList.locator('.toolAttemptBatch > p').count(), 1);
+    const sections = await weeklyCard.locator('.eventBody > .eventSection').allInnerTexts();
+    assert.ok(sections.findIndex(text => text.includes('const report')) >= 0);
+    const attemptsIndex = sections.findIndex(text => text.includes('8,000'));
+    assert.ok(sections.findIndex(text => text.includes('const report')) < attemptsIndex);
+    assert.ok(sections.findIndex(text => text.includes('weekly.csv')) > attemptsIndex);
+    assert.equal(await weeklyCard.locator('.eventToggle').evaluate(el => el === document.activeElement), true);
 
-    await event.click();
+    await event.locator('.eventKind').click();
     await waitForDetailView(page, 'inspector');
     await page.waitForSelector('#detail .inspectorDetailBody');
     const source = page.locator('#detail .codeModeSource');
     assert.equal(await source.count(), 1, `${locale}: declared source is available on the expanded surface`);
     assert.match(await source.textContent(), /tools\.update_plan/u);
 
-    const expectedTitle = locale === 'zh-CN' ? '尝试的工具' : 'Attempted tools';
-    const attempts = page.locator('#detail .kvWrap').filter({ hasText: expectedTitle });
+    const attempts = page.locator('#detail .toolAttempts');
     await attempts.waitFor();
-    const attemptsText = await attempts.textContent();
-    if (locale === 'zh-CN') {
-      assert.match(attemptsText, /执行输出.*部分清单.*名称完整.*已确认 1 次尝试.*记录上限省略了 2 次尝试/s);
-      assert.match(attemptsText, /1\. update_plan.*清单达到大小限制，未保留参数.*已记录结果证据/s);
-    } else {
-      assert.match(attemptsText, /Exec output.*partial list.*complete names.*1 valid attempt\b.*2 attempts omitted by recorded limit/s);
-      assert.match(attemptsText, /1\. update_plan.*arguments omitted under whole-list limit.*result evidence recorded/s);
-    }
+    const attemptsText = await attempts.innerText();
+    assert.match(attemptsText, zh ? /记录上限省略了 2 次尝试/u : /2 attempts omitted by recorded limit/u);
+    assert.match(attemptsText, /resource_link · browser-result-1/u);
+    assert.match(attemptsText, /4,000/u);
+    await attempts.evaluate(el => { el.style.maxWidth = '220px'; });
+    assert.equal(await attempts.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+    const disclosure = event.locator('.toolAttempts summary').filter({ hasText: zh ? '查看参数' : 'View arguments' });
+    await disclosure.focus();
+    await disclosure.press('Enter');
+    assert.equal(await event.locator('.toolAttempts details[open] pre').innerText(), JSON.stringify({ note: 'long argument '.repeat(12) }, null, 2));
     assert.doesNotMatch(attemptsText, /cellId|rawId|inventoryCompleteness/u);
     assert.equal(await cards.count(), initialCardCount, `${locale}: opening the inspector must not add or remove Main cards`);
+    await page.locator('#mainPresentationControl [data-main-presentation="trajectory"]').click();
+    await page.locator('.trajectoryPresentation').waitFor();
+    for (const group of await page.locator('.trajectoryToolGroup:not([open]) > summary').all()) await group.click();
+    const trajectoryCard = page.locator(`#timeline [data-trajectory-event-id="${weekly.id}"]`);
+    await trajectoryCard.click();
+    await page.locator('#detail .toolAttempts').getByText('name="weekly"', { exact: true }).waitFor();
+    assert.equal(await page.locator('#detail .toolAttempts').count(), 1);
+    await page.locator('#detail [data-detail-action="raw"]').click();
+    await waitForDetailView(page, 'rawRefs');
+    await page.locator('#detail .rawRefsView pre').first().waitFor();
+    const raw = page.locator('#detail .rawRefsView');
+    assert.match(await raw.textContent(), /weekly-export/u);
   }
 
   await inspectInventoryInLocale('en');

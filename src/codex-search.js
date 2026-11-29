@@ -60,15 +60,15 @@ function createCodexSearch(deps = {}) {
         );
       },
       contextMap: deps.codeModePresentationContextMap,
-      factsForEvent(session, eventId) {
-        const codeMode = deps.codeModePresentationFactsForEvent?.(session, eventId);
+      factsForEvent(session, eventId, event) {
+        const codeMode = deps.codeModePresentationFactsForEvent?.(session, eventId, event);
         const backgroundTerminal = deps.backgroundTerminalFactsForEvent
           ? deps.backgroundTerminalFactsForEvent(session, eventId)
           : session?.presentationIndexes?.backgroundTerminalRequests?.get(eventId);
         return backgroundTerminal ? { ...codeMode, backgroundTerminal: { ...backgroundTerminal } } : codeMode;
       },
       projectRowFacts(session, event) {
-        const fact = deps.codeModePresentationFactsForEvent?.(session, event.id)?.codeModeDeclaredRequests;
+        const fact = deps.codeModePresentationFactsForEvent?.(session, event.id, event)?.codeModeDeclaredRequests;
         const declaredRequestNames = [...(fact?.toolNames || [])].filter((request) => (
           deps.codeModeRequestMatches?.(event, session, request)
         ));

@@ -57,6 +57,8 @@ const {
   codeModeOutputText,
   projectCodeModeOperations,
 } = require('./codex-code-mode');
+const { summarizeCodeModeToolAttempts } = require('./codex-code-mode-attempt-summary');
+const { ownedInventoryForPhase } = require('./codex-code-mode-attempt-inventory');
 const { projectDeclaredCodeModeCalls } = require('./codex-code-mode-declared');
 const {
   buildCodeModePresentationIndexes,
@@ -137,7 +139,7 @@ const {
 
 const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 
-const SECTION_TYPES = new Set(['markdown', 'code', 'terminal', 'json', 'diff', 'patch', 'kv', 'notice', 'raw_json', 'token_usage', 'usage_limits', 'user_input', 'plan_update', 'collaboration', 'image_preview', 'event_refs', 'code_mode_trace', 'code_mode_tool_projection', 'code_mode_source', 'web_request']);
+const SECTION_TYPES = new Set(['markdown', 'code', 'terminal', 'json', 'diff', 'patch', 'kv', 'tool_attempts', 'notice', 'raw_json', 'token_usage', 'usage_limits', 'user_input', 'plan_update', 'collaboration', 'image_preview', 'event_refs', 'code_mode_trace', 'code_mode_tool_projection', 'code_mode_source', 'web_request']);
 const TIMELINE_DATA_URL_MARKER = '[data URL omitted]';
 const EMBEDDED_IMAGE_EXTERNALIZED_MARKER = '[embedded image payload externalized; open raw refs for source]';
 const IMAGE_PREVIEW_LIMIT = 8;
@@ -2784,10 +2786,13 @@ function executedToolCallEntry(call, index) {
   // A truncated name can be empty, but an otherwise malformed entry cannot
   // establish an attempted tool and is not promoted into Detail.
   if (!name && truncation?.originalNameBytes == null) return null;
+  const redactedName = redactEmbeddedDataUrls(name, TIMELINE_DATA_URL_MARKER);
+  const boundedName = truncate(redactedName, CODE_MODE_EXECUTION_INVENTORY_MAX_NAME_CHARS);
+  const nameWasBounded = boundedName.length < redactedName.length || redactedName !== name;
   const entry = {
     ordinal: index + 1,
-    name: truncate(redactEmbeddedDataUrls(name, TIMELINE_DATA_URL_MARKER), CODE_MODE_EXECUTION_INVENTORY_MAX_NAME_CHARS),
-    nameCompleteness: truncation?.originalNameBytes != null ? 'truncated' : 'complete',
+    name: boundedName,
+    nameCompleteness: truncation?.originalNameBytes != null || nameWasBounded ? 'truncated' : 'complete',
     argumentCompleteness: truncation ? 'truncated' : 'complete',
   };
   if (truncation) {
@@ -2852,108 +2857,6 @@ function executedToolCallInventoryForRaw(raw, expectedCellId = '') {
   };
 }
 
-function executedToolCallLabel(locale, key, vars = {}) {
-  return i18n.t(locale, 'section', key, vars) || key;
-}
-
-function executedToolCallOutputLabel(inventory, index, locale, waitCount) {
-  if (inventory.phase === 'exec') return executedToolCallLabel(locale, 'Exec output');
-  if (inventory.phase === 'wait') return `${executedToolCallLabel(locale, 'Wait output')} ${waitCount || 1}`;
-  return `${executedToolCallLabel(locale, 'Direct receipt')}${index ? ` ${index + 1}` : ''}`;
-}
-
-function executedToolCallBatchSummary(inventory, locale) {
-  const listLabel = executedToolCallLabel(
-    locale,
-    inventory.listCompleteness === 'complete' ? 'Complete list' : 'Partial list',
-  );
-  const nameLabel = executedToolCallLabel(
-    locale,
-    inventory.nameCompleteness === 'complete' ? 'Complete names' : 'Incomplete names',
-  );
-  const validCount = inventory.shownCount || 0;
-  const countLabel = validCount
-    ? executedToolCallLabel(locale, 'Valid attempts', { count: validCount })
-    : executedToolCallLabel(locale, 'No valid attempts confirmed');
-  const details = [listLabel, nameLabel, countLabel];
-  if ((inventory.recordedCount || 0) > validCount) {
-    details.push(executedToolCallLabel(locale, 'Recorded entries', { count: inventory.recordedCount }));
-  }
-  if (inventory.invalidEntries) {
-    details.push(executedToolCallLabel(locale, 'Malformed attempts omitted', { count: inventory.invalidEntries }));
-  }
-  if (inventory.uninspectedEntries) {
-    details.push(executedToolCallLabel(locale, 'Entries not inspected by detail bound', { count: inventory.uninspectedEntries }));
-  }
-  if (inventory.hostOmittedCalls) {
-    details.push(executedToolCallLabel(locale, 'Attempts omitted by recorded limit', { count: inventory.hostOmittedCalls }));
-  }
-  return details.join(' · ');
-}
-
-function executedToolCallEntrySummary(call, locale) {
-  const argumentsText = call.argumentCompleteness === 'truncated'
-    ? executedToolCallLabel(locale, call.arguments?.omittedCalls != null
-      ? 'Arguments omitted under whole-list limit ({maxBytes} bytes; original {originalBytes} bytes)'
-      : 'Arguments limited to {maxBytes} bytes (original {originalBytes} bytes)', {
-      maxBytes: call.arguments?.maxBytes ?? '?', originalBytes: call.arguments?.originalBytes ?? '?',
-    })
-    : executedToolCallLabel(locale, 'Arguments recorded');
-  const nameText = call.nameCompleteness === 'truncated'
-    ? executedToolCallLabel(locale, 'Tool name incomplete') : '';
-  const resultText = call.result
-    ? executedToolCallLabel(locale, 'Result evidence recorded')
-    : executedToolCallLabel(locale, 'No separately attributable result evidence');
-  const omittedText = call.arguments?.omittedCalls
-    ? executedToolCallLabel(locale, 'Attempts omitted by recorded limit', { count: call.arguments.omittedCalls }) : '';
-  return [nameText, argumentsText, omittedText, resultText].filter(Boolean).join(' · ');
-}
-
-function executedToolCallReadableSection(inventories, locale, omittedOutputs = 0) {
-  const entries = [];
-  let omittedCalls = 0;
-  let waitCount = 0;
-  for (const [index, inventory] of inventories.entries()) {
-    if (entries.length >= CODE_MODE_EXECUTION_INVENTORY_MAX_READABLE_ROWS - 1) {
-      omittedCalls += (inventory.calls || []).length;
-      continue;
-    }
-    const waitOrdinal = inventory.phase === 'wait'
-      ? (Number.isSafeInteger(inventory.waitIndex) && inventory.waitIndex > 0 ? inventory.waitIndex : waitCount + 1)
-      : 0;
-    if (inventory.phase === 'wait') waitCount = Math.max(waitCount, waitOrdinal);
-    const outputLabel = executedToolCallOutputLabel(inventory, index, locale, waitOrdinal);
-    entries.push({ key: outputLabel, value: executedToolCallBatchSummary(inventory, locale) });
-    for (const [callIndex, call] of (inventory.calls || []).entries()) {
-      if (entries.length >= CODE_MODE_EXECUTION_INVENTORY_MAX_READABLE_ROWS - 1) {
-        omittedCalls += (inventory.calls || []).length - callIndex;
-        break;
-      }
-      entries.push({
-        key: `${call.ordinal}. ${call.name || executedToolCallLabel(locale, 'Unnamed tool')}`,
-        value: executedToolCallEntrySummary(call, locale),
-      });
-    }
-  }
-  if (omittedOutputs || omittedCalls) {
-    const omittedDetails = [
-      ...(omittedOutputs ? [executedToolCallLabel(locale, 'Recorded outputs omitted', { count: omittedOutputs })] : []),
-      ...(omittedCalls ? [executedToolCallLabel(locale, 'Recorded attempts omitted', { count: omittedCalls })] : []),
-    ];
-    entries.push({
-      key: executedToolCallLabel(locale, 'Detail display limit'),
-      value: omittedDetails.join(' · '),
-    });
-  }
-  if (!entries.length) return null;
-  return {
-    purpose: 'result',
-    type: 'kv',
-    title: 'Attempted tools',
-    entries: entries.slice(0, CODE_MODE_EXECUTION_INVENTORY_MAX_READABLE_ROWS),
-  };
-}
-
 function collectExecutedToolCallInventories(records, expectedCellId = '') {
   const source = Array.isArray(records) ? records : [];
   const inventories = [];
@@ -2968,22 +2871,125 @@ function collectExecutedToolCallInventories(records, expectedCellId = '') {
   return { inventories, omittedOutputs };
 }
 
-function executedToolCallInventorySections(raws, expectedCellId = '', locale = 'en') {
+const TOOL_ATTEMPTS_DETAIL_LIMIT = Object.freeze({
+  groups: CODE_MODE_EXECUTION_INVENTORY_MAX_OUTPUTS,
+  calls: CODE_MODE_EXECUTION_INVENTORY_MAX_CALLS,
+  scan: CODE_MODE_EXECUTION_INVENTORY_MAX_SCAN,
+  nameChars: CODE_MODE_EXECUTION_INVENTORY_MAX_NAME_CHARS,
+  argumentChars: CODE_MODE_EXECUTION_INVENTORY_MAX_ARGUMENT_CHARS,
+  resultChars: CODE_MODE_EXECUTION_INVENTORY_MAX_RESULT_CHARS,
+  nodes: 12_000,
+  stringChars: 300_000,
+});
+
+function toolAttemptsDisplayCost(value) {
+  const cost = { nodes: 0, stringChars: 0 };
+  function visit(item) {
+    if (typeof item === 'string') {
+      cost.stringChars += item.length;
+      return;
+    }
+    if (!item || typeof item !== 'object') return;
+    cost.nodes += 1;
+    if (Array.isArray(item)) {
+      for (const child of item) visit(child);
+    } else {
+      for (const key of Object.keys(item)) {
+        cost.stringChars += key.length;
+        visit(item[key]);
+      }
+    }
+  }
+  visit(value);
+  return cost;
+}
+
+function toolAttemptsGroup(inventory, fields = {}) {
+  if (!inventory || typeof inventory !== 'object') return null;
+  const group = {
+    ...fields,
+    phase: String(fields.phase || inventory.phase || 'direct'),
+    availability: inventory.listCompleteness === 'complete' && inventory.nameCompleteness === 'complete'
+      ? 'complete' : 'partial',
+    listCompleteness: String(inventory.listCompleteness || 'partial'),
+    nameCompleteness: String(inventory.nameCompleteness || 'partial'),
+    recordedCount: Number.isSafeInteger(inventory.recordedCount) ? inventory.recordedCount : 0,
+    shownCount: Number.isSafeInteger(inventory.shownCount) ? inventory.shownCount : 0,
+    calls: Array.isArray(inventory.calls) ? inventory.calls : [],
+  };
+  for (const key of ['waitIndex', 'phaseIndex', 'invalidEntries', 'uninspectedEntries', 'hostOmittedCalls']) {
+    if (fields[key] !== undefined) group[key] = fields[key];
+    else if (inventory[key] !== undefined) group[key] = inventory[key];
+  }
+  return group;
+}
+
+function toolAttemptsSection(groups, {
+  omittedOutputs = 0,
+  omittedCalls = 0,
+  uninspectedPhases = 0,
+  phasesWithoutInventory = 0,
+} = {}) {
+  if (!Array.isArray(groups) || !groups.length) return null;
+  let displayOmittedCalls = omittedCalls;
+  let remainingCalls = CODE_MODE_EXECUTION_INVENTORY_MAX_READABLE_ROWS;
+  const boundedGroups = groups.map((group) => ({ ...group, calls: [] }));
+  const sectionFor = () => ({
+    purpose: 'result',
+    type: 'tool_attempts',
+    title: 'Attempted tools',
+    groups: boundedGroups,
+    limit: { ...TOOL_ATTEMPTS_DETAIL_LIMIT },
+    ...(omittedOutputs ? { omittedOutputs } : {}),
+    ...(displayOmittedCalls ? { omittedCalls: displayOmittedCalls } : {}),
+    ...(uninspectedPhases ? { uninspectedPhases } : {}),
+    ...(phasesWithoutInventory ? { phasesWithoutInventory } : {}),
+  });
+  const baseCost = toolAttemptsDisplayCost(sectionFor());
+  let usedNodes = baseCost.nodes;
+  let usedStringChars = baseCost.stringChars;
+  let stop = false;
+  for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+    const calls = Array.isArray(groups[groupIndex].calls) ? groups[groupIndex].calls : [];
+    if (stop) {
+      displayOmittedCalls += calls.length;
+      continue;
+    }
+    for (let callIndex = 0; callIndex < calls.length; callIndex += 1) {
+      const call = calls[callIndex];
+      if (remainingCalls <= 0) {
+        displayOmittedCalls += calls.length - callIndex;
+        stop = true;
+        break;
+      }
+      const cost = toolAttemptsDisplayCost(call);
+      if (usedNodes + cost.nodes > TOOL_ATTEMPTS_DETAIL_LIMIT.nodes
+          || usedStringChars + cost.stringChars > TOOL_ATTEMPTS_DETAIL_LIMIT.stringChars) {
+        displayOmittedCalls += calls.length - callIndex;
+        stop = true;
+        break;
+      }
+      boundedGroups[groupIndex].calls.push(call);
+      usedNodes += cost.nodes;
+      usedStringChars += cost.stringChars;
+      remainingCalls -= 1;
+    }
+  }
+  return sectionFor();
+}
+
+function executedToolCallInventorySections(raws, expectedCellId = '') {
   const { inventories, omittedOutputs } = collectExecutedToolCallInventories(raws, expectedCellId);
   if (!inventories.length) return [];
-  const readable = executedToolCallReadableSection(inventories, locale, omittedOutputs);
-  const value = inventories.length === 1 && !omittedOutputs
-    ? inventories[0] : { outputs: inventories, ...(omittedOutputs ? { outputsOmitted: omittedOutputs } : {}) };
-  return [
-    ...(readable ? [readable] : []),
-    { purpose: 'traceability', type: 'json', title: 'Recorded tool attempts', value },
-  ];
+  const groups = inventories.map((inventory) => toolAttemptsGroup(inventory));
+  const section = toolAttemptsSection(groups, { omittedOutputs });
+  return section ? [section] : [];
 }
 
 function extractCommandSections(raws, event, session = {}, locale = 'en') {
   const timelineSections = [];
   const inspectorSections = [];
-  inspectorSections.push(...executedToolCallInventorySections(raws, '', locale));
+  inspectorSections.push(...executedToolCallInventorySections(raws));
   const functionCall = raws.find((raw) => raw.recordType === 'response_item' && raw.payloadType === 'function_call');
   const functionOutput = raws.find((raw) => raw.recordType === 'response_item' && raw.payloadType === 'function_call_output');
   const execEnd = raws.find((raw) => raw.recordType === 'event_msg' && raw.payloadType === 'exec_command_end');
@@ -3067,7 +3073,7 @@ function extractPatchSections(raws, event, session = {}, locale = 'en') {
   if (!timelineSections.length && !inspectorSections.length) {
     inspectorSections.push(makeRawJsonSection('Unmodeled fields', logicalFallbackPayload(raws), false, 'fallback'));
   }
-  inspectorSections.push(...executedToolCallInventorySections(raws, '', locale));
+  inspectorSections.push(...executedToolCallInventorySections(raws));
   return { timelineSections, inspectorSections };
 }
 
@@ -3092,7 +3098,7 @@ function extractJsReplSections(raws, event, locale = 'en') {
   if (!timelineSections.length && !inspectorSections.length) {
     inspectorSections.push(makeRawJsonSection('Unmodeled fields', logicalFallbackPayload(raws), false, 'fallback'));
   }
-  inspectorSections.push(...executedToolCallInventorySections(raws, '', locale));
+  inspectorSections.push(...executedToolCallInventorySections(raws));
   return { timelineSections, inspectorSections };
 }
 
@@ -3127,7 +3133,7 @@ function toolDetailValues(raws) {
 function extractToolSections(raws, event, locale = 'en') {
   const sections = [];
   sections.push(...recordedTruncationSections(raws));
-  sections.push(...executedToolCallInventorySections(raws, '', locale));
+  sections.push(...executedToolCallInventorySections(raws));
   const { requestValue, responseValue } = toolDetailValues(raws);
 
   maybePushKvSection(sections, 'Tool context', [
@@ -4176,48 +4182,49 @@ function backgroundTerminalResultSections(value) {
   return sections;
 }
 
-function codeModeAttemptInventorySection(operation, phases, rawById, locale = 'en') {
+function codeModeAttemptInventorySection(operation, phases, rawById) {
   const outputs = [];
   const sourcePhases = Array.isArray(phases) ? phases : [];
   let outputsOmitted = 0;
+  let phasesWithoutInventory = 0;
   let waitPhaseCount = 0;
   const scanLimit = Math.min(sourcePhases.length, CODE_MODE_EXECUTION_INVENTORY_MAX_SCAN);
   for (let phaseIndex = 0; phaseIndex < scanLimit; phaseIndex += 1) {
     const phase = sourcePhases[phaseIndex];
     const phaseKind = String(phase.kind || '');
     if (phaseKind === 'wait') waitPhaseCount += 1;
-    const outputRaw = rawById.get(phase.outputRef?.rawId);
-    const inventory = outputRaw
-      ? executedToolCallInventoryForRaw(outputRaw, String(operation?.outerCallId || ''))
+    if (!['exec', 'wait'].includes(phaseKind)) continue;
+    const expectedPayloadType = phaseKind === 'exec' ? 'custom_tool_call_output' : 'function_call_output';
+    const owned = ownedInventoryForPhase(
+      phase,
+      rawById,
+      String(operation?.outerCallId || ''),
+      expectedPayloadType,
+    );
+    const inventory = owned
+      ? executedToolCallInventoryForRaw(owned.raw)
       : null;
-    if (!inventory) continue;
+    if (!inventory) {
+      phasesWithoutInventory += 1;
+      continue;
+    }
     if (outputs.length >= CODE_MODE_EXECUTION_INVENTORY_MAX_OUTPUTS) {
       outputsOmitted += 1;
       continue;
     }
-    outputs.push({
+    const group = toolAttemptsGroup(inventory, {
       phaseIndex,
       phase: phaseKind,
       ...(phaseKind === 'wait' ? { waitIndex: waitPhaseCount } : {}),
-      callId: String(phase.callId || ''),
-      ...inventory,
     });
+    if (group) outputs.push(group);
   }
   if (!outputs.length) return null;
-  const readable = executedToolCallReadableSection(outputs, locale, outputsOmitted);
-  return [
-    ...(readable ? [readable] : []),
-    {
-      purpose: 'traceability',
-      type: 'json',
-      title: 'Recorded tool attempts',
-      value: {
-        cellId: String(operation?.outerCallId || ''),
-        outputs,
-        ...(outputsOmitted ? { outputsOmitted } : {}),
-      },
-    },
-  ];
+  return toolAttemptsSection(outputs, {
+    omittedOutputs: outputsOmitted,
+    uninspectedPhases: Math.max(0, sourcePhases.length - scanLimit),
+    phasesWithoutInventory,
+  });
 }
 
 function codeModeToolProjectionSection(call, session = {}) {
@@ -4339,7 +4346,7 @@ function extractProtocolDetailSections(event, raws, locale = 'en') {
   const inspectorSections = [];
   const primary = raws[0];
   if (event.subtype === 'tool_search_output') {
-    inspectorSections.push(...executedToolCallInventorySections(raws, '', locale));
+    inspectorSections.push(...executedToolCallInventorySections(raws));
   }
   if (event.subtype === 'additional_tools' && primary.recordType === 'response_item') {
     const summary = additionalToolsSummary(primary.parsed?.payload);
@@ -4487,7 +4494,7 @@ function rawToolSections(raw, relatedEvent, session = {}, locale = 'en') {
     return { sections: [...detail.timelineSections, ...detail.inspectorSections], omitPayloadKeys };
   }
   sections.push(...recordedTruncationSections([raw]));
-  sections.push(...executedToolCallInventorySections([raw], '', locale));
+  sections.push(...executedToolCallInventorySections([raw]));
   const namespace = raw.parsed?.payload?.namespace;
   const nativeToolName = namespace == null || namespace === '' || namespace === 'functions'
     ? raw.toolName || relatedEvent?.toolName || relatedEvent?.subtype || '' : '';
@@ -4770,6 +4777,7 @@ const codexLogicalBuilder = createCodexLogicalBuilder({
   codeMode: {
     deriveCodeModeFacts,
     projectCodeModeOperations,
+    summarizeCodeModeToolAttempts,
   },
   reviewLifecycle: { reviewLifecycleFromRaw },
   envelope: {

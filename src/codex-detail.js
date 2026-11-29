@@ -161,7 +161,7 @@ function createCodexDetailBuilder(deps) {
 
   function legacyRawSectionIsInspectorSupplement(section) {
     if (!section) return false;
-    if (section.type === 'raw_json' || section.type === 'kv' || section.type === 'json') return true;
+    if (section.type === 'raw_json' || section.type === 'kv' || section.type === 'json' || section.type === 'tool_attempts') return true;
     if (section.type === 'notice' && /(metadata|status|fields|raw json)$/i.test(section.title || '')) return true;
     return false;
   }
@@ -857,6 +857,14 @@ function createCodexDetailBuilder(deps) {
     };
   }
 
+  function insertCodeModeAttemptSection(sections, attemptSection) {
+    if (!attemptSection) return sections;
+    const source = Array.isArray(sections) ? sections : [];
+    const firstResult = source.findIndex((section) => section?.purpose === 'result');
+    if (firstResult < 0) return [...source, attemptSection];
+    return [...source.slice(0, firstResult), attemptSection, ...source.slice(firstResult)];
+  }
+
   function extractCodeModeOperationSections(event, raws, session = {}, options = {}) {
     const operation = event.codeModeOperation || {};
     const rawById = new Map(raws.map((raw) => [raw.rawId, raw]));
@@ -874,9 +882,7 @@ function createCodexDetailBuilder(deps) {
         { key: 'Poll count', value: String(pollCount) },
       ].filter((entry) => entry.value !== ''),
     }];
-    const attemptInventory = codeModeAttemptInventorySection(operation, phases, rawById, options.locale);
-    if (Array.isArray(attemptInventory)) inspectorSections.push(...attemptInventory);
-    else if (attemptInventory) inspectorSections.push(attemptInventory);
+    const attemptInventory = codeModeAttemptInventorySection(operation, phases, rawById);
 
     const execPhase = phases.find((phase) => phase.kind === 'exec');
     const execSource = codeModeExecSource(event, rawById);
@@ -908,7 +914,7 @@ function createCodexDetailBuilder(deps) {
 
     if (singleProjection) {
       const split = splitSingleCodeModeProjection(singleProjection);
-      timelineSections.push(...split.timelineSections);
+      timelineSections.push(...insertCodeModeAttemptSection(split.timelineSections, attemptInventory));
       inspectorSections.push(
         codeModeProjectionEvidenceSection(singleProjection, 1),
         ...split.inspectorSections,
@@ -931,6 +937,7 @@ function createCodexDetailBuilder(deps) {
       });
     } else if (projections.length > 1) {
       timelineSections.push(...projections);
+      if (attemptInventory) timelineSections.push(attemptInventory);
       timelineSections.push({
         purpose: 'context',
         type: 'code_mode_source',
@@ -950,6 +957,7 @@ function createCodexDetailBuilder(deps) {
     } else {
       maybePushCodeSection(timelineSections, 'Command', execSource, 'javascript', 'request');
       if (timelineSections.at(-1)?.type === 'code') timelineSections.at(-1).role = 'command';
+      if (attemptInventory) timelineSections.push(attemptInventory);
     }
 
     if (hasUnassociatedOutput) {

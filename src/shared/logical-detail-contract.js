@@ -43,6 +43,7 @@ const DETAIL_RENDERER_TYPES = Object.freeze([
   'diff',
   'patch',
   'kv',
+  'tool_attempts',
   'token_usage',
   'usage_limits',
   'user_input',
@@ -70,6 +71,7 @@ const SECTION_KEYS_BY_TYPE = Object.freeze({
   diff: ['text'],
   patch: ['files', 'lineNumbers'],
   kv: ['entries'],
+  tool_attempts: ['groups', 'omittedOutputs', 'omittedCalls', 'uninspectedPhases', 'phasesWithoutInventory', 'limit'],
   token_usage: ['items'],
   usage_limits: ['items'],
   user_input: ['questions'],
@@ -236,6 +238,78 @@ function validateEntries(entries, path) {
     if (entry.fact !== undefined && !METADATA_FACT_SET.has(entry.fact)) {
       throw detailContractError(`unknown metadata fact ${entry.fact}`, `${entryPath}.fact`);
     }
+  });
+}
+
+function validateToolAttemptGroups(groups, path) {
+  assertArray(groups, path);
+  if (groups.length > 16) throw detailContractError('too many tool-attempt groups', path);
+  const nonNegativeInteger = (value, valuePath, optional = true) => {
+    if (optional && value === undefined) return;
+    if (!Number.isSafeInteger(value) || value < 0) throw detailContractError('must be a non-negative integer', valuePath);
+  };
+  groups.forEach((group, index) => {
+    const groupPath = `${path}[${index}]`;
+    assertRecord(group, groupPath);
+    assertAllowedKeys(group, [
+      'phase', 'availability', 'waitIndex', 'phaseIndex', 'listCompleteness', 'nameCompleteness',
+      'recordedCount', 'shownCount', 'invalidEntries', 'uninspectedEntries', 'hostOmittedCalls', 'calls',
+    ], groupPath);
+    assertString(group.phase, `${groupPath}.phase`, { nonEmpty: true });
+    assertString(group.availability, `${groupPath}.availability`);
+    if (!['complete', 'partial'].includes(group.availability)) throw detailContractError('invalid group availability', `${groupPath}.availability`);
+    assertString(group.listCompleteness, `${groupPath}.listCompleteness`);
+    assertString(group.nameCompleteness, `${groupPath}.nameCompleteness`);
+    if (!['complete', 'partial'].includes(group.listCompleteness)) throw detailContractError('invalid list completeness', `${groupPath}.listCompleteness`);
+    if (!['complete', 'partial'].includes(group.nameCompleteness)) throw detailContractError('invalid name completeness', `${groupPath}.nameCompleteness`);
+    nonNegativeInteger(group.waitIndex, `${groupPath}.waitIndex`);
+    nonNegativeInteger(group.phaseIndex, `${groupPath}.phaseIndex`);
+    nonNegativeInteger(group.recordedCount, `${groupPath}.recordedCount`, false);
+    nonNegativeInteger(group.shownCount, `${groupPath}.shownCount`, false);
+    for (const key of ['invalidEntries', 'uninspectedEntries', 'hostOmittedCalls']) nonNegativeInteger(group[key], `${groupPath}.${key}`);
+    assertArray(group.calls, `${groupPath}.calls`);
+    if (group.calls.length > 32) throw detailContractError('too many tool attempts in one group', `${groupPath}.calls`);
+    if (group.shownCount < group.calls.length || group.shownCount > group.recordedCount) {
+      throw detailContractError('inconsistent tool-attempt counts', groupPath);
+    }
+    group.calls.forEach((call, callIndex) => {
+      const callPath = `${groupPath}.calls[${callIndex}]`;
+      assertRecord(call, callPath);
+      assertAllowedKeys(call, ['ordinal', 'name', 'nameCompleteness', 'arguments', 'argumentCompleteness', 'result'], callPath);
+      if (!Number.isSafeInteger(call.ordinal) || call.ordinal < 1) {
+        throw detailContractError('must be a positive integer', `${callPath}.ordinal`);
+      }
+      assertString(call.name, `${callPath}.name`);
+      assertString(call.nameCompleteness, `${callPath}.nameCompleteness`);
+      assertString(call.argumentCompleteness, `${callPath}.argumentCompleteness`);
+      if (!['complete', 'truncated'].includes(call.nameCompleteness)) throw detailContractError('invalid name completeness', `${callPath}.nameCompleteness`);
+      if (!['complete', 'truncated'].includes(call.argumentCompleteness)) throw detailContractError('invalid argument completeness', `${callPath}.argumentCompleteness`);
+      if (!Object.hasOwn(call, 'arguments')) throw detailContractError('requires arguments', callPath);
+      if (call.argumentCompleteness === 'truncated') {
+        const path = `${callPath}.arguments`;
+        assertRecord(call.arguments, path);
+        assertAllowedKeys(call.arguments, ['originalBytes', 'maxBytes', 'omittedCalls', 'originalNameBytes'], path);
+        nonNegativeInteger(call.arguments.originalBytes, `${path}.originalBytes`, false);
+        nonNegativeInteger(call.arguments.maxBytes, `${path}.maxBytes`, false);
+        nonNegativeInteger(call.arguments.omittedCalls, `${path}.omittedCalls`);
+        nonNegativeInteger(call.arguments.originalNameBytes, `${path}.originalNameBytes`);
+      }
+      if (call.result !== undefined) {
+        assertRecord(call.result, `${callPath}.result`);
+        assertAllowedKeys(call.result, ['sources', 'sourcesOmitted', 'metadata'], `${callPath}.result`);
+        if (call.result.sources !== undefined) {
+          assertArray(call.result.sources, `${callPath}.result.sources`);
+          call.result.sources.forEach((source, sourceIndex) => {
+            const sourcePath = `${callPath}.result.sources[${sourceIndex}]`;
+            assertRecord(source, sourcePath);
+            assertAllowedKeys(source, ['type', 'id'], sourcePath);
+            assertString(source.type, `${sourcePath}.type`);
+            assertString(source.id, `${sourcePath}.id`);
+          });
+        }
+        nonNegativeInteger(call.result.sourcesOmitted, `${callPath}.result.sourcesOmitted`);
+      }
+    });
   });
 }
 
@@ -454,6 +528,35 @@ function validateLogicalDetailSectionShape(section, path) {
       break;
     case 'kv':
       validateEntries(section.entries, `${path}.entries`);
+      break;
+    case 'tool_attempts':
+      validateToolAttemptGroups(section.groups, `${path}.groups`);
+      assertFiniteNumber(section.omittedOutputs, `${path}.omittedOutputs`, { optional: true });
+      assertFiniteNumber(section.omittedCalls, `${path}.omittedCalls`, { optional: true });
+      assertFiniteNumber(section.uninspectedPhases, `${path}.uninspectedPhases`, { optional: true });
+      assertFiniteNumber(section.phasesWithoutInventory, `${path}.phasesWithoutInventory`, { optional: true });
+      if (section.omittedOutputs !== undefined && (!Number.isSafeInteger(section.omittedOutputs) || section.omittedOutputs < 0)) {
+        throw detailContractError('invalid omitted output count', `${path}.omittedOutputs`);
+      }
+      if (section.omittedCalls !== undefined && (!Number.isSafeInteger(section.omittedCalls) || section.omittedCalls < 0)) {
+        throw detailContractError('invalid omitted attempt count', `${path}.omittedCalls`);
+      }
+      if (section.uninspectedPhases !== undefined && (!Number.isSafeInteger(section.uninspectedPhases) || section.uninspectedPhases < 0)) {
+        throw detailContractError('invalid uninspected phase count', `${path}.uninspectedPhases`);
+      }
+      if (section.phasesWithoutInventory !== undefined && (!Number.isSafeInteger(section.phasesWithoutInventory) || section.phasesWithoutInventory < 0)) {
+        throw detailContractError('invalid phase inventory gap count', `${path}.phasesWithoutInventory`);
+      }
+      if (section.limit !== undefined) {
+        assertRecord(section.limit, `${path}.limit`);
+        assertAllowedKeys(section.limit, ['groups', 'calls', 'scan', 'nameChars', 'argumentChars', 'resultChars', 'nodes', 'stringChars'], `${path}.limit`);
+        for (const key of ['groups', 'calls', 'scan', 'nameChars', 'argumentChars', 'resultChars', 'nodes', 'stringChars']) {
+          assertFiniteNumber(section.limit[key], `${path}.limit.${key}`, { optional: true });
+          if (section.limit[key] !== undefined && (!Number.isSafeInteger(section.limit[key]) || section.limit[key] < 0)) {
+            throw detailContractError('invalid tool-attempt limit', `${path}.limit.${key}`);
+          }
+        }
+      }
       break;
     case 'token_usage':
       validateTokenUsageItems(section.items, `${path}.items`);
@@ -764,17 +867,63 @@ function sanitizeLeafString(value, state) {
   return prefix ? `${prefix}\n${state.marker}` : state.marker;
 }
 
-function sanitizeTypedValue(value, state, key = '') {
+const TOOL_ATTEMPTS_GROUP_STRUCTURAL_KEYS = new Set([
+  'phase', 'availability', 'listCompleteness', 'nameCompleteness',
+]);
+const TOOL_ATTEMPTS_CALL_STRUCTURAL_KEYS = new Set([
+  'nameCompleteness', 'argumentCompleteness',
+]);
+
+function sanitizeToolAttemptsCallValue(call, state) {
+  const output = {};
+  for (const [childKey, child] of Object.entries(call)) {
+    output[childKey] = TOOL_ATTEMPTS_CALL_STRUCTURAL_KEYS.has(childKey) && typeof child === 'string'
+      ? child
+      : sanitizeTypedValue(child, state, childKey, false, false);
+  }
+  return output;
+}
+
+function sanitizeToolAttemptsGroupValue(group, state) {
+  const output = {};
+  for (const [childKey, child] of Object.entries(group)) {
+    if (childKey === 'calls' && Array.isArray(child)) {
+      output[childKey] = child.map((call) => sanitizeToolAttemptsCallValue(call, state));
+    } else {
+      output[childKey] = TOOL_ATTEMPTS_GROUP_STRUCTURAL_KEYS.has(childKey) && typeof child === 'string'
+        ? child
+        : sanitizeTypedValue(child, state, childKey, false, false);
+    }
+  }
+  return output;
+}
+
+function sanitizeToolAttemptsSectionValue(section, state) {
+  const output = {};
+  for (const [childKey, child] of Object.entries(section)) {
+    if (childKey === 'groups' && Array.isArray(child)) {
+      output[childKey] = child.map((group) => sanitizeToolAttemptsGroupValue(group, state));
+    } else {
+      output[childKey] = sanitizeTypedValue(child, state, childKey, false);
+    }
+  }
+  return output;
+}
+
+function sanitizeTypedValue(value, state, key = '', sectionRoot = false, preserveSchemaTokens = true) {
   if (typeof value === 'string') {
-    if (key === 'purpose' || key === 'type') return value;
+    if (preserveSchemaTokens && (key === 'purpose' || key === 'type')) return value;
     return sanitizeLeafString(value, state);
   }
   if (!value || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map((item) => sanitizeTypedValue(item, state));
+  if (sectionRoot && !Array.isArray(value) && value.type === 'tool_attempts') {
+    return sanitizeToolAttemptsSectionValue(value, state);
+  }
+  if (Array.isArray(value)) return value.map((item) => sanitizeTypedValue(item, state, '', false, preserveSchemaTokens));
   const output = {};
   for (const [childKey, child] of Object.entries(value)) {
     Object.defineProperty(output, childKey, {
-      value: sanitizeTypedValue(child, state, childKey),
+      value: sanitizeTypedValue(child, state, childKey, false, preserveSchemaTokens),
       enumerable: true,
       configurable: true,
       writable: true,
@@ -797,8 +946,8 @@ function sanitizeStructuredLogicalDetailDto(dto, options = {}) {
     sourceLocator: dto.sourceLocator,
     meta: sanitizeTypedValue(dto.meta, state),
     rawRefs: dto.rawRefs,
-    timelineSections: dto.timelineSections.map((section) => sanitizeTypedValue(section, state)),
-    inspectorSections: dto.inspectorSections.map((section) => sanitizeTypedValue(section, state)),
+    timelineSections: dto.timelineSections.map((section) => sanitizeTypedValue(section, state, '', true)),
+    inspectorSections: dto.inspectorSections.map((section) => sanitizeTypedValue(section, state, '', true)),
     ...(dto.presentation === undefined ? {} : { presentation: sanitizeTypedValue(dto.presentation, state) }),
   };
   validateStructuredLogicalDetailDto(sanitized, options);

@@ -10,7 +10,7 @@ const { requestHistory } = require('../src/history-cli');
 const { createHistoryServer } = require('../src/history-server');
 const { createHistoryService } = require('./helpers/full-history-service');
 const { disposeIndexResources } = require('../src/index-resources');
-const { materializeSessionForIndex } = require('../src/source-adapters');
+const { buildEventDetailForSession, materializeSessionForIndex } = require('../src/source-adapters');
 const { renderInspectorSections } = require('../src/browser/renderers');
 
 function transcriptRows(thread, root) {
@@ -156,74 +156,67 @@ test('Code Mode and direct receipts expose bounded persisted attempts without ad
     const chinese = mode === 'resident'
       ? codex.buildEventDetail(session, operation.id, 'main', { locale: 'zh-CN' })
       : await codex.buildHydratedEventDetail(index, session, operation.id, 'main', { locale: 'zh-CN' });
-    const inventory = detail.inspectorSections.find((section) => section.title === 'Recorded tool attempts');
+    const inventory = detail.timelineSections.find((section) => section.type === 'tool_attempts');
     assert.ok(inventory, mode);
-    const readable = detail.inspectorSections.find((section) => section.title === 'Attempted tools');
-    assert.ok(readable, mode);
-    assert.equal(readable.purpose, 'result', mode);
-    assert.ok(readable.entries.some((entry) => entry.key === '2. truncated_tool'
-      && /arguments limited to 4000 bytes \(original 9000 bytes\)/u.test(entry.value)), mode);
-    assert.ok(readable.entries.some((entry) => entry.key === '1. duplicate_tool'
-      && /no separately attributable result evidence/u.test(entry.value)), mode);
+    assert.equal(inventory.purpose, 'result', mode);
+    assert.equal(inventory.groups.length, 2, mode);
+    assert.ok(inventory.groups[0].calls.some((call) => call.name === 'truncated_tool'
+      && call.argumentCompleteness === 'truncated'
+      && call.arguments.maxBytes === 4000 && call.arguments.originalBytes === 9000), mode);
+    assert.equal(inventory.groups[0].calls.find((call) => call.name === 'duplicate_tool').result, undefined, mode);
     if (mode === 'resident') {
-      const html = renderInspectorSections([readable, inventory]);
-      assert.match(html, /Attempted tools/u, mode);
-      assert.match(html, /arguments limited to 4000 bytes/u, mode);
-      assert.match(html, /no separately attributable result evidence/u, mode);
-      assert.ok(html.indexOf('Attempted tools') < html.indexOf('Recorded tool attempts'), mode);
+      const html = renderInspectorSections([inventory]);
+      assert.match(html, /Tool attempts/u, mode);
+      assert.match(html, /originally 9,000 bytes/u, mode);
+      assert.match(html, /No separate result was recorded/u, mode);
     }
-    assert.equal(inventory.value.outputs.length, 2, mode);
-    assert.equal(inventory.value.outputs[0].inventoryCompleteness, 'partial', mode);
-    assert.equal(inventory.value.outputs[0].calls.length, 5, mode);
-    assert.deepEqual(inventory.value.outputs[0].calls.map((call) => call.name), [
+    assert.equal(inventory.groups.length, 2, mode);
+    assert.equal(inventory.groups[0].availability, 'partial', mode);
+    assert.equal(inventory.groups[0].calls.length, 5, mode);
+    assert.deepEqual(inventory.groups[0].calls.map((call) => call.name), [
       'duplicate_tool', 'truncated_tool', 'escaped_marker_tool', 'partial_name', 'omitted_tail',
     ], mode);
-    assert.equal(inventory.value.outputs[0].listCompleteness, 'partial', mode);
-    assert.equal(inventory.value.outputs[0].nameCompleteness, 'partial', mode);
-    assert.equal(inventory.value.outputs[0].calls[0].argumentCompleteness, 'complete', mode);
-    assert.equal(inventory.value.outputs[0].calls[1].argumentCompleteness, 'truncated', mode);
-    assert.deepEqual(inventory.value.outputs[0].calls[1].arguments, {
+    assert.equal(inventory.groups[0].listCompleteness, 'partial', mode);
+    assert.equal(inventory.groups[0].nameCompleteness, 'partial', mode);
+    assert.equal(inventory.groups[0].calls[0].argumentCompleteness, 'complete', mode);
+    assert.equal(inventory.groups[0].calls[1].argumentCompleteness, 'truncated', mode);
+    assert.deepEqual(inventory.groups[0].calls[1].arguments, {
       originalBytes: 9000, maxBytes: 4000,
     });
-    assert.equal(inventory.value.outputs[0].calls[2].argumentCompleteness, 'complete', mode);
-    assert.deepEqual(inventory.value.outputs[0].calls[2].arguments, {
+    assert.equal(inventory.groups[0].calls[2].argumentCompleteness, 'complete', mode);
+    assert.deepEqual(inventory.groups[0].calls[2].arguments, {
       _codex_executed_tool_call_raw: {
         _codex_executed_tool_call_truncated: { original_bytes: 7, max_bytes: 4 },
       },
     });
-    assert.equal(inventory.value.outputs[0].calls[3].nameCompleteness, 'truncated', mode);
-    assert.equal(inventory.value.outputs[0].calls[3].argumentCompleteness, 'truncated', mode);
-    assert.equal(inventory.value.outputs[0].calls[4].argumentCompleteness, 'truncated', mode);
-    assert.equal(inventory.value.outputs[0].calls[4].arguments.omittedCalls, 2, mode);
-    assert.equal(inventory.value.outputs[0].hostOmittedCalls, 2, mode);
-    assert.ok(readable.entries.some((entry) => entry.key === '5. omitted_tail'
-      && /arguments omitted under whole-list limit \(100 bytes; original 2 bytes\).*2 attempts omitted by recorded limit/u.test(entry.value)), mode);
-    assert.deepEqual(inventory.value.outputs[1].calls, [], mode);
-    assert.equal(inventory.value.outputs[1].inventoryCompleteness, 'complete', mode);
-    assert.equal(detail.timelineSections.some((section) => section.title === 'Recorded tool attempts'), false, mode);
-    assert.equal(detail.timelineSections.some((section) => section.title === 'Attempted tools'), false, mode);
-    assert.equal(chinese.inspectorSections.some((section) => section.title === '已记录的工具尝试'), true, mode);
-    const chineseReadable = chinese.inspectorSections.find((section) => section.title === '尝试的工具');
-    assert.ok(chineseReadable, mode);
-    assert.ok(chineseReadable.entries.some((entry) => /参数限于 4000 字节/u.test(entry.value)), mode);
-    assert.ok(chineseReadable.entries.some((entry) => /没有可单独归属的结果证据/u.test(entry.value)), mode);
+    assert.equal(inventory.groups[0].calls[3].nameCompleteness, 'truncated', mode);
+    assert.equal(inventory.groups[0].calls[3].argumentCompleteness, 'truncated', mode);
+    assert.equal(inventory.groups[0].calls[4].argumentCompleteness, 'truncated', mode);
+    assert.equal(inventory.groups[0].calls[4].arguments.omittedCalls, 2, mode);
+    assert.equal(inventory.groups[0].hostOmittedCalls, 2, mode);
+    assert.deepEqual(inventory.groups[1].calls, [], mode);
+    assert.equal(inventory.groups[1].availability, 'complete', mode);
+    assert.equal(detail.inspectorSections.some((section) => section.type === 'tool_attempts'), false, mode);
+    assert.equal(detail.timelineSections.some((section) => section.type === 'tool_attempts'), true, mode);
+    assert.equal(chinese.timelineSections.some((section) => section.title === '工具尝试'), true, mode);
 
     const directDetail = mode === 'resident'
       ? codex.buildEventDetail(session, direct.id, 'main')
       : await codex.buildHydratedEventDetail(index, session, direct.id, 'main');
-    const directInventory = directDetail.inspectorSections.find((section) => section.title === 'Recorded tool attempts');
+    const directInventory = directDetail.inspectorSections.find((section) => section.type === 'tool_attempts');
     assert.ok(directInventory, mode);
-    assert.equal(directInventory.value.inventoryCompleteness, 'complete', mode);
-    assert.deepEqual(directInventory.value.calls.map((call) => call.name), [
+    assert.equal(directInventory.groups.length, 1, mode);
+    assert.equal(directInventory.groups[0].availability, 'complete', mode);
+    assert.deepEqual(directInventory.groups[0].calls.map((call) => call.name), [
       'duplicate_tool', 'duplicate_tool', 'argument_truncated', 'empty_result', 'null_result',
     ], mode);
-    assert.equal(directInventory.value.listCompleteness, 'complete', mode);
-    assert.equal(directInventory.value.nameCompleteness, 'complete', mode);
-    assert.equal(directInventory.value.calls[2].argumentCompleteness, 'truncated', mode);
-    assert.equal(directInventory.value.calls[0].result.sources[0].id, 'resource-1', mode);
-    assert.equal(directInventory.value.calls[0].result.metadata.isError, false, mode);
-    assert.equal(Object.hasOwn(directInventory.value.calls[3], 'result'), false, mode);
-    assert.equal(Object.hasOwn(directInventory.value.calls[4], 'result'), false, mode);
+    assert.equal(directInventory.groups[0].listCompleteness, 'complete', mode);
+    assert.equal(directInventory.groups[0].nameCompleteness, 'complete', mode);
+    assert.equal(directInventory.groups[0].calls[2].argumentCompleteness, 'truncated', mode);
+    assert.equal(directInventory.groups[0].calls[0].result.sources[0].id, 'resource-1', mode);
+    assert.equal(directInventory.groups[0].calls[0].result.metadata.isError, false, mode);
+    assert.equal(Object.hasOwn(directInventory.groups[0].calls[3], 'result'), false, mode);
+    assert.equal(Object.hasOwn(directInventory.groups[0].calls[4], 'result'), false, mode);
     assert.equal(JSON.stringify(directInventory).includes('SECRET'), false, mode);
     assert.equal(JSON.stringify(detail).includes('phantom_from_prompt'), false, mode);
 
@@ -232,10 +225,10 @@ test('Code Mode and direct receipts expose bounded persisted attempts without ad
     const rawDetail = mode === 'resident'
       ? codex.buildEventDetail(session, raw.rawId, 'raw')
       : await codex.buildHydratedEventDetail(index, session, raw.rawId, 'raw');
-    const rawInventory = rawDetail.inspectorSections.find((section) => section.title === 'Recorded tool attempts');
+    const rawInventory = rawDetail.inspectorSections.find((section) => section.type === 'tool_attempts');
     assert.ok(rawInventory, mode);
-    assert.equal(rawInventory.value.outputs ? rawInventory.value.outputs.length : 1, 1, mode);
-    assert.ok(rawDetail.inspectorSections.some((section) => section.title === 'Attempted tools'), mode);
+    assert.equal(rawInventory.groups.length, 1, mode);
+    assert.equal(rawDetail.timelineSections.some((section) => section.type === 'tool_attempts'), false, mode);
 
     const originalPhases = operation.codeModeOperation.phases;
     try {
@@ -247,54 +240,56 @@ test('Code Mode and direct receipts expose bounded persisted attempts without ad
       const gappedDetail = mode === 'resident'
         ? codex.buildEventDetail(session, operation.id, 'main')
         : await codex.buildHydratedEventDetail(index, session, operation.id, 'main');
-      const gappedReadable = gappedDetail.inspectorSections.find((section) => section.title === 'Attempted tools');
+      const gappedReadable = gappedDetail.timelineSections.find((section) => section.type === 'tool_attempts');
       assert.ok(gappedReadable, mode);
-      assert.equal(gappedReadable.entries.some((entry) => entry.key === 'Wait output 1'), false, mode);
-      assert.ok(gappedReadable.entries.some((entry) => entry.key === 'Wait output 2'), mode);
+      assert.equal(gappedReadable.groups.some((group) => group.phase === 'wait' && group.waitIndex === 1), false, mode);
+      assert.ok(gappedReadable.groups.some((group) => group.phase === 'wait' && group.waitIndex === 2), mode);
+      assert.equal(gappedReadable.phasesWithoutInventory, 1, mode);
 
       operation.codeModeOperation.phases = Array.from({ length: 258 }, (_, phaseIndex) => ({
         ...originalPhases[0],
         kind: phaseIndex === 0 ? 'exec' : 'wait',
-        callId: `uninspected-phase-${phaseIndex}`,
+        callId: phaseIndex === 0 ? originalPhases[0].callId : `uninspected-phase-${phaseIndex}`,
         outputRef: phaseIndex === 0 ? originalPhases[0].outputRef : null,
       }));
       const boundedDetail = mode === 'resident'
         ? codex.buildEventDetail(session, operation.id, 'main')
         : await codex.buildHydratedEventDetail(index, session, operation.id, 'main');
-      const boundedInventory = boundedDetail.inspectorSections.find((section) => section.title === 'Recorded tool attempts');
+      const boundedInventory = boundedDetail.timelineSections.find((section) => section.type === 'tool_attempts');
       assert.ok(boundedInventory, mode);
-      assert.equal(boundedInventory.value.outputs.length, 1, mode);
-      assert.equal(Object.hasOwn(boundedInventory.value, 'outputsOmitted'), false, mode);
-      const boundedReadable = boundedDetail.inspectorSections.find((section) => section.title === 'Attempted tools');
+      assert.equal(boundedInventory.groups.length, 1, mode);
+      assert.equal(Object.hasOwn(boundedInventory, 'omittedOutputs'), false, mode);
+      assert.equal(boundedInventory.uninspectedPhases, 2, mode);
+      assert.equal(boundedInventory.phasesWithoutInventory, 255, mode);
+      const boundedReadable = boundedInventory;
       assert.ok(boundedReadable, mode);
-      assert.doesNotMatch(boundedReadable.entries.map((entry) => `${entry.key}: ${entry.value}`).join(' | '), /Recorded outputs omitted/u, mode);
+      assert.equal(boundedReadable.groups[0].phase, 'exec', mode);
 
       operation.codeModeOperation.phases = Array.from({ length: 17 }, (_, phaseIndex) => ({
         ...originalPhases[0],
         kind: 'exec',
-        callId: `bounded-output-${phaseIndex}`,
+        callId: originalPhases[0].callId,
         outputRef: originalPhases[0].outputRef,
       }));
       const dualBoundDetail = mode === 'resident'
         ? codex.buildEventDetail(session, operation.id, 'main')
         : await codex.buildHydratedEventDetail(index, session, operation.id, 'main');
-      const dualBoundReadable = dualBoundDetail.inspectorSections.find((section) => section.title === 'Attempted tools');
+      const dualBoundReadable = dualBoundDetail.timelineSections.find((section) => section.type === 'tool_attempts');
       assert.ok(dualBoundReadable, mode);
-      const dualBoundText = dualBoundReadable.entries.map((entry) => `${entry.key}: ${entry.value}`).join(' | ');
-      assert.match(dualBoundText, /Detail display limit/u, mode);
-      assert.match(dualBoundText, /1 recorded output omitted/u, mode);
-      assert.match(dualBoundText, /1 recorded attempt omitted/u, mode);
-      assert.doesNotMatch(dualBoundText, /\{count\}/u, mode);
+      assert.equal(dualBoundReadable.omittedOutputs, 1, mode);
+      assert.equal(dualBoundReadable.groups.length, 16, mode);
+      assert.equal(Object.hasOwn(dualBoundReadable, 'omittedCalls'), false, mode);
       operation.codeModeOperation.phases = operation.codeModeOperation.phases.slice(0, 16);
-      for (const [locale, title, key, value] of [
-        ['en', 'Attempted tools', 'Detail display limit', '1 recorded attempt omitted'],
-        ['zh-CN', '尝试的工具', '详情显示上限', '已省略 1 个已记录尝试'],
+      for (const [locale, title] of [
+        ['en', 'Tool attempts'],
+        ['zh-CN', '工具尝试'],
       ]) {
         const attemptsOnly = mode === 'resident'
           ? codex.buildEventDetail(session, operation.id, 'main', { locale })
           : await codex.buildHydratedEventDetail(index, session, operation.id, 'main', { locale });
-        const footer = attemptsOnly.inspectorSections.find((section) => section.title === title).entries.at(-1);
-        assert.deepEqual(footer, { key, value }, mode);
+        const section = attemptsOnly.timelineSections.find((candidate) => candidate.title === title);
+        assert.ok(section, mode);
+        assert.equal(section.groups.length, 16, mode);
       }
     } finally {
       operation.codeModeOperation.phases = originalPhases;
@@ -329,21 +324,70 @@ test('partial or malformed persisted inventory never becomes a phantom tool or o
   assert.equal(malformed.status, 'completed');
   assert.equal(session.counts.toolCalls, 3);
   const detail = await codex.buildHydratedEventDetail(index, session, malformed.id, 'main');
-  const inventory = detail.inspectorSections.find((section) => section.title === 'Recorded tool attempts');
+  const inventory = detail.inspectorSections.find((section) => section.type === 'tool_attempts');
   assert.ok(inventory);
-  assert.deepEqual(inventory.value.calls, []);
-  const readable = detail.inspectorSections.find((section) => section.title === 'Attempted tools');
+  assert.deepEqual(inventory.groups[0].calls, []);
+  const readable = inventory;
   assert.ok(readable);
-  const readableText = readable.entries.map((entry) => `${entry.key}: ${entry.value}`).join(' | ');
-  assert.match(readableText, /no valid attempts confirmed.*2 recorded entries.*2 malformed attempts omitted/u);
-  assert.doesNotMatch(readableText, /2 recorded attempts/u);
+  assert.equal(readable.groups[0].shownCount, 0);
+  assert.equal(readable.groups[0].recordedCount, 2);
+  assert.equal(readable.groups[0].invalidEntries, 2);
+  assert.equal(readable.groups[0].listCompleteness, 'partial');
   const chineseDetail = await codex.buildHydratedEventDetail(index, session, malformed.id, 'main', { locale: 'zh-CN' });
-  const chineseReadable = chineseDetail.inspectorSections.find((section) => section.title === '尝试的工具');
+  const chineseReadable = chineseDetail.inspectorSections.find((section) => section.type === 'tool_attempts');
   assert.ok(chineseReadable);
-  const chineseReadableText = chineseReadable.entries.map((entry) => `${entry.key}: ${entry.value}`).join(' | ');
-  assert.match(chineseReadableText, /未确认有效尝试.*已记录 2 条条目.*已省略 2 个格式错误的尝试/u);
-  assert.doesNotMatch(chineseReadableText, /已记录 2 次尝试/u);
+  assert.equal(chineseReadable.title, '工具尝试');
+  assert.equal(chineseReadable.groups[0].invalidEntries, 2);
   await disposeIndexResources(index);
+});
+
+async function verifyAttemptDisplayBudget(t, largeValue) {
+  const fixture = await makeFixture(t);
+  fixture.rows[4].payload.internal_chat_message_metadata_passthrough = {
+    cell_id: 'exec-call',
+    executed_tool_calls: Array.from({ length: 12 }, (_, index) => ({
+      name: `bounded_attempt_${index}`,
+      arguments: largeValue,
+      tool_result_metadata: largeValue,
+    })),
+    tool_calls_complete: true,
+  };
+  await fs.writeFile(fixture.file, `${fixture.rows.map(JSON.stringify).join('\n')}\n`, 'utf8');
+  const index = await codex.buildSourceBackedIndex(fixture.options);
+  t.after(() => disposeIndexResources(index));
+  const indexed = index.sessionsById.get(fixture.thread);
+  const session = await materializeSessionForIndex(index, indexed);
+  const operation = session.logicalEvents.find((event) => event.kind === 'code_mode_operation');
+  const originalPhases = operation.codeModeOperation.phases;
+  operation.codeModeOperation.phases = Array.from({ length: 8 }, () => ({
+    ...originalPhases[0],
+    kind: 'exec',
+    callId: originalPhases[0].callId,
+    outputRef: originalPhases[0].outputRef,
+  }));
+  try {
+    const detail = await buildEventDetailForSession(index, session, operation.id, 'main');
+    const attempts = detail.timelineSections.find((section) => section.type === 'tool_attempts');
+    assert.ok(attempts);
+    assert.equal(attempts.groups.length, 8);
+    assert.ok(attempts.omittedCalls > 0);
+    const displayed = attempts.groups.reduce((total, group) => total + group.calls.length, 0);
+    assert.equal(displayed + attempts.omittedCalls, 96);
+    assert.ok(attempts.groups.every((group) => group.shownCount === 12));
+  } finally {
+    operation.codeModeOperation.phases = originalPhases;
+  }
+}
+
+test('adapter detail bounds nested containers and strings across recorded attempts', async t => {
+  const fields = Object.fromEntries(Array.from({ length: 4 }, (_, index) => [String(index + 1), 'x'.repeat(900)]));
+  const nested = Array.from({ length: 12 }, () => Array.from({ length: 12 }, () => ({})));
+  await verifyAttemptDisplayBudget(t, { ...fields, nested });
+});
+
+test('adapter detail bounds long JSON keys across recorded attempts', async t => {
+  const longKeys = Object.fromEntries(Array.from({ length: 4 }, (_, index) => [String(index) + 'k'.repeat(900), 0]));
+  await verifyAttemptDisplayBudget(t, longKeys);
 });
 
 test('History CLI result read exposes the concise attempt list', async t => {
@@ -356,10 +400,10 @@ test('History CLI result read exposes the concise attempt list', async t => {
   });
   assert.equal(read.items.length, 1);
   const text = read.items[0].parts.map((part) => part.text || '').join('\n');
-  assert.match(text, /Attempted tools/u);
+  assert.match(text, /Tool attempts/u);
   assert.match(text, /duplicate_tool/u);
-  assert.match(text, /arguments recorded/u);
-  assert.match(text, /no separately attributable result evidence/u);
+  assert.match(text, /Arguments:/u);
+  assert.match(text, /No separate result was recorded/u);
   assert.doesNotMatch(text, /cellId|rawId|inventoryCompleteness/u);
 });
 
@@ -421,23 +465,21 @@ test('native custom patch and JS receipts, plus ToolSearchOutput, keep inventory
   for (const [name, current, expectedTool] of [
     ['patch', patchDetail, 'patch_inner'], ['js', jsDetail, 'js_inner'], ['protocol', protocolDetail, 'searched_inner'],
   ]) {
-    const readable = current.inspectorSections.filter((section) => section.title === 'Attempted tools');
-    const rawInventory = current.inspectorSections.filter((section) => section.title === 'Recorded tool attempts');
-    assert.equal(readable.length, 1, name);
-    assert.equal(rawInventory.length, 1, name);
-    const readableText = readable[0].entries.map((entry) => `${entry.key}: ${entry.value}`).join(' | ');
-    assert.match(readableText, new RegExp(expectedTool, 'u'), name);
-    assert.match(readableText, expectedTool === 'patch_inner' ? /2 valid attempts/u : /1 valid attempt/u, name);
-    assert.doesNotMatch(readableText, /1 valid attempts/u, name);
+    const attempts = current.inspectorSections.filter((section) => section.type === 'tool_attempts');
+    assert.equal(attempts.length, 1, name);
+    assert.ok(attempts[0].groups[0].calls.some((call) => call.name === expectedTool), name);
+    assert.equal(attempts[0].groups[0].shownCount, expectedTool === 'patch_inner' ? 2 : 1, name);
+    assert.equal(current.timelineSections.filter((section) => section.type === 'tool_attempts').length, 0, name);
   }
   assert.ok(patchDetail.timelineSections.some((section) => section.title === 'Patch' || section.type === 'diff'));
   assert.ok(jsDetail.timelineSections.some((section) => section.title === 'JavaScript' || section.type === 'code'));
   assert.equal(session.logicalEvents.filter((event) => event.layer === 'main').length, mainCount);
 
   const chinesePatch = await detail(patch, { locale: 'zh-CN' });
-  const chineseAttempted = chinesePatch.inspectorSections.find((section) => section.title === '尝试的工具');
+  const chineseAttempted = chinesePatch.inspectorSections.find((section) => section.type === 'tool_attempts');
   assert.ok(chineseAttempted);
-  assert.match(chineseAttempted.entries.map((entry) => `${entry.key}: ${entry.value}`).join(' | '), /已记录参数/u);
+  assert.equal(chineseAttempted.title, '工具尝试');
+  assert.equal(chineseAttempted.groups[0].calls[0].argumentCompleteness, 'complete');
 
   const patchOutputRaw = session.rawEvents.find((raw) => raw.callId === 'native-patch' && raw.payloadType === 'custom_tool_call_output');
   const searchOutputRaw = session.rawEvents.find((raw) => raw.callId === 'search-output' && raw.payloadType === 'tool_search_output');
@@ -445,8 +487,8 @@ test('native custom patch and JS receipts, plus ToolSearchOutput, keep inventory
   assert.ok(searchOutputRaw);
   const patchRawDetail = await codex.buildHydratedEventDetail(index, session, patchOutputRaw.rawId, 'raw');
   const searchRawDetail = await codex.buildHydratedEventDetail(index, session, searchOutputRaw.rawId, 'raw');
-  assert.equal(patchRawDetail.inspectorSections.filter((section) => section.title === 'Recorded tool attempts').length, 1);
-  assert.equal(searchRawDetail.inspectorSections.filter((section) => section.title === 'Recorded tool attempts').length, 1);
+  assert.equal(patchRawDetail.inspectorSections.filter((section) => section.type === 'tool_attempts').length, 1);
+  assert.equal(searchRawDetail.inspectorSections.filter((section) => section.type === 'tool_attempts').length, 1);
 
   const endpoint = await startHistoryFixture(t, fixture);
   for (const query of ['native_patch_receipt', 'native_js_receipt']) {
@@ -456,7 +498,7 @@ test('native custom patch and JS receipts, plus ToolSearchOutput, keep inventory
       refs: [search.items[0].ref], parts: ['result'], textFormat: 'text', presentation: 'full',
     });
     const text = read.items[0].parts.map((part) => part.text || '').join('\n');
-    assert.match(text, /Attempted tools/u, query);
+    assert.match(text, /Tool attempts/u, query);
     assert.match(text, /inner/u, query);
     assert.doesNotMatch(text, /cellId|rawId|inventoryCompleteness/u, query);
   }

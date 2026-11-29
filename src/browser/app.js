@@ -3905,9 +3905,10 @@ function renderInspectorDetail(event) {
       ? renderTimelineSections((detail.timelineSections || []).filter((section) => !(section.type === 'notice'
         && section.hideTitle === true && (detail.inspectorSections || []).some((other) => other.type === 'notice' && other.text === section.text))))
       : '';
-    const supplementalSections = (!includePrimary && cacheUsageFact(event)
-      ? [...(detail.timelineSections || []), ...(detail.inspectorSections || [])]
-      : (detail.inspectorSections || [])).filter((section) => !(includePrimary
+    const timelineSections = detail.timelineSections || [];
+    const primaryForInspector = includePrimary ? [] : cacheUsageFact(event)
+      ? timelineSections : timelineSections.filter(section => section.type === 'tool_attempts');
+    const supplementalSections = [...primaryForInspector, ...(detail.inspectorSections || [])].filter((section) => !(includePrimary
         && section.type === 'collaboration' && section.purpose === 'traceability'));
     const terminal = event.presentationFacts?.backgroundTerminal;
     const terminalDirectoryTitles = ['Follow-up terminal requests', 'Associated terminal requests']
@@ -8428,13 +8429,15 @@ function renderTimelineCardMarkup(event, compactWebLifecycleIds) {
   const toggleLabel = ds === 'expanded' ? t('collapseEvent') : t('expandEvent');
   return `${renderContextRevealSlot(event)}<article class="${classes}" data-event-id="${escapeHtml(event.id)}">
       <div class="eventHeader">
-        <button class="eventToggle" type="button" data-action="toggle" aria-label="${toggleLabel}" title="${toggleLabel}">
+        <button class="eventToggle" type="button" data-action="toggle" aria-expanded="${ds === 'expanded'}" aria-label="${toggleLabel}" title="${toggleLabel}">
           <span class="srOnly">${toggleLabel}</span>
         </button>
         <span class="eventKind">${escapeHtml(presentedEventLabel(event, presentation, compactWebLifecycle))}</span>
         ${chips ? `<span class="chips">${chips}</span>` : ''}
         <span class="eventTime">${fmtDateHtml(event.timestamp)}</span>
       </div>
+      ${event.kind === 'code_mode_operation' && (ds === 'summary' || ds === 'collapsed')
+        ? rendererApi.renderAttemptSummary(event.presentationFacts?.toolAttempts) : ''}
       ${compactWebLifecycle && !event.hasSearchHit ? '' : renderEventPreview(event, ds, presentation)}
       ${renderMainCacheDiscontinuityAffordance(event)}
       ${renderEnclosingOperationAffordance(event, ds)}
@@ -10859,6 +10862,7 @@ for (const button of el.mobileViewButtons) {
 
 el.timeline.addEventListener('click', (event) => {
   if (event.target.closest('.searchSupplement')) return;
+  if (event.target.closest('.toolAttempts details')) return;
   if (handleReadingAction(event)) return;
   const collaborationTarget = event.target.closest('[data-open-collaboration-session]');
   if (collaborationTarget) {
@@ -10910,8 +10914,12 @@ el.timeline.addEventListener('click', (event) => {
     ).catch(showError);
   } else if (action === 'toggle') {
     const next = article.classList.contains('expanded') ? foldedDisplayState(item) : 'expanded';
+    const focusedSummary = actionTarget.matches('.attemptSummary') && actionTarget === document.activeElement;
     setOverride(item.id, next);
     renderTimeline();
+    if (focusedSummary) {
+      el.timeline.querySelector(`.event[data-event-id="${CSS.escape(item.id)}"] .eventToggle`)?.focus({ preventScroll: true });
+    }
     if (next === 'expanded') ensureEventDetail(item);
   } else if (action === 'retry-detail') {
     const key = detailKey(state.selectedSessionId, activeLayerId(), item.id);

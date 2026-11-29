@@ -93,10 +93,67 @@ function createHistoryPresentation(contextRef) {
     } };
 }
 
+function toolAttemptsText(section) {
+  const lines = [];
+  const groups = Array.isArray(section.groups) ? section.groups : [];
+  for (const group of groups) {
+    const phase = group.phase === 'wait'
+      ? `Wait ${group.waitIndex || '?'}`
+      : group.phase === 'exec' ? 'Exec output' : 'Direct receipt';
+    const partial = group.listCompleteness === 'partial' || group.nameCompleteness === 'partial' ? ' (partial)' : '';
+    lines.push(`${phase}${partial}`);
+    const calls = Array.isArray(group.calls) ? group.calls : [];
+    const hasResult = calls.some((call) => call && call.result);
+    if (!calls.length) {
+      if (group.shownCount > 0) lines.push(`${group.shownCount} attempts omitted by display bound.`);
+      else lines.push(group.listCompleteness === 'partial' ? 'No valid attempts confirmed.' : 'No attempts recorded.');
+    } else if (!hasResult) {
+      lines.push('No separate result was recorded for the attempts shown.');
+    }
+    for (const call of calls) {
+      const name = call?.name || 'Unnamed tool';
+      lines.push(`${call?.ordinal || '?'}. ${name}`);
+      if (call?.nameCompleteness === 'truncated') lines.push('Tool name incomplete.');
+      if (call?.argumentCompleteness === 'truncated') {
+        const limits = call.arguments || {};
+        const omitted = limits.omittedCalls != null ? ' at the list size limit' : '';
+        lines.push(`Arguments omitted${omitted} (${limits.originalBytes ?? '?'} bytes; bound ${limits.maxBytes ?? '?'} bytes).`);
+      } else if (Object.hasOwn(call || {}, 'arguments')) {
+        const argumentsText = JSON.stringify(call.arguments);
+        lines.push(`Arguments: ${argumentsText === undefined ? String(call.arguments) : argumentsText}`);
+      }
+      if (call?.result) {
+        // Detail retains bounded source IDs for verification, but History text
+        // is a semantic projection and must not leak machine identifiers.
+        const sources = (call.result.sources || []).map((source) => source?.type).filter(Boolean);
+        if (sources.length) lines.push(`Result evidence: ${sources.join(', ')}`);
+        else if (call.result.sources?.length || call.result.metadata !== undefined) lines.push('Result evidence recorded.');
+        if (call.result.sourcesOmitted) lines.push(`${call.result.sourcesOmitted} additional result sources omitted.`);
+        if (call.result.metadata !== undefined) lines.push('Result metadata recorded.');
+      } else if (hasResult) {
+        lines.push('No separately attributable result evidence.');
+      }
+    }
+    for (const [key, label] of [
+      ['hostOmittedCalls', 'Attempts omitted by recorded limit'],
+      ['invalidEntries', 'Malformed attempts omitted'],
+      ['uninspectedEntries', 'Entries not inspected by detail bound'],
+    ]) {
+      if (group[key]) lines.push(`${label}: ${group[key]}`);
+    }
+  }
+  if (section.omittedOutputs) lines.push(`Recorded outputs omitted: ${section.omittedOutputs}`);
+  if (section.omittedCalls) lines.push(`Recorded attempts omitted: ${section.omittedCalls}`);
+  if (section.uninspectedPhases) lines.push(`Phases not inspected by detail bound: ${section.uninspectedPhases}`);
+  if (section.phasesWithoutInventory) lines.push(`Phases without a confirmed tool inventory: ${section.phasesWithoutInventory}`);
+  return lines.join('\n');
+}
+
 function detailText(sections) {
   const seen = new Set();
   const payload = (section) => typeof section.code === 'string' ? section.code
     : typeof section.text === 'string' ? section.text
+      : section.type === 'tool_attempts' ? toolAttemptsText(section)
       : section.type === 'json' ? JSON.stringify(section.value, null, 2) : undefined;
   return sections.flatMap((section) => {
     const text = payload(section);

@@ -45,6 +45,7 @@ function createCodexLogicalBuilder(deps) {
   const {
     deriveCodeModeFacts,
     projectCodeModeOperations,
+    summarizeCodeModeToolAttempts = () => null,
   } = codeMode;
   const {
     CANONICAL_SCHEMA_VERSION,
@@ -763,7 +764,12 @@ function createCodexLogicalBuilder(deps) {
       rawRefs: facts.rawRefs,
       channels: [...new Set(ownedRaws.map((raw) => raw.recordType))],
     });
-    event.codeModeOperation = { ...operation, eventRefs: facts.eventRefs };
+    const toolAttempts = summarizeCodeModeToolAttempts(operation, rawById);
+    event.codeModeOperation = {
+      ...operation,
+      eventRefs: facts.eventRefs,
+      ...(toolAttempts ? { toolAttempts } : {}),
+    };
     return event;
   }
 

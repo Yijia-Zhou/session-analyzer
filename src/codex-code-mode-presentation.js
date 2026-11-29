@@ -112,14 +112,44 @@ function isCodeModeScriptOperation(event = {}, presentationIndexes) {
   return !(index instanceof Map) || !index.has(String(event.id || ''));
 }
 
-function codeModePresentationFactsForEvent(session = {}, eventId = '') {
-  const fact = codeModeDeclaredRequestFactForEvent(session, eventId);
-  if (!fact) return null;
+function codeModeToolAttemptsFactForEvent(session = {}, eventId = '', event = null) {
+  const candidate = event && String(event.id || '') === String(eventId || '')
+    ? event
+    : (Array.isArray(session.logicalEvents)
+      ? session.logicalEvents.find((item) => String(item?.id || '') === String(eventId || ''))
+      : null);
+  const summary = candidate?.kind === CODE_MODE_OPERATION_KIND
+    ? candidate.codeModeOperation?.toolAttempts : null;
+  if (!summary || !Number.isSafeInteger(summary.count) || summary.count < 0
+      || typeof summary.partial !== 'boolean' || !Array.isArray(summary.names)) return null;
+  const names = summary.names.slice(0, 2).flatMap((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)
+        || typeof entry.name !== 'string' || !entry.name
+        || !Number.isSafeInteger(entry.count) || entry.count < 1) return [];
+    return [{ name: entry.name, count: entry.count }];
+  });
   return {
-    codeModeDeclaredRequests: {
-      toolNames: [...fact.toolNames],
-      requestEvidence: fact.requestEvidence,
-    },
+    count: summary.count,
+    partial: summary.partial,
+    names,
+    ...(summary.capped === true ? { capped: true } : {}),
+    ...(summary.invalid === true ? { invalid: true } : {}),
+    ...(summary.hostOmitted === true ? { hostOmitted: true } : {}),
+  };
+}
+
+function codeModePresentationFactsForEvent(session = {}, eventId = '', event = null) {
+  const fact = codeModeDeclaredRequestFactForEvent(session, eventId);
+  const toolAttempts = codeModeToolAttemptsFactForEvent(session, eventId, event);
+  if (!fact && !toolAttempts) return null;
+  return {
+    ...(fact ? {
+      codeModeDeclaredRequests: {
+        toolNames: [...fact.toolNames],
+        requestEvidence: fact.requestEvidence,
+      },
+    } : {}),
+    ...(toolAttempts ? { toolAttempts } : {}),
   };
 }
 

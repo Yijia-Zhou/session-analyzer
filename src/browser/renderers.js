@@ -39,6 +39,89 @@
     return section.title && !section.hideTitle ? `<div class="sectionTitle">${escapeHtml(section.title)}</div>` : '';
   }
 
+  function attemptSectionLabel(key, vars) {
+    return i18n.t(locale(), 'section', key, vars);
+  }
+
+  function renderAttemptArguments(call) {
+    if (call.argumentCompleteness === 'truncated') {
+      const limits = call.arguments;
+      const label = limits.omittedCalls != null ? 'toolAttemptListLimit' : 'toolAttemptTruncated';
+      const note = tr(label, { size: limits.originalBytes.toLocaleString(locale()) });
+      const bound = tr('toolAttemptLimit', { size: limits.maxBytes.toLocaleString(locale()) });
+      return `<span class="toolAttemptArguments toolAttemptNote">${escapeHtml(note)}<span class="toolAttemptLimit"> · ${escapeHtml(bound)}</span></span>`;
+    }
+    const args = call.arguments;
+    const entries = args && typeof args === 'object' && !Array.isArray(args) ? Object.entries(args) : [];
+    const inline = entries.length && entries.every(([key, value]) => /^[$\w.-]+$/u.test(key)
+      && (value == null || typeof value !== 'object'))
+      ? entries.map(([key, value]) => `${key}=${JSON.stringify(value)}`).join(', ')
+      : JSON.stringify(args);
+    if (inline.length <= 72) {
+      return `<code class="toolAttemptArguments">${escapeHtml(inline)}</code>`;
+    }
+    return `<details><summary>${escapeHtml(tr('toolAttemptArguments'))}</summary><pre><code>${escapeHtml(JSON.stringify(args, null, 2))}</code></pre></details>`;
+  }
+
+  function renderAttemptResult(result) {
+    const sources = (result.sources || []).map((source) =>
+      `<p>${escapeHtml(tr('toolAttemptSource'))} · <code>${escapeHtml([source.type, source.id].filter(Boolean).join(' · '))}</code></p>`).join('');
+    const omitted = result.sourcesOmitted
+      ? `<p class="toolAttemptNote">${escapeHtml(tr('toolAttemptMoreSources', { count: result.sourcesOmitted }))}</p>` : '';
+    const metadata = result.metadata === undefined ? ''
+      : `<details><summary>${escapeHtml(tr('toolAttemptMetadata'))}</summary><pre><code>${escapeHtml(JSON.stringify(result.metadata, null, 2))}</code></pre></details>`;
+    return sources + omitted + metadata;
+  }
+
+  function renderAttemptBatch(group) {
+    const calls = group.calls;
+    const hasResults = calls.some((call) => call.result);
+    const phase = group.phase === 'wait' ? tr('toolAttemptWait', { count: group.waitIndex })
+      : attemptSectionLabel(group.phase === 'exec' ? 'Exec output' : 'Direct receipt');
+    const partial = group.listCompleteness === 'partial' || group.nameCompleteness === 'partial';
+    const rows = calls.map((call) => {
+      const name = escapeHtml(call.name || attemptSectionLabel('Unnamed tool'));
+      const clipped = call.nameCompleteness === 'truncated'
+        ? ` <span class="toolAttemptNote">(${escapeHtml(attemptSectionLabel('Tool name incomplete'))})</span>` : '';
+      const result = call.result ? renderAttemptResult(call.result)
+        : hasResults ? `<p class="toolAttemptNote">${escapeHtml(tr('toolAttemptNoResult'))}</p>` : '';
+      return `<li value="${escapeHtml(call.ordinal)}"><code class="toolAttemptName">${name}</code>${clipped} ${renderAttemptArguments(call)}${result}</li>`;
+    }).join('');
+    const notes = [];
+    if (calls.length && !hasResults) notes.push(tr('toolAttemptGroupNoResult'));
+    if (!group.recordedCount || group.invalidEntries === group.recordedCount) {
+      notes.push(attemptSectionLabel(partial ? 'No valid attempts confirmed' : 'No attempts recorded'));
+    }
+    for (const [count, key] of [
+      [group.hostOmittedCalls, 'Attempts omitted by recorded limit'],
+      [group.invalidEntries, 'Malformed attempts omitted'],
+      [group.uninspectedEntries, 'Entries not inspected by detail bound'],
+    ]) {
+      if (count) notes.push(attemptSectionLabel(key, { count }));
+    }
+    return `<div class="toolAttemptBatch"><h5>${escapeHtml(phase)}${partial ? ` · ${escapeHtml(tr('toolAttemptPartial'))}` : ''}</h5>${rows ? `<ol>${rows}</ol>` : ''}${notes.map(note => `<p class="toolAttemptNote">${escapeHtml(note)}</p>`).join('')}</div>`;
+  }
+
+  function renderToolAttempts(section) {
+    const count = section.groups.reduce((total, group) => total + group.shownCount, 0);
+    const omitted = [];
+    if (section.omittedOutputs) omitted.push(attemptSectionLabel('Recorded outputs omitted', { count: section.omittedOutputs }));
+    if (section.omittedCalls) omitted.push(attemptSectionLabel('Recorded attempts omitted', { count: section.omittedCalls }));
+    if (section.uninspectedPhases) omitted.push(tr('toolAttemptUnscanned', { count: section.uninspectedPhases }));
+    const limit = omitted.length ? `<p class="toolAttemptNote">${escapeHtml(attemptSectionLabel('Detail display limit'))} · ${escapeHtml(omitted.join(' · '))}</p>` : '';
+    const phaseGap = section.phasesWithoutInventory
+      ? `<p class="toolAttemptNote">${escapeHtml(tr('toolAttemptPhaseGap', { count: section.phasesWithoutInventory }))}</p>` : '';
+    return `<section class="eventSection toolAttempts"><h4>${escapeHtml(section.title)} · ${escapeHtml(count)}</h4>${section.groups.map(renderAttemptBatch).join('')}${phaseGap}${limit}</section>`;
+  }
+
+  function renderAttemptSummary(summary) {
+    if (!summary) return '';
+    const countText = tr(summary.partial ? 'toolAttemptPartialCount' : 'toolAttemptCount', { count: summary.count });
+    const names = summary.names.map(({ name, count }) => `<code>${escapeHtml(name)}</code>${count > 1 ? ` ×${escapeHtml(count)}` : ''}`).join(' · ');
+    const more = names && summary.names.reduce((sum, entry) => sum + entry.count, 0) < summary.count ? ' · …' : '';
+    return `<button class="attemptSummary" type="button" data-action="toggle" aria-expanded="false"><strong>${escapeHtml(countText)}</strong><span class="attemptSummaryNames">${names}${more}</span><span aria-hidden="true">⌄</span></button>`;
+  }
+
   function renderInlineTitle(section) {
     return escapeHtml(section.title || 'Details');
   }
@@ -529,6 +612,8 @@
         return renderPatch(section);
       case 'kv':
         return renderKv(section);
+      case 'tool_attempts':
+        return renderToolAttempts(section);
       case 'token_usage':
         return renderTokenUsage(section);
       case 'usage_limits':
@@ -598,6 +683,7 @@
 
   return {
     escapeHtml,
+    renderAttemptSummary,
     orderDetailSections: detailPurpose.orderDetailSections,
     renderInspectorSections,
     renderSection,

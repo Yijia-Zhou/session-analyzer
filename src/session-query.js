@@ -883,7 +883,7 @@ function createSessionQuery(options = {}) {
   function sessionPresentationFactsForEvent(session, event) {
     return mergePresentationFacts(
       cachePresentationFactsForEvent(session, event),
-      presentationFactsForEvent(session, event.id),
+      presentationFactsForEvent(session, event.id, event),
     );
   }
 
