@@ -1,8 +1,5 @@
 'use strict';
 
-const { receiptFrameLinks } = require('./codex-persisted-history');
-const { audioDetail } = require('./codex-audio-detail');
-
 function createCodexDetailBuilder(deps) {
   const { semanticRaw = (raw) => raw } = deps.messages;
   const { historyFacts = () => null, resolveHistoryReference = () => null, historyOwner = () => '' } = deps.messages;
@@ -10,6 +7,8 @@ function createCodexDetailBuilder(deps) {
     externalToolInputFromRaw,
     asyncAgentMessageFromRaw,
     summarizeCodexAttachments,
+    receiptFrameLinks,
+    audioDetail,
     CODEX_DELIVERY_CONFIRMED_TEXT = 'Host confirmed sending this message.',
     CODEX_DELIVERY_NO_EXCERPT_TEXT = 'Host confirmed sending this message. The full body was not retained.',
     CODEX_DELIVERY_PARTIAL_TEXT = 'Host confirmed sending this message. Only an excerpt was retained.',

@@ -45,6 +45,7 @@ const { historyFacts, validHistoryFacts, validHistoryTarget, resolveHistoryRefer
 const codexMessageEvidence = {
   ...require('./codex-turn-items'),
   ...require('./codex-persisted-history'),
+  ...require('./codex-audio-detail'),
   ...require('./codex-async-message'),
   ...require('./codex-attachments'),
   ...require('./codex-external-input'),
