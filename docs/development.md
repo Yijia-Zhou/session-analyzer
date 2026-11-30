@@ -88,6 +88,24 @@ Phase-accounting changes also require `npm run test:profile-coverage`, run with 
 
 Inspect failures and fix regressions introduced by the change. Once the relevant checks pass, broaden or repeat them only for new changes, failures, or unresolved risks. Report what passed and what remains unverified. / 检查失败并修复变更引入的回归。相关检查通过后，仅因新修改、失败或未解决风险扩大或重复验证。报告已通过内容与尚未验证项。
 
+<a id="review-and-finding-disposition"></a>
+
+### Review and finding disposition / 审阅与发现处置
+
+Start from the reviewed base, the proposed diff and the acceptance criteria for this change. First check whether the claimed behavior occurs and what a reader or caller would experience. Record the trigger and the evidence for it: a normal writer path, a real historical record, a supported import, a synthetic counterexample, or an unverified hypothesis. A synthetic reproduction establishes behavior for that input; frequency and writer reachability need their own evidence. / 从审阅基线、拟提交差异和本次验收条件出发。先核验所述行为能否发生，以及读者或调用方会受到什么影响。说明触发条件和依据，例如正常 writer 路径、真实历史记录、受支持的导入、合成反例或尚待验证的假设。合成复现能证明该输入下的行为；发生频率及 writer 能否实际产生该输入需另有依据。
+
+For a valid finding, decide separately whether this change introduced a regression, how serious the impact is, whether the remedy fits the current scope, and what it would cost to implement, test and maintain. A confirmed finding can remain open after merge. / 对成立的发现，分别判断是否由本次改动引入回归、实际影响多大、修复是否属于当前范围，以及实现、测试和长期维护成本。确认成立的发现可以在合并后继续跟踪。
+
+| Disposition / 处置 | Decision / 判断依据 |
+| --- | --- |
+| Must fix / 必须修复 | Resolve introduced material regressions and unmet acceptance criteria. Security, privacy, data integrity, established product contracts and required CI or release gates remain binding. / 修复本次引入的实质性回归，满足未达成的验收条件。安全、隐私、数据完整性、既定产品契约及适用的 CI 或发布门禁均须遵守。 |
+| Fix in this change / 本轮顺手修复 | Include a verified, bounded improvement when the affected path is already in scope and its benefit justifies the additional work and maintenance. / 在已涉及的路径上，若问题已核实、改动有界且收益值得新增的实施与维护成本，可随本轮修复。 |
+| Defer / 延期处理 | Record the impact, brief reason and what would warrant reopening, such as a supported writer sample or a separately scoped change. Use the PR or active plan for local context. Use the [debt tracker](exec-plans/tech-debt-tracker.md) when the item has lasting value across changes. / 简记影响、延期理由及重启条件，例如获得受支持的 writer 样本，或另行立项。与本次改动密切相关的记录可留在 PR 或活动计划中；有跨变更长期维护价值时才纳入技术债跟踪器。 |
+| Accept a support boundary / 可接受的支持边界 | If evidence cannot establish ownership or outcome, a conservative Protocol or Raw fallback is acceptable when it preserves traceability and meets the product contract. State what can still be verified. / 若证据不足以确认归属或终态，可按产品契约保守回退到 Protocol 或 Raw，保留可追溯性，并说明仍能核查哪些事实。 |
+| Finding does not hold / 不成立 | Cite the code, contract or counterexample that disproves the claim. If evidence is inconclusive, identify what would settle it. / 引用能推翻该判断的代码、契约或反例。若仅是证据不足，说明还需什么证据才能定论。 |
+
+After a substantive revision, obtain independent review of the revised diff and rerun affected checks. Once the agreed acceptance criteria and applicable gates are satisfied, material blockers are resolved and remaining findings have dispositions, close the review. Further review needs a concrete trigger such as new evidence, a failed gate or a substantive change. A nonzero finding count alone does not justify another open-ended round. / 实质性修订后，对修订后的差异再次独立审阅并重跑相关检查。达到约定验收条件、通过适用门禁、解决实质性阻塞项且其余发现已有处置后，即可结束审阅。后续审阅应有具体触发条件，例如出现新证据、门禁失败或改动发生实质性变化。不能仅因发现数尚未归零，再开启一轮开放式审阅。
+
 <a id="ci-execution-scope"></a>
 
 ### CI execution scope / CI 执行范围
