@@ -1255,7 +1255,7 @@ function createCodexDetailBuilder(deps) {
       else detailSections.inspectorSections.push(makeNoticeSection('Unresolved reference', 'No unique, same-owner target is available in this accepted history.', 'info', 'traceability'));
     }
     appendAttachmentSections(detailSections, logical, raws, locale);
-    if (logical.kind === 'user_message' || logical.layer === 'protocol') {
+    if (logical.kind === 'user_message' || logical.kind === 'user_shell_command' || logical.layer === 'protocol') {
       const frameLinks = receiptFrameLinks(options.referenceSession || session, raws);
       if (frameLinks.length) detailSections.inspectorSections.push({ purpose: 'traceability', type: 'event_refs', title: 'Referenced realtime frames', items: frameLinks });
       for (const raw of raws) {

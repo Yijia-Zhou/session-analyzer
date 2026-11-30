@@ -108,6 +108,24 @@ test('receipt Detail links explicit unique frames on their recorded realtime ses
   }
 });
 
+test('user shell Detail retains its frame link or recorded file audio on the original Main owner', async t => {
+  const text = { type: 'input_text', text: '<user_shell_command>echo example</user_shell_command>' };
+  const input = { type: 'message', id: 'accepted', role: 'user', internal_chat_message_metadata_passthrough: { turn_id: 'turn' }, content: [text] };
+  const { session, index } = await fixture(t, [
+    realtime('source', 'frame', { channels: { voice_transcript: { role: 'user', text: 'speech' } } }),
+    { type: 'response_item', payload: input, metadata: { realtime_handoff: { event_id: 'receipt', realtime_session_id: 'realtime/one',
+      observed_at_ms: 5, source_event_ids: ['source'], handoff_id: 'h', mode: 'start' } } },
+    { type: 'response_item', payload: { ...input, id: 'audio', content: [text, { type: 'input_audio', file_id: 'file-fixture' }] } },
+  ]);
+  const commands = session.logicalEvents.filter(e => e.kind === 'user_shell_command' && e.layer === 'main');
+  assert.deepEqual(commands.map(e => e.rawRefs.map(ref => ref.line)), [[3], [4]]);
+  const [receipt, audio] = await Promise.all(commands.map(e => codex.buildHydratedEventDetail(index, session, e.id, e.layer)));
+  const links = receipt.inspectorSections.find(s => s.title === 'Referenced realtime frames');
+  assert.equal(links?.items[0].id, session.logicalEvents.find(e => e.rawRefs.some(ref => ref.line === 2)).id);
+  assert.deepEqual(audio.inspectorSections.find(s => s.title === 'Recorded audio attachments')?.entries.map(e => e.value),
+    ['Audio file reference · file-fixture']);
+});
+
 test('message Detail describes file and inline audio, legacy order and local paths without media bytes', async t => {
   const audio_url = 'data:audio/wav;base64,U0VDUkVU';
   const file = { file_id: 'file-example' };

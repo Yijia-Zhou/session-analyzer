@@ -207,6 +207,8 @@ Review reproduced two capacity failures in 96-attempt details, one from nested c
 
 Local regression passed 3,252 Node tests (24 skipped) and 465 Chromium tests (2 skipped). A second review found that long JSON property names also consume display space and that discarded arguments require valid numeric size markers. Both counterexamples failed before correction and passed afterward in a 46-test focused run. / 本地全套回归通过 3,252 项 Node 测试（跳过 24 项）和 465 项 Chromium 测试（跳过 2 项）。第二轮审阅发现还需将过长的 JSON 键名计入展示预算，并校验参数超限标记中的数字。两个反例均在修复前失败，修复后随 46 项聚焦用例通过。
 
+An open receipt-navigation case concerns a copied user envelope carrying both realtime metadata and `inherited_user_message: true` outside a recognized fork prefix. No natural sample was identified. The current resolver checks the inferred segment only. Revisit the explicit marker when extending inherited-history navigation or when a capture shows a copied receipt linking to a local frame. / 回执导航尚有一个已知边界：复制的用户记录可能同时保留实时元数据与显式继承标记，却位于已识别的分叉前缀之外。尚无自然样本；当前解析仅核验推断出的继承区段。后续扩展继承历史导航，或取得复制回执跳到本地帧的实样时，重新评估显式标记。
+
 ## Original sequencing and remaining evidence / 原定次序与待补证据
 
 **Deferred findings from merge review / 合并审阅的延期项**
