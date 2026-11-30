@@ -4337,8 +4337,8 @@ function extractProtocolDetailSections(event, raws, locale = 'en') {
     const catalog = primary.parsed?.payload;
     const tools = catalog?.tools;
     if (primary.sessionId && catalog?.thread_id === primary.sessionId && Array.isArray(tools)) {
-      const preview = tools.slice(0, 8);
-      if (preview.every(tool => ['function', 'namespace'].includes(tool?.type) && typeof tool.name === 'string' && tool.name.trim())) {
+      if (tools.every(tool => ['function', 'namespace'].includes(tool?.type) && typeof tool.name === 'string' && tool.name.trim())) {
+        const preview = tools.slice(0, 8);
         const names = preview.map(tool => truncatePreservingWhitespace(redactEmbeddedDataUrls(tool.name, TIMELINE_DATA_URL_MARKER), 128));
         maybePushKvSection(timelineSections, tools.length ? 'Recorded tool catalog replacement' : 'Tool catalog cleared', [
           { key: 'Top-level definition entries', value: String(tools.length) },

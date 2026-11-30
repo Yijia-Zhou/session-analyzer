@@ -27,6 +27,10 @@ test('a recorded dynamic tool catalog and its empty reset retain separate Protoc
       type: 'namespace', name: 'space-' + i, description: 'Synthetic namespace', tools: [],
     })) } },
   ];
+  const definitions = records.at(-1).payload.tools.slice(0, 8);
+  for (const tools of [[...definitions, null], [null, ...definitions]]) {
+    records.push({ type: 'dynamic_tools_updated', payload: { thread_id: thread, tools } });
+  }
   const indexes = [];
   t.after(async () => {
     for (const index of indexes.reverse()) await disposeIndexResources(index);
