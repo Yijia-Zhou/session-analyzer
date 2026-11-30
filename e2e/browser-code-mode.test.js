@@ -546,8 +546,12 @@ test('browser Code Mode shows declared source and readable recorded attempts wit
     assert.match(await partialSummary.innerText(), /read  note/u);
     const shownNames = partialSummary.locator('.attemptSummaryNames code');
     assert.deepEqual(await shownNames.allInnerTexts(), ['"\\r\\nupdate_plan"', 'read  note']);
-    const nameTops = await shownNames.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().top));
-    assert.equal(nameTops[0], nameTops[1], 'a newline in the first tool name must keep the second on the same line');
+    const nameRects = await shownNames.evaluateAll(nodes => nodes.map(node =>
+      Array.from(node.getClientRects(), ({ top, bottom }) => ({ top, bottom }))));
+    assert.deepEqual(nameRects.map(rects => rects.length), [1, 1], 'each folded tool name occupies a single line');
+    const [[first], [second]] = nameRects;
+    assert.ok(Math.max(first.top, second.top) < Math.min(first.bottom, second.bottom),
+      'both folded names share a line even when their font metrics differ');
     const weeklyCard = page.locator(`#timeline .event[data-event-id="${weekly.id}"]`);
     const weeklySummary = weeklyCard.locator('.attemptSummary');
     assert.match(await weeklySummary.innerText(), /inspect_export ×2/u);
