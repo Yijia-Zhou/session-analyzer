@@ -152,4 +152,41 @@ function historyOwner(session) {
   return identity(metadata?.sessionMetaId || metadata?.parsed?.payload?.id);
 }
 
-module.exports = { factsFromRecord, historyFacts, validHistoryFacts, targetFromRecord, validHistoryTarget, resolveHistoryReference, realtimeIdentity, isTransientRealtimeRecord, historyOwner };
+// Resolve only when reading Detail, against the already accepted logical history.
+function receiptFrameLinks(session, raws) {
+  const receipts = [];
+  for (const raw of raws) {
+    const record = raw.parsed;
+    const p = record?.payload;
+    let receipt;
+    if (record?.type === 'realtime_item' && identity(p?.id) && identity(p.input_item_id) && typeof p.input === 'string') {
+      if (p.type === 'session_input_saved' && ['chunk', 'session_end'].includes(p.reason)
+          || p.type === 'turn_input_accepted' && identity(p.turn_id) && identity(p.handoff_id) && ['start', 'steer'].includes(p.mode)) receipt = p;
+    } else if (record?.type === 'response_item' && p?.type === 'message' && p.role === 'user' && identity(p.id)
+        && Array.isArray(p.content) && p.content.length === 1 && p.content[0]?.type === 'input_text' && typeof p.content[0].text === 'string') {
+      const handoff = record.metadata?.realtime_handoff;
+      const chunk = record.metadata?.realtime_session_input;
+      if (handoff && !chunk && identity(p.internal_chat_message_metadata_passthrough?.turn_id)
+          && identity(handoff.handoff_id) && ['start', 'steer'].includes(handoff.mode)) receipt = handoff;
+      if (chunk && !handoff) receipt = chunk;
+      if (!identity(receipt?.event_id) || !Number.isSafeInteger(receipt?.observed_at_ms)) continue;
+    }
+    if (identity(receipt?.realtime_session_id) && Array.isArray(receipt.source_event_ids)) receipts.push({ receipt, raw });
+  }
+  if (receipts.length !== 1) return [];
+  const { receipt, raw } = receipts[0];
+  if (!raw.source?.file || rawForkSegment(session, raw.rawId) === 'inherited_context' || !historyOwner(session)) return [];
+  const ids = new Set(receipt.source_event_ids.slice(0, 32).filter(identity));
+  if (!ids.size) return [];
+  const matches = new Map();
+  for (const event of session.logicalEvents) {
+    const f = event.historyFacts;
+    if (f?.type !== 'frame' || f.realtimeSessionId !== receipt.realtime_session_id || !ids.has(f.itemId)) continue;
+    const ref = event.rawRefs[0];
+    if (event.layer !== 'main' || ref?.file !== raw.source.file || rawForkSegment(session, ref.rawId) === 'inherited_context') continue;
+    matches.set(f.itemId, matches.has(f.itemId) ? null : { id: event.id, label: f.itemId, kind: event.kind, status: '', layer: event.layer });
+  }
+  return [...ids].map(id => matches.get(id)).filter(Boolean);
+}
+
+module.exports = { factsFromRecord, historyFacts, validHistoryFacts, targetFromRecord, validHistoryTarget, resolveHistoryReference, realtimeIdentity, isTransientRealtimeRecord, historyOwner, receiptFrameLinks };

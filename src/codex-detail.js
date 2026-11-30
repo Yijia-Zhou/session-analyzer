@@ -1,5 +1,8 @@
 'use strict';
 
+const { receiptFrameLinks } = require('./codex-persisted-history');
+const { audioDetail } = require('./codex-audio-detail');
+
 function createCodexDetailBuilder(deps) {
   const { semanticRaw = (raw) => raw } = deps.messages;
   const { historyFacts = () => null, resolveHistoryReference = () => null, historyOwner = () => '' } = deps.messages;
@@ -1253,6 +1256,19 @@ function createCodexDetailBuilder(deps) {
       else detailSections.inspectorSections.push(makeNoticeSection('Unresolved reference', 'No unique, same-owner target is available in this accepted history.', 'info', 'traceability'));
     }
     appendAttachmentSections(detailSections, logical, raws, locale);
+    if (logical.kind === 'user_message' || logical.layer === 'protocol') {
+      const frameLinks = receiptFrameLinks(options.referenceSession || session, raws);
+      if (frameLinks.length) detailSections.inspectorSections.push({ purpose: 'traceability', type: 'event_refs', title: 'Referenced realtime frames', items: frameLinks });
+      for (const raw of raws) {
+        const label = key => i18n.sectionTitle(key, locale);
+        const audio = audioDetail(raw.parsed?.payload, raw.recordType, label);
+        if (!audio.entries.length) continue;
+        if (raws.length > 1) audio.entries.unshift({ key: 'Source line', value: String(raw.source.line) });
+        maybePushKvSection(detailSections.inspectorSections, 'Recorded audio attachments', audio.entries, 'content');
+        if (audio.orderUnknown) detailSections.inspectorSections.push(makeNoticeSection('Attachment order', 'The record does not establish the order of all audio attachments.', 'info', 'content'));
+        if (audio.omitted) detailSections.inspectorSections.push(makeNoticeSection('Recorded audio attachments', 'Additional attachments remain available through Raw refs.', 'info', 'content'));
+      }
+    }
     if (logical.cacheObservation) {
       const cacheSections = cacheObservationPresentation.cacheObservationDetailSections(
         logical.cacheObservation,

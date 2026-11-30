@@ -66,6 +66,8 @@ Reading controls must remain visible and operable without document-level horizon
 
 Protocol Detail distinguishes a recorded tool catalog replacement from an explicit empty reset. The complete snapshot remains available through its Raw reference. / 协议详情区分工具目录替换与显式清空，可通过原始引用核查完整快照。
 
+The Inspector links a realtime input receipt to uniquely identified speech frames in the same recording. User input details describe recorded inline audio, file references and local paths, with the source line when multiple records belong to the message. Unknown relative order is labeled. / 检查器可从实时输入回执跳转到同一录制中身份唯一的语音帧。用户输入详情展示记录中的内嵌音频、文件引用和本地路径；消息包含多条原始记录时标明来源行，无法确定的相对顺序也会标明。
+
 ## Codex record capacity / Codex 单条记录容量
 
 Codex readers accept individual decoded records up to 64 MiB for both plain and compressed rollouts. Project discovery and initial indexing exclude oversized artifacts with `CODEX_ROLLOUT_RECORD_TOO_LARGE` diagnostics. Direct reads return an explicit capacity error. Unrelated readable Sessions remain available, and counts with diagnostics may be incomplete. Project discovery is cancelled when its request disconnects or its source configuration changes. See [record capacity](../design-docs/codex-record-capacity.md) for exact boundaries. / Codex reader 对普通与压缩 rollout 均接纳最大 64 MiB 的单条解码记录。项目发现和初始索引排除超限工件并返回所列诊断。直接读取返回明确的容量错误。无关的可读会话继续可用，存在诊断的计数可能不完整。请求断开或来源配置改变会取消项目发现。精确边界见所链设计。

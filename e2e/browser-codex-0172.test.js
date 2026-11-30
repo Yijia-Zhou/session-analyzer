@@ -8,6 +8,31 @@ const os = require('node:os');
 const { buildSourceBackedIndex } = require('../src/codex');
 const { fillSearch, materializeIndexedSession, openApp, switchHiddenLocale, waitForDetailView, writeJsonl } = require('./browser-helpers');
 
+test('receipt Inspector opens its source frame and user Detail shows the recorded audio file', async t => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-frame-browser-'));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const id = 'aaaaaaaa-0172-4172-8172-aaaaaaaaaaaa';
+  const realtime = payload => ({ type: 'realtime_item', payload: { realtime_session_id: 'recording', ...payload } });
+  await writeJsonl(path.join(home, 'sessions', 'rollout-' + id + '.jsonl'), [
+    { type: 'session_meta', payload: { id, cwd: home } },
+    realtime({ type: 'frame', id: 'source-frame', channels: { voice_transcript: { role: 'assistant', text: 'spoken fixture' } } }),
+    realtime({ type: 'session_input_saved', id: 'receipt', reason: 'session_end', input_item_id: 'saved', input: 'saved input', source_event_ids: ['source-frame'] }),
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'audio fixture' }, { type: 'input_audio', file_id: 'file-fixture' }] } },
+  ].map((row, i) => ({ ...row, timestamp: new Date(Date.UTC(2026, 10, 24, 0, 0, i)).toISOString() })));
+  const index = await buildSourceBackedIndex({ repoRoot: home, codexHome: home });
+  const session = await materializeIndexedSession(index, id);
+  const owner = line => session.logicalEvents.find(event => event.rawRefs.some(ref => ref.line === line)).id;
+  const { page } = await openApp(t, index, { locale: 'zh-CN' });
+  await page.locator('#layerSelect').selectOption('protocol');
+  await page.locator(`#timeline [data-event-id="${owner(3)}"] .eventKind`).click();
+  const link = page.locator('#detail').getByRole('button', { name: 'source-frame', exact: true });
+  await link.click();
+  await page.waitForFunction(() => document.querySelector('#layerSelect').value === 'main');
+  await page.waitForFunction(id => document.querySelector('#timeline .event.selected')?.dataset.eventId === id, owner(2));
+  await page.locator(`#timeline [data-event-id="${owner(4)}"] .eventKind`).click();
+  await page.locator('#detail').getByText('音频文件引用 · file-fixture', { exact: true }).waitFor();
+});
+
 test('Codex 0.172 persisted evidence has the same owners in Timeline and Trajectory', async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-0172-browser-'));
   t.after(() => fs.rm(home, { recursive: true, force: true }));

@@ -2,6 +2,8 @@
 
 ## 0.163–0.172 investigation / 兼容性调查
 
+Detail resolves the first 32 recorded `source_event_ids` from standalone 0.172 input receipts and user response envelopes bearing `realtime_handoff` or `realtime_session_input`. Targets must be uniquely admitted Main frames in the same physical rollout and realtime session, outside inherited context. Audio descriptors are read on demand per physical user record, in content order or validated legacy split order, up to 32 descriptors per record. The older ordered reference list can itself contain inline audio. Complete identifiers and media evidence remain in Raw. [Writer evidence](../research/codex-0172/messages.md) / 详情读取独立 0.172 输入回执及含上述元数据的用户响应记录，按前 32 个显式来源 ID 查找同一物理历史、同一实时会话中的唯一 Main 帧，跳过继承上下文。音频描述按物理用户记录按需读取，每条最多展示 32 项，顺序依据内容数组或经校验的旧式分列顺序。较早的有序引用数组本身就可能含内嵌音频。完整标识与媒体依据保留在 Raw。
+
 A retained delivery's nested turn identifies the send. A late receipt keeps that origin while the active turn's pending tools and configuration continue. Adjacent legacy and delivered messages with explicitly different turns keep distinct Main events and Raw references. Older mirrors without an explicit turn retain the existing pairing rules. / 交付记录内的回合标识指向发送操作。迟到回执仍归属于发送回合，当前回合的待完成工具和配置区间继续有效。相邻的旧式消息与交付消息若显式记录了不同回合，则各自保留 Main 事件和 Raw 引用。缺少显式回合的旧镜像沿用原配对规则。
 
 For imported history, an immediately following typed assistant completion can corroborate the delivery when its explicit thread, turn, unique message ID and content agree. The message then retains both physical references. The pinned writer's confirmed-send path persists one retained event. / 对导入的历史，紧随其后的 typed 助手完成记录若有相符的显式线程、回合、唯一消息 ID 和内容，可作为同一次交付的镜像。消息保留两条物理引用。固定版本 writer 的已确认发送路径持久化一条交付记录。

@@ -83,6 +83,96 @@ test('sealed voice frames retain speech identity, observation time and physical 
   assert.equal(session.logicalEvents.find((event) => event.historyFacts?.outcome === 'ended').historyFacts.finalFrameSequence, 0);
 });
 
+test('receipt Detail links explicit unique frames on their recorded realtime session', async t => {
+  const frame = id => realtime(id, 'frame', { channels: { voice_transcript: { role: 'user', text: 'speech' } } });
+  const foreign = frame('elsewhere');
+  foreign.payload.realtime_session_id = 'other';
+  const ids = ['dup', 'missing', 'elsewhere', 'two', 'one', 'two'];
+  const stamp = { event_id: 'handoff', realtime_session_id: 'realtime/one', observed_at_ms: 5, source_event_ids: ids };
+  const message = { type: 'response_item', payload: { type: 'message', id: 'msg', role: 'user',
+    internal_chat_message_metadata_passthrough: { turn_id: 'turn' }, content: [{ type: 'input_text', text: 'handoff input' }] },
+    metadata: { realtime_handoff: { ...stamp, mode: 'steer', handoff_id: 'h' } } };
+  const { session, index } = await fixture(t, [frame('one'), frame('two'), frame('dup'), frame('dup'), foreign,
+    realtime('saved', 'session_input_saved', { reason: 'session_end', input: 'saved', input_item_id: 'saved-input', source_event_ids: ids }),
+    message, { ...message, payload: { ...message.payload, id: 'chunk' }, metadata: { realtime_session_input: stamp } },
+  ], true);
+  for (const line of [7, 8, 9]) {
+    const owner = session.logicalEvents.find(e => e.rawRefs.some(ref => ref.line === line));
+    const detail = await codex.buildHydratedEventDetail(index, session, owner.id, owner.layer);
+    const links = detail.inspectorSections.find(s => s.type === 'event_refs' && s.title === 'Referenced realtime frames');
+    assert.deepEqual(links?.items.map(item => item.label), ['two', 'one']);
+    for (const item of links.items) {
+      const target = await codex.buildHydratedEventDetail(index, session, item.id, item.layer);
+      assert.equal(target.rawRefs[0].line, item.label === 'two' ? 3 : 2);
+    }
+  }
+});
+
+test('message Detail describes file and inline audio, legacy order and local paths without media bytes', async t => {
+  const audio_url = 'data:audio/wav;base64,U0VDUkVU';
+  const file = { file_id: 'file-example' };
+  const legacy = (message, fields) => ({ type: 'event_msg', payload: { type: 'user_message', message, ...fields } });
+  const { session, index } = await fixture(t, [
+    legacy('ordered', { audio: [audio_url], audio_references: [file], audio_order: ['file', 'inline'], local_audio: ['demo.wav'] }),
+    legacy('older', { audio: [audio_url], audio_references: [file, { audio_url }] }),
+    legacy('incomplete', { audio: [audio_url], audio_references: [file], audio_order: ['file'] }),
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_audio', ...file }] } },
+  ]);
+  for (const [line, expected] of [[2, ['Audio file reference · file-example', 'Inline audio', 'Local audio path · demo.wav']],
+    [3, ['Audio file reference · file-example', 'Inline audio']], [4, ['Inline audio', 'Audio file reference · file-example']],
+    [5, ['Audio file reference · file-example']]]) {
+    const owner = session.logicalEvents.find(e => e.rawRefs.some(ref => ref.line === line));
+    const detail = await codex.buildHydratedEventDetail(index, session, owner.id, owner.layer);
+    const section = detail.inspectorSections.find(s => s.title === 'Recorded audio attachments');
+    assert.deepEqual(section?.entries.map(e => e.value), expected);
+    assert.equal(detail.inspectorSections.some(s => s.title === 'Attachment order'), line === 2 || line === 4);
+    assert.doesNotMatch(JSON.stringify(section), /U0VDUkVU/);
+  }
+});
+
+test('paired user rows retain their separately recorded audio references', async t => {
+  const text = 'same submitted text';
+  const { index, session } = await fixture(t, [
+    { type: 'response_item', payload: { type: 'message', id: 'msg', role: 'user',
+      content: [{ type: 'input_text', text }, { type: 'input_audio', file_id: 'prepared-file' }] } },
+    { type: 'event_msg', payload: { type: 'item_completed', thread_id: ID, turn_id: 'turn', item: {
+      type: 'UserMessage', id: 'msg', content: [{ type: 'text', text, text_elements: [] }, { type: 'audio', file_id: 'typed-file' }],
+    } } },
+  ]);
+  const [message] = session.logicalEvents.filter(event => event.kind === 'user_message');
+  assert.deepEqual(message.rawRefs.map(ref => ref.line), [2, 3]);
+  const detail = await codex.buildHydratedEventDetail(index, session, message.id, 'main');
+  const sources = detail.inspectorSections.filter(section => section.title === 'Recorded audio attachments');
+  assert.deepEqual(sources.map(s => s.entries.map(e => e.value)), [
+    ['2', 'Audio file reference · prepared-file'], ['3', 'Audio file reference · typed-file'],
+  ]);
+});
+
+test('resident, compact and reused Detail keep frame links and typed audio descriptors', async t => {
+  const { index: cold, options } = await fixture(t, [
+    realtime('origin', 'frame', { channels: { voice_transcript: { role: 'user', text: 'speech' } } }),
+    realtime('accepted', 'turn_input_accepted', { turn_id: 't', handoff_id: 'h', mode: 'start', input: 'text', input_item_id: 'm', source_event_ids: ['origin'] }),
+    { type: 'event_msg', payload: { type: 'item_completed', thread_id: ID, turn_id: 't', item: {
+      type: 'UserMessage', id: 'audio', content: [{ type: 'audio', file_id: 'ref' }, { type: 'local_audio', path: 'local.wav' }],
+    } } },
+  ]);
+  const warm = await codex.buildSourceBackedIndex({ ...options, previousIndex: cold });
+  assert.equal(warm.totals.reusedFileCount, 1);
+  const resident = await codex.__testOnly.buildUncompactedIndexForDetailTests(options);
+  for (const index of [resident, await codex.buildIndex(options), cold, warm]) {
+    const indexed = index.sessionsById.get(ID);
+    const session = indexed.logicalEvents ? indexed : await materializeSessionForIndex(index, indexed);
+    const detail = async line => {
+      const e = session.logicalEvents.find(e => e.rawRefs.some(ref => ref.line === line));
+      return index === resident ? codex.buildEventDetail(session, e.id, e.layer) : codex.buildHydratedEventDetail(index, session, e.id, e.layer);
+    };
+    const link = (await detail(3)).inspectorSections.find(s => s.title === 'Referenced realtime frames');
+    assert.equal(link?.items[0].id, (await detail(2)).id);
+    const audio = (await detail(4)).inspectorSections.find(s => s.title === 'Recorded audio attachments');
+    assert.deepEqual(audio?.entries.map(e => e.value), ['Audio file reference · ref', 'Local audio path · local.wav']);
+  }
+});
+
 test('voice frame detail bounds rendering, retains the searchable tail and counts sealed whitespace', async (t) => {
   const voice = (id, text) => realtime(id, 'frame', { channels: { voice_transcript: { role: 'assistant', text } } });
   const { index, session } = await fixture(t, [

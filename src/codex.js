@@ -8606,7 +8606,7 @@ async function buildHydratedEventDetail(index, session, eventId, layer = 'main',
     });
     throwIfAborted(options.signal);
     const historyReference = resolveHistoryReference(session, session.logicalEvents.find((event) => event.id === eventId));
-    return buildEventDetail({ ...session, rawEvents: hydratedRaws }, eventId, layer, { ...options, historyReference, historyOwnerId: historyOwner(session) });
+    return buildEventDetail({ ...session, rawEvents: hydratedRaws }, eventId, layer, { ...options, referenceSession: session, historyReference, historyOwnerId: historyOwner(session) });
   });
 }
 
