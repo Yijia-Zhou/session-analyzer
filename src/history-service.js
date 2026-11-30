@@ -632,6 +632,7 @@ async function createHistoryService(options = {}) {
         const relatedSessions = ['parentSessionId', 'forkedFromSessionId', 'supersededBySessionId'].flatMap((field) => {
           const targetId = session[field];
           if (!targetId || (field === 'parentSessionId' && session.parentSessionInferred)) return [];
+          if (field === 'forkedFromSessionId' && session.attachedThread && targetId !== session.attachedThread.parentSessionId) return [];
           const target = index.sessionsById.get(targetId);
           if (!target || !index.projectQueryStore.shardsBySessionId.get(target.id)?.main?.rowCount) {
             unavailableRelatedSessions.push({ relation: field, sessionId: targetId,
@@ -659,6 +660,7 @@ async function createHistoryService(options = {}) {
           gaps: omitted, previous: first > 0 ? rangeRef(session, r.l,
             !r.e && r.d === 'backward' && first > r.a ? r.a : Math.max(0, first - limit), first - 1, 'backward') : null,
           next: last + 1 < sequence.length ? rangeRef(session, r.l, last + 1, r.e ? Math.min(sequence.length - 1, last + limit) : r.b > last ? r.b : Math.min(sequence.length - 1, last + limit)) : null,
+          ...(session.attachedThread && { attachedThread: { ...session.attachedThread } }),
           relatedSessions, unavailableRelatedSessions });
       }
       return budgetPage(response, candidates, limit, maxBytes, operation, key, offset, refs.length, undefined, project, input, groupId, finish);

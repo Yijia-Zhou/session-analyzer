@@ -48,6 +48,7 @@ const codexMessageEvidence = {
   ...require('./codex-async-message'),
   ...require('./codex-attachments'),
   ...require('./codex-external-input'),
+  ...require('./codex-delivered-message'),
 };
 const fsPath = require('./shared/fs-path');
 const {
@@ -56,10 +57,16 @@ const {
   codeModeOutputText,
   projectCodeModeOperations,
 } = require('./codex-code-mode');
+const { summarizeCodeModeToolAttempts } = require('./codex-code-mode-attempt-summary');
+const {
+  completedInventoryCellId, confirmedExecutedToolCall, executedToolCallMetadataForRaw,
+  executedToolCallTruncation, hasCompleteInventoryClaim, ownedInventoryForPhase,
+} = require('./codex-code-mode-attempt-inventory');
 const { projectDeclaredCodeModeCalls } = require('./codex-code-mode-declared');
 const {
   buildCodeModePresentationIndexes,
   CODE_MODE_SCRIPT_OPERATION_KIND,
+  codeModeExecPhase,
   codeModePresentationFactsForEvent,
   codeModeRequestMatches,
   codeModeExecSource,
@@ -136,7 +143,7 @@ const {
 
 const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 
-const SECTION_TYPES = new Set(['markdown', 'code', 'terminal', 'json', 'diff', 'patch', 'kv', 'notice', 'raw_json', 'token_usage', 'usage_limits', 'user_input', 'plan_update', 'collaboration', 'image_preview', 'event_refs', 'code_mode_trace', 'code_mode_tool_projection', 'code_mode_source', 'web_request']);
+const SECTION_TYPES = new Set(['markdown', 'code', 'terminal', 'json', 'diff', 'patch', 'kv', 'tool_attempts', 'notice', 'raw_json', 'token_usage', 'usage_limits', 'user_input', 'plan_update', 'collaboration', 'image_preview', 'event_refs', 'code_mode_trace', 'code_mode_tool_projection', 'code_mode_source', 'web_request']);
 const TIMELINE_DATA_URL_MARKER = '[data URL omitted]';
 const EMBEDDED_IMAGE_EXTERNALIZED_MARKER = '[embedded image payload externalized; open raw refs for source]';
 const IMAGE_PREVIEW_LIMIT = 8;
@@ -150,6 +157,13 @@ const RESET_TIME_CACHE_LIMIT = 512;
 const CODE_MODE_STRUCTURED_RESULT_MAX_CHARS = 32_000;
 const CODE_MODE_STRUCTURED_RESULT_MAX_DEPTH = 32;
 const CODE_MODE_STRUCTURED_RESULT_MAX_NODES = 1_000;
+const CODE_MODE_EXECUTION_INVENTORY_MAX_CALLS = 32;
+const CODE_MODE_EXECUTION_INVENTORY_MAX_OUTPUTS = 16;
+const CODE_MODE_EXECUTION_INVENTORY_MAX_SCAN = 256;
+const CODE_MODE_EXECUTION_INVENTORY_MAX_READABLE_ROWS = 96;
+const CODE_MODE_EXECUTION_INVENTORY_MAX_NAME_CHARS = 512;
+const CODE_MODE_EXECUTION_INVENTORY_MAX_ARGUMENT_CHARS = 4_000;
+const CODE_MODE_EXECUTION_INVENTORY_MAX_RESULT_CHARS = 4_000;
 const CODEX_COMPACT_SESSION_REPRESENTATION = 'codex-compact-v3';
 const CODEX_MATERIALIZATION_SCHEMA_VERSION = 1;
 const CODEX_MATERIALIZED_SHELL_MAX_BYTES = 4 * 1024;
@@ -1656,6 +1670,18 @@ function forkedFromSessionIdFromMeta(payload) {
   return typeof payload?.forked_from_id === 'string' ? payload.forked_from_id : '';
 }
 
+function ownedAttachedThread(header, sessionId) {
+  const meta = header?.parsed?.payload;
+  if (header?.recordType !== 'session_meta' || header.source.line !== 1 || meta?.attached_thread !== true
+      || meta.id !== sessionId || rolloutHistory.parseRolloutArtifactIdentity(header.source.file)?.threadId !== sessionId.toLowerCase()) return null;
+  const parent = meta.forked_from_id;
+  const parentSessionId = typeof parent === 'string' && UUID_RE.exec(parent)?.[0] === parent
+    && parent.toLowerCase() !== sessionId.toLowerCase() ? parent : '';
+  const kind = parentSessionId && meta.history_mode === 'paginated' && meta.thread_source === 'tui_side_chat'
+    ? 'tui_side_chat' : 'attached_thread';
+  return { kind, parentSessionId };
+}
+
 function parentSessionIdFromMeta(payload) {
   const nestedValue = subagentSpawnSource(payload)?.parent_thread_id;
   const nestedParent = typeof nestedValue === 'string' ? nestedValue : '';
@@ -2684,9 +2710,264 @@ function recordedTruncationSections(raws) {
   return sections;
 }
 
-function extractCommandSections(raws, event, session = {}) {
+function sanitizeExecutionInventoryValue(value, maxTotalStringChars) {
+  return sanitizeToolValue(value, {
+    marker: TIMELINE_DATA_URL_MARKER,
+    maxStringChars: 1_000,
+    maxTotalStringChars,
+    maxDepth: 6,
+    maxNodes: 128,
+    maxArrayItems: 12,
+    maxObjectEntries: 24,
+  });
+}
+
+function executedToolCallResultEvidence(call) {
+  if (!call || typeof call !== 'object' || Array.isArray(call)) return null;
+  const result = {};
+  if (Object.hasOwn(call, 'tool_result_sources') && Array.isArray(call.tool_result_sources)
+      && call.tool_result_sources.length > 0) {
+    const scanned = call.tool_result_sources.slice(0, 16);
+    let captureMarkers = 0;
+    const sources = scanned.flatMap((source) => {
+      if (!source || typeof source !== 'object' || Array.isArray(source)) return [];
+      if (source.type === 'parse_failed' && source.id === '') {
+        captureMarkers += 1;
+        return [];
+      }
+      const type = typeof source.type === 'string' ? source.type : '';
+      const id = typeof source.id === 'string' ? source.id : '';
+      return type || id ? [{
+        type: truncatePreservingWhitespace(redactEmbeddedDataUrls(type, TIMELINE_DATA_URL_MARKER), 256),
+        id: truncatePreservingWhitespace(redactEmbeddedDataUrls(id, TIMELINE_DATA_URL_MARKER), 256),
+      }] : [];
+    });
+    if (sources.length) {
+      result.sources = sources;
+      const omitted = call.tool_result_sources.length - captureMarkers - sources.length;
+      if (omitted) result.sourcesOmitted = omitted;
+    }
+  }
+  const recorded = call.tool_result_metadata;
+  if (typeof recorded === 'string' && /^omitted_due_to_size_limit(?: \(overage_bytes=\d+\))?$/u.test(recorded)) {
+    result.metadataOmitted = true;
+  } else if (recorded != null) {
+    const metadata = sanitizeExecutionInventoryValue(recorded, CODE_MODE_EXECUTION_INVENTORY_MAX_RESULT_CHARS);
+    if ((typeof recorded === 'object' && !Array.isArray(recorded)) || hasMeaningfulToolValue(metadata)) {
+      result.metadata = metadata;
+    }
+  }
+  return Object.keys(result).length ? result : null;
+}
+
+function executedToolCallEntry(call, index) {
+  const admitted = confirmedExecutedToolCall(call);
+  if (!admitted) return null;
+  const { name, truncation } = admitted;
+  const redactedName = redactEmbeddedDataUrls(name, TIMELINE_DATA_URL_MARKER);
+  const boundedName = truncatePreservingWhitespace(redactedName, CODE_MODE_EXECUTION_INVENTORY_MAX_NAME_CHARS);
+  const nameWasBounded = boundedName.length < redactedName.length || redactedName !== name;
+  const entry = {
+    ordinal: index + 1,
+    name: boundedName,
+    nameCompleteness: truncation?.originalNameBytes != null || nameWasBounded ? 'truncated' : 'complete',
+    argumentCompleteness: truncation ? 'truncated' : 'complete',
+  };
+  if (truncation) {
+    entry.arguments = {
+      originalBytes: truncation.originalBytes,
+      maxBytes: truncation.maxBytes,
+      ...(truncation.omittedCalls != null ? { omittedCalls: truncation.omittedCalls } : {}),
+      ...(truncation.originalNameBytes != null ? { originalNameBytes: truncation.originalNameBytes } : {}),
+    };
+  } else {
+    entry.arguments = sanitizeExecutionInventoryValue(call.arguments, CODE_MODE_EXECUTION_INVENTORY_MAX_ARGUMENT_CHARS);
+  }
+  const result = executedToolCallResultEvidence(call);
+  if (result) entry.result = result;
+  return entry;
+}
+
+function executedToolCallInventoryForRaw(raw, expectedCellId = '', completedCellId = '') {
+  const metadata = executedToolCallMetadataForRaw(raw);
+  if (!metadata) return null;
+  const cellId = typeof metadata.cell_id === 'string' ? metadata.cell_id : '';
+  if (expectedCellId && cellId && cellId !== expectedCellId) return null;
+  const sourceCalls = metadata.executed_tool_calls;
+  const entries = [];
+  let invalidCount = 0;
+  const callScanLimit = Math.min(sourceCalls.length, CODE_MODE_EXECUTION_INVENTORY_MAX_CALLS);
+  for (let index = 0; index < callScanLimit; index += 1) {
+    const entry = executedToolCallEntry(sourceCalls[index], index);
+    if (entry) entries.push(entry);
+    else invalidCount += 1;
+  }
+  const displayedEntries = entries;
+  const uninspectedEntries = Math.max(0, sourceCalls.length - callScanLimit);
+  const completeClaim = hasCompleteInventoryClaim(metadata, completedCellId);
+  let hasHostOmission = false;
+  let hostOmittedCalls = 0;
+  for (let index = 0; index < callScanLimit; index += 1) {
+    const omittedCalls = executedToolCallTruncation(sourceCalls[index]?.arguments)?.omittedCalls || 0;
+    if (omittedCalls > 0) hasHostOmission = true;
+    hostOmittedCalls += omittedCalls;
+  }
+  const hasTruncatedName = entries.some((entry) => entry.nameCompleteness === 'truncated');
+  const listCompleteness = completeClaim && !invalidCount && !hasHostOmission && !uninspectedEntries ? 'complete' : 'partial';
+  const nameCompleteness = hasTruncatedName || uninspectedEntries ? 'partial' : 'complete';
+  const inventoryCompleteness = listCompleteness === 'complete' && nameCompleteness === 'complete'
+    ? 'complete' : 'partial';
+  // An absent/empty non-complete list is not evidence of zero executions.
+  if (!displayedEntries.length && !completeClaim) return null;
+  return {
+    rawId: String(raw.rawId || ''),
+    callId: String(raw.callId || raw.parsed?.payload?.call_id || ''),
+    cellId,
+    inventoryCompleteness,
+    listCompleteness,
+    nameCompleteness,
+    recordedCount: sourceCalls.length,
+    shownCount: displayedEntries.length,
+    ...(invalidCount ? { invalidEntries: invalidCount } : {}),
+    ...(uninspectedEntries ? { uninspectedEntries } : {}),
+    ...(hostOmittedCalls ? { hostOmittedCalls } : {}),
+    calls: displayedEntries,
+  };
+}
+
+function collectExecutedToolCallInventories(records, expectedCellId = '') {
+  const source = Array.isArray(records) ? records : [];
+  const inventories = [];
+  let omittedOutputs = 0;
+  const scanLimit = Math.min(source.length, CODE_MODE_EXECUTION_INVENTORY_MAX_SCAN);
+  for (let index = 0; index < scanLimit; index += 1) {
+    const inventory = executedToolCallInventoryForRaw(source[index], expectedCellId);
+    if (!inventory) continue;
+    if (inventories.length < CODE_MODE_EXECUTION_INVENTORY_MAX_OUTPUTS) inventories.push(inventory);
+    else omittedOutputs += 1;
+  }
+  return { inventories, omittedOutputs };
+}
+
+const TOOL_ATTEMPTS_DETAIL_LIMIT = Object.freeze({
+  groups: CODE_MODE_EXECUTION_INVENTORY_MAX_OUTPUTS,
+  calls: CODE_MODE_EXECUTION_INVENTORY_MAX_CALLS,
+  scan: CODE_MODE_EXECUTION_INVENTORY_MAX_SCAN,
+  nameChars: CODE_MODE_EXECUTION_INVENTORY_MAX_NAME_CHARS,
+  argumentChars: CODE_MODE_EXECUTION_INVENTORY_MAX_ARGUMENT_CHARS,
+  resultChars: CODE_MODE_EXECUTION_INVENTORY_MAX_RESULT_CHARS,
+  nodes: 12_000,
+  stringChars: 300_000,
+});
+
+function toolAttemptsDisplayCost(value) {
+  const cost = { nodes: 0, stringChars: 0 };
+  function visit(item) {
+    if (typeof item === 'string') {
+      cost.stringChars += item.length;
+      return;
+    }
+    if (!item || typeof item !== 'object') return;
+    cost.nodes += 1;
+    if (Array.isArray(item)) {
+      for (const child of item) visit(child);
+    } else {
+      for (const key of Object.keys(item)) {
+        cost.stringChars += key.length;
+        visit(item[key]);
+      }
+    }
+  }
+  visit(value);
+  return cost;
+}
+
+function toolAttemptsGroup(inventory, fields = {}) {
+  if (!inventory || typeof inventory !== 'object') return null;
+  const group = {
+    ...fields,
+    phase: String(fields.phase || inventory.phase || 'direct'),
+    availability: inventory.listCompleteness === 'complete' && inventory.nameCompleteness === 'complete'
+      ? 'complete' : 'partial',
+    listCompleteness: String(inventory.listCompleteness || 'partial'),
+    nameCompleteness: String(inventory.nameCompleteness || 'partial'),
+    recordedCount: Number.isSafeInteger(inventory.recordedCount) ? inventory.recordedCount : 0,
+    shownCount: Number.isSafeInteger(inventory.shownCount) ? inventory.shownCount : 0,
+    calls: Array.isArray(inventory.calls) ? inventory.calls : [],
+  };
+  for (const key of ['waitIndex', 'phaseIndex', 'invalidEntries', 'uninspectedEntries', 'hostOmittedCalls']) {
+    if (fields[key] !== undefined) group[key] = fields[key];
+    else if (inventory[key] !== undefined) group[key] = inventory[key];
+  }
+  return group;
+}
+
+function toolAttemptsSection(groups, {
+  omittedOutputs = 0,
+  omittedCalls = 0,
+  uninspectedPhases = 0,
+  phasesWithoutInventory = 0,
+} = {}) {
+  if (!Array.isArray(groups) || !groups.length) return null;
+  let displayOmittedCalls = omittedCalls;
+  let remainingCalls = CODE_MODE_EXECUTION_INVENTORY_MAX_READABLE_ROWS;
+  const boundedGroups = groups.map((group) => ({ ...group, calls: [] }));
+  const sectionFor = () => ({
+    purpose: 'result',
+    type: 'tool_attempts',
+    title: 'Attempted tools',
+    groups: boundedGroups,
+    limit: { ...TOOL_ATTEMPTS_DETAIL_LIMIT },
+    ...(omittedOutputs ? { omittedOutputs } : {}),
+    ...(displayOmittedCalls ? { omittedCalls: displayOmittedCalls } : {}),
+    ...(uninspectedPhases ? { uninspectedPhases } : {}),
+    ...(phasesWithoutInventory ? { phasesWithoutInventory } : {}),
+  });
+  const baseCost = toolAttemptsDisplayCost(sectionFor());
+  let usedNodes = baseCost.nodes;
+  let usedStringChars = baseCost.stringChars;
+  let stop = false;
+  for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+    const calls = Array.isArray(groups[groupIndex].calls) ? groups[groupIndex].calls : [];
+    if (stop) {
+      displayOmittedCalls += calls.length;
+      continue;
+    }
+    for (let callIndex = 0; callIndex < calls.length; callIndex += 1) {
+      const call = calls[callIndex];
+      if (remainingCalls <= 0) {
+        displayOmittedCalls += calls.length - callIndex;
+        stop = true;
+        break;
+      }
+      const cost = toolAttemptsDisplayCost(call);
+      if (usedNodes + cost.nodes > TOOL_ATTEMPTS_DETAIL_LIMIT.nodes
+          || usedStringChars + cost.stringChars > TOOL_ATTEMPTS_DETAIL_LIMIT.stringChars) {
+        displayOmittedCalls += calls.length - callIndex;
+        stop = true;
+        break;
+      }
+      boundedGroups[groupIndex].calls.push(call);
+      usedNodes += cost.nodes;
+      usedStringChars += cost.stringChars;
+      remainingCalls -= 1;
+    }
+  }
+  return sectionFor();
+}
+
+function executedToolCallInventorySections(raws, expectedCellId = '') {
+  const { inventories, omittedOutputs } = collectExecutedToolCallInventories(raws, expectedCellId);
+  if (!inventories.length) return [];
+  const groups = inventories.map((inventory) => toolAttemptsGroup(inventory));
+  const section = toolAttemptsSection(groups, { omittedOutputs });
+  return section ? [section] : [];
+}
+
+function extractCommandSections(raws, event, session = {}, locale = 'en') {
   const timelineSections = [];
   const inspectorSections = [];
+  inspectorSections.push(...executedToolCallInventorySections(raws));
   const functionCall = raws.find((raw) => raw.recordType === 'response_item' && raw.payloadType === 'function_call');
   const functionOutput = raws.find((raw) => raw.recordType === 'response_item' && raw.payloadType === 'function_call_output');
   const execEnd = raws.find((raw) => raw.recordType === 'event_msg' && raw.payloadType === 'exec_command_end');
@@ -2727,7 +3008,7 @@ function extractCommandSections(raws, event, session = {}) {
   return { timelineSections, inspectorSections };
 }
 
-function extractPatchSections(raws, event, session = {}) {
+function extractPatchSections(raws, event, session = {}, locale = 'en') {
   const timelineSections = [];
   const inspectorSections = [];
   const customCall = raws.find((raw) => raw.recordType === 'response_item' && raw.payloadType === 'custom_tool_call');
@@ -2770,10 +3051,11 @@ function extractPatchSections(raws, event, session = {}) {
   if (!timelineSections.length && !inspectorSections.length) {
     inspectorSections.push(makeRawJsonSection('Unmodeled fields', logicalFallbackPayload(raws), false, 'fallback'));
   }
+  inspectorSections.push(...executedToolCallInventorySections(raws));
   return { timelineSections, inspectorSections };
 }
 
-function extractJsReplSections(raws, event) {
+function extractJsReplSections(raws, event, locale = 'en') {
   const timelineSections = [];
   const inspectorSections = [];
   const customCall = raws.find((raw) => raw.recordType === 'response_item' && raw.payloadType === 'custom_tool_call');
@@ -2794,6 +3076,7 @@ function extractJsReplSections(raws, event) {
   if (!timelineSections.length && !inspectorSections.length) {
     inspectorSections.push(makeRawJsonSection('Unmodeled fields', logicalFallbackPayload(raws), false, 'fallback'));
   }
+  inspectorSections.push(...executedToolCallInventorySections(raws));
   return { timelineSections, inspectorSections };
 }
 
@@ -2825,9 +3108,10 @@ function toolDetailValues(raws) {
   return { requestValue, responseValue };
 }
 
-function extractToolSections(raws, event) {
+function extractToolSections(raws, event, locale = 'en') {
   const sections = [];
   sections.push(...recordedTruncationSections(raws));
+  sections.push(...executedToolCallInventorySections(raws));
   const { requestValue, responseValue } = toolDetailValues(raws);
 
   maybePushKvSection(sections, 'Tool context', [
@@ -2954,8 +3238,8 @@ function goalSection(raws, event, requestValue, responseValue, snapshotOverride 
   return sections;
 }
 
-function extractGoalSections(raws, event) {
-  const toolInspectorSections = sanitizeToolInspectorSections(extractToolSections(raws, event));
+function extractGoalSections(raws, event, locale = 'en') {
+  const toolInspectorSections = sanitizeToolInspectorSections(extractToolSections(raws, event, locale));
   const { requestValue, responseValue } = toolDetailValues(raws);
   const snapshotRaw = raws.find((raw) => raw.recordType === 'event_msg' && raw.payloadType === 'thread_goal_updated');
   const normalizedSnapshot = goalSnapshotFromRaw(snapshotRaw);
@@ -3499,8 +3783,8 @@ function pushMcpResponseSummary(sections, responseValue) {
   maybePushCodeSection(sections, 'Response summary', stringifyValue(summarized), typeof summarized === 'object' ? 'json' : 'text', 'result');
 }
 
-function extractMcpSections(raws, event) {
-  const toolInspectorSections = extractToolSections(raws, event);
+function extractMcpSections(raws, event, locale = 'en') {
+  const toolInspectorSections = extractToolSections(raws, event, locale);
   const { requestValue, responseValue } = toolDetailValues(raws);
   const timelineSections = [];
   pushMcpRequestSummary(timelineSections, event, requestValue);
@@ -3533,8 +3817,8 @@ function sanitizeToolInspectorSections(sections, imagePreview = null) {
   }));
 }
 
-function extractToolOperationSections(raws, event) {
-  const toolInspectorSections = extractToolSections(raws, event);
+function extractToolOperationSections(raws, event, locale = 'en') {
+  const toolInspectorSections = extractToolSections(raws, event, locale);
   const { requestValue, responseValue } = toolDetailValues(raws);
   const timelineSections = [];
   const terminalCall = backgroundTerminalCall(raws, event);
@@ -3602,8 +3886,8 @@ function updatePlanSection(requestValue) {
   };
 }
 
-function extractUpdatePlanSections(raws, event) {
-  const toolInspectorSections = extractToolSections(raws, event);
+function extractUpdatePlanSections(raws, event, locale = 'en') {
+  const toolInspectorSections = extractToolSections(raws, event, locale);
   const { requestValue, responseValue } = toolDetailValues(raws);
   const timelineSections = [];
   const planUpdate = updatePlanSection(requestValue);
@@ -3876,6 +4160,61 @@ function backgroundTerminalResultSections(value) {
   return sections;
 }
 
+function codeModeAttemptInventorySection(operation, phases, rawById) {
+  const outputs = [];
+  const sourcePhases = Array.isArray(phases) ? phases : [];
+  const expectedCellId = String(operation?.outerCallId || '');
+  const completedCellId = completedInventoryCellId(sourcePhases, rawById, expectedCellId);
+  let outputsOmitted = 0;
+  let phasesWithoutInventory = 0;
+  let waitPhaseCount = 0;
+  const scanLimit = Math.min(sourcePhases.length, CODE_MODE_EXECUTION_INVENTORY_MAX_SCAN);
+  for (let phaseIndex = 0; phaseIndex < scanLimit; phaseIndex += 1) {
+    const phase = sourcePhases[phaseIndex];
+    const phaseKind = String(phase.kind || '');
+    if (phaseKind === 'wait') waitPhaseCount += 1;
+    if (!['exec', 'wait'].includes(phaseKind)) continue;
+    const expectedPayloadType = phaseKind === 'exec' ? 'custom_tool_call_output' : 'function_call_output';
+    const owned = ownedInventoryForPhase(
+      phase,
+      rawById,
+      expectedCellId,
+      expectedPayloadType,
+    );
+    if (!owned) {
+      phasesWithoutInventory += 1;
+      continue;
+    }
+    if (outputs.length >= CODE_MODE_EXECUTION_INVENTORY_MAX_OUTPUTS) {
+      const metadata = owned.metadata;
+      if (hasCompleteInventoryClaim(metadata, completedCellId)
+          || metadata.executed_tool_calls.slice(0, CODE_MODE_EXECUTION_INVENTORY_MAX_CALLS).some(confirmedExecutedToolCall)) {
+        outputsOmitted += 1;
+      } else {
+        phasesWithoutInventory += 1;
+      }
+      continue;
+    }
+    const inventory = executedToolCallInventoryForRaw(owned.raw, expectedCellId, completedCellId);
+    if (!inventory) {
+      phasesWithoutInventory += 1;
+      continue;
+    }
+    const group = toolAttemptsGroup(inventory, {
+      phaseIndex,
+      phase: phaseKind,
+      ...(phaseKind === 'wait' ? { waitIndex: waitPhaseCount } : {}),
+    });
+    if (group) outputs.push(group);
+  }
+  if (!outputs.length) return null;
+  return toolAttemptsSection(outputs, {
+    omittedOutputs: outputsOmitted,
+    uninspectedPhases: Math.max(0, sourcePhases.length - scanLimit),
+    phasesWithoutInventory,
+  });
+}
+
 function codeModeToolProjectionSection(call, session = {}) {
   const toolName = String(call?.toolName || '');
   const requestValue = call?.requestValue;
@@ -3990,7 +4329,7 @@ function extractWebSearchSections(raws, event) {
   return { timelineSections, inspectorSections };
 }
 
-function extractProtocolDetailSections(event, raws) {
+function extractProtocolDetailSections(event, raws, locale = 'en') {
   const timelineSections = [];
   const inspectorSections = [];
   const primary = raws[0];
@@ -4073,12 +4412,27 @@ function extractProtocolDetailSections(event, raws) {
     maybePushMarkdownSection(timelineSections, 'Protocol text', primary.messageText, 'content');
     hideSectionTitle(timelineSections[0]);
   }
-  if (!timelineSections.length) inspectorSections.push(makeRawJsonSection('Unmodeled protocol fields', logicalFallbackPayload(raws), false, 'fallback'));
+  // Unpaired receipts own their physical evidence independently of any Main request.
+  const metadata = raws.length === 1 && executedToolCallMetadataForRaw(primary);
+  const inventory = metadata && executedToolCallInventorySections(raws)[0];
+  if (inventory) inspectorSections.push(inventory);
+  if (!timelineSections.length) {
+    let payload = logicalFallbackPayload(raws);
+    if (inventory) {
+      const key = 'internal_chat_message_metadata_passthrough';
+      const consumed = ['executed_tool_calls'];
+      if (typeof metadata.tool_calls_complete === 'boolean') consumed.push('tool_calls_complete');
+      const residual = withoutKeys(metadata, consumed);
+      payload = withoutKeys(payload, [key]);
+      if (Object.keys(residual).length) payload[key] = residual;
+    }
+    inspectorSections.push(makeRawJsonSection('Unmodeled protocol fields', payload, false, 'fallback'));
+  }
   return { timelineSections, inspectorSections };
 }
 
-function extractProtocolSections(event, raws) {
-  const detail = extractProtocolDetailSections(event, raws);
+function extractProtocolSections(event, raws, locale = 'en') {
+  const detail = extractProtocolDetailSections(event, raws, locale);
   return [...detail.timelineSections, ...detail.inspectorSections];
 }
 
@@ -4131,7 +4485,7 @@ function rawConversationRole(raw) {
   return '';
 }
 
-function rawToolSections(raw, relatedEvent, session = {}) {
+function rawToolSections(raw, relatedEvent, session = {}, locale = 'en') {
   const sections = [];
   const omitPayloadKeys = [];
   const typed = codexMessageEvidence.semanticRaw(raw);
@@ -4140,6 +4494,7 @@ function rawToolSections(raw, relatedEvent, session = {}) {
     return { sections: [...detail.timelineSections, ...detail.inspectorSections], omitPayloadKeys };
   }
   sections.push(...recordedTruncationSections([raw]));
+  sections.push(...executedToolCallInventorySections([raw]));
   const namespace = raw.parsed?.payload?.namespace;
   const nativeToolName = namespace == null || namespace === '' || namespace === 'functions'
     ? raw.toolName || relatedEvent?.toolName || relatedEvent?.subtype || '' : '';
@@ -4299,6 +4654,7 @@ const codexDetailBuilder = createCodexDetailBuilder({
   },
   codeMode: {
     codeModeAssociableOutputFragments,
+    codeModeAttemptInventorySection,
     codeModeDisplayOutputText,
     codeModeExecSource,
     codeModeOutputText,
@@ -4421,6 +4777,7 @@ const codexLogicalBuilder = createCodexLogicalBuilder({
   codeMode: {
     deriveCodeModeFacts,
     projectCodeModeOperations,
+    summarizeCodeModeToolAttempts,
   },
   reviewLifecycle: { reviewLifecycleFromRaw },
   envelope: {
@@ -4823,6 +5180,9 @@ function compactCodexRawEvent(raw) {
     rawIndex: compactInteger(raw.rawIndex),
     sourceClientVersion: compactString(raw.sourceClientVersion),
   };
+  if (raw.deliveredAssistantMessage) {
+    compact.deliveredAssistantMessage = codexMessageEvidence.compactDeliveredAssistantMessage(raw.deliveredAssistantMessage);
+  }
   if (typeof raw.sessionMetaId === 'string' && raw.sessionMetaId) compact.sessionMetaId = raw.sessionMetaId;
   const asyncMessage = asyncMessageMetadata(raw.asyncMessage);
   if (asyncMessage) compact.asyncMessage = asyncMessage;
@@ -4850,7 +5210,7 @@ const COMPACT_RAW_KEYS = new Set([
   'rawId', 'rawIndex', 'recordType', 'reviewLifecyclePhase', 'reviewThreadId', 'role',
   'searchText', 'sessionId', 'sessionMetaId', 'source', 'sourceClientVersion', 'sourceKind',
   'sourceLineDigest', 'sourceLocator', 'status', 'stderr', 'stdout', 'threadName', 'timestamp',
-  'toolName', 'touchedFiles', 'turnId', 'typeKey',
+  'toolName', 'touchedFiles', 'turnId', 'typeKey', 'deliveredAssistantMessage',
 ]);
 const COMPACT_RAW_STRING_FIELDS = [
   'aggregatedOutput', 'callId', 'canonicalType', 'commandText', 'messageText', 'output',
@@ -4872,7 +5232,7 @@ const COMPACT_LOGICAL_KEYS = new Set([
   'cacheObservation', 'channels', 'codeModeOperation', 'hasLongOutput', 'hasReadableReasoning', 'id', 'kind', 'label', 'layer',
   'outputStats', 'preview', 'rawRefs', 'role', 'schemaVersion', 'searchText', 'severity',
   'source', 'sourceKind', 'sourceLocator', 'status', 'subtype', 'tags', 'timestamp',
-  'tokenUsage', 'toolName', 'touchedFiles', 'turnId', 'usageLimits',
+  'tokenUsage', 'toolName', 'touchedFiles', 'turnId', 'usageLimits', 'deliveredAssistantMessage',
 ]);
 const COMPACT_LOGICAL_STRING_FIELDS = [
   'id', 'kind', 'label', 'layer', 'preview', 'role', 'searchText', 'severity', 'sourceKind',
@@ -4925,6 +5285,8 @@ function isReusableCompactRaw(raw) {
     && COMPACT_RAW_STRING_FIELDS.every((key) => typeof raw[key] === 'string')
     && raw.sourceKind === CODEX_SOURCE_KIND
     && (raw.asyncMessage === undefined || isReusableAsyncMessage(raw.asyncMessage))
+    && (raw.deliveredAssistantMessage === undefined
+      || codexMessageEvidence.isReusableDeliveredAssistantMessage(raw.deliveredAssistantMessage))
     && (raw.historyFacts === undefined || validHistoryFacts(raw.historyFacts))
     && (raw.turnLineageFact === undefined || validTurnLineageFact(raw.turnLineageFact))
     && (raw.configurationFact === undefined || validConfigurationFact(raw.configurationFact))
@@ -4975,6 +5337,8 @@ function isReusableCompactLogicalEvent(event) {
     && Object.keys(event).every((key) => COMPACT_LOGICAL_KEYS.has(key))
     && COMPACT_LOGICAL_STRING_FIELDS.every((key) => typeof event[key] === 'string')
     && (event.asyncMessage === undefined || isReusableAsyncMessage(event.asyncMessage))
+    && (event.deliveredAssistantMessage === undefined
+      || codexMessageEvidence.isReusableDeliveredAssistantMessage(event.deliveredAssistantMessage))
     && (event.historyFacts === undefined || validHistoryFacts(event.historyFacts))
     && Array.isArray(event.rawRefs)
     && event.rawRefs.every(isReusableCompactRawRef)
@@ -5230,6 +5594,8 @@ async function parseSessionFile(filePath, relFile, repoRoot, signal, options = {
   }
   observeMaterializationPhase('adapter_source_canonical_construction', () => {
     session.sourceFingerprint = sourceFingerprint;
+    const attachment = ownedAttachedThread(session.rawEvents[0], session.id);
+    if (attachment) session.attachedThread = attachment;
     session._parsedAncestry = {
       forkedFromSessionId: String(session.forkedFromSessionId || '').trim(),
     };
@@ -5320,6 +5686,8 @@ async function parseSessionHistory(plan, sessionsRoot, repoRoot, signal, options
   const session = { ...head, id: plan.sessionId, sourceSessionId: plan.sessionId, rawEvents: [],
     cwdSet: new Set(), startedAt: '', updatedAt: '', bytes: 0, lineCount: 0,
     _historyPlan: structuredClone(plan), _historySnapshots: snapshots };
+  if (session.attachedThread && parts.some(part => part.id === session.id
+      && !isDeepStrictEqual(part.attachedThread, session.attachedThread))) delete session.attachedThread;
   let initialOwnedHeader = null;
   for (const [index, part] of parts.entries()) {
     const segment = snapshots[index];
@@ -6139,7 +6507,7 @@ function projectCodexCarriedSession(session, summary) {
     inheritedContext: session.inheritedContext === null ? null : structuredClone(session.inheritedContext),
     summary: structuredClone(summary),
   };
-  for (const field of ['derivedRelationship', 'subagentToolUseId', 'spawnDepth']) {
+  for (const field of ['derivedRelationship', 'subagentToolUseId', 'spawnDepth', 'attachedThread']) {
     if (Object.hasOwn(session, field)) {
       projected[field] = session[field] === null || typeof session[field] !== 'object'
         ? session[field]
@@ -8226,6 +8594,21 @@ async function buildHydratedEventDetail(index, session, eventId, layer = 'main',
   });
 }
 
+async function buildFoldedCodeModePresentation(index, session, event, rawById, options = {}) {
+  // Folded labels and previews come from the exec declaration. Output and wait
+  // rows can contain a much larger inventory and are only hydrated for full Detail.
+  const rawId = codeModeExecPhase(event)?.callRef?.rawId;
+  const call = rawId && event.rawRefs.some((ref) => ref.rawId === rawId)
+    ? rawById.get(rawId) : null;
+  return withCodexHydrationSlot(index, options.signal, async () => {
+    const raws = call ? await hydrateCodexRawEvents(index, session, [call], {
+      ...options, [CODEX_HYDRATION_SLOT_OWNED]: true,
+    }) : [];
+    throwIfAborted(options.signal);
+    return codexDetailBuilder.buildFoldedCodeModePresentation(event, raws, session, options.locale);
+  });
+}
+
 async function readIndexedCodexRawRecord(index, session, raw, options = {}) {
   if (!options[CODEX_HYDRATION_SLOT_OWNED]) {
     return withCodexHydrationSlot(index, options.signal, () => readIndexedCodexRawRecord(index, session, raw, {
@@ -8391,6 +8774,7 @@ module.exports = {
   __testOnly,
   buildCodexLegacyRawOwnerIndex,
   buildHydratedEventDetail,
+  buildFoldedCodeModePresentation,
   buildIndex,
   buildSourceBackedIndex,
   discoverProjects,

@@ -29,6 +29,65 @@ test('only identical sections and explicit equal-payload summary pairs are folde
   assert.match(output, /<p>original<\/p>/u);
 });
 
+test('tool-attempt text keeps phase gaps semantic and omits machine evidence IDs', () => {
+  const output = detailText([{
+    purpose: 'result',
+    type: 'tool_attempts',
+    title: 'Tool attempts',
+    groups: [{
+      phase: 'exec',
+      availability: 'partial',
+      listCompleteness: 'partial',
+      nameCompleteness: 'complete',
+      recordedCount: 1,
+      shownCount: 1,
+      calls: [{
+        ordinal: 1,
+        name: 'fixture_tool',
+        nameCompleteness: 'complete',
+        arguments: {},
+        argumentCompleteness: 'complete',
+        result: {
+          sources: [{ type: 'resource_link', id: 'raw-result-id' }],
+          metadata: { source_id: 'raw-metadata-id', isError: false },
+        },
+      }],
+    }],
+    phasesWithoutInventory: 2,
+    uninspectedPhases: 1,
+  }]);
+  assert.match(output, /Phases without a confirmed tool inventory: 2/u);
+  assert.match(output, /Phases not inspected by detail bound: 1/u);
+  assert.match(output, /resource_link/u);
+  assert.doesNotMatch(output, /raw-result-id|raw-metadata-id|source_id/u);
+});
+
+test('tool-attempt text keeps primitive argument shapes distinct', () => {
+  const output = detailText([{
+    purpose: 'result',
+    type: 'tool_attempts',
+    title: 'Tool attempts',
+    groups: [{
+      phase: 'direct',
+      availability: 'complete',
+      listCompleteness: 'complete',
+      nameCompleteness: 'complete',
+      recordedCount: 4,
+      shownCount: 4,
+      calls: [
+        { ordinal: 1, name: 'string-null', nameCompleteness: 'complete', arguments: 'null', argumentCompleteness: 'complete' },
+        { ordinal: 2, name: 'null-value', nameCompleteness: 'complete', arguments: null, argumentCompleteness: 'complete' },
+        { ordinal: 3, name: 'string-object', nameCompleteness: 'complete', arguments: '{}', argumentCompleteness: 'complete' },
+        { ordinal: 4, name: 'object-value', nameCompleteness: 'complete', arguments: {}, argumentCompleteness: 'complete' },
+      ],
+    }],
+  }]);
+  assert.match(output, /string-null[\s\S]*Arguments: "null"/u);
+  assert.match(output, /null-value[\s\S]*Arguments: null/u);
+  assert.match(output, /string-object[\s\S]*Arguments: "\{\}"/u);
+  assert.match(output, /object-value[\s\S]*Arguments: \{\}/u);
+});
+
 test('compact references never rewrite historical strings, even when they look like refs', () => {
   const p = createHistoryPresentation('hc1.test');
   const r = p.project({ operation: 'history.search', items: [{ ref: 'er2.real', excerpt: { text: 'er2.real' } }] }, { presentation: 'compact' });

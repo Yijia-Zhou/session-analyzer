@@ -3,7 +3,14 @@
 function createCodexDetailBuilder(deps) {
   const { semanticRaw = (raw) => raw } = deps.messages;
   const { historyFacts = () => null, resolveHistoryReference = () => null, historyOwner = () => '' } = deps.messages;
-  const { externalToolInputFromRaw, asyncAgentMessageFromRaw, summarizeCodexAttachments } = deps.messages;
+  const {
+    externalToolInputFromRaw,
+    asyncAgentMessageFromRaw,
+    summarizeCodexAttachments,
+    CODEX_DELIVERY_CONFIRMED_TEXT = 'Host confirmed sending this message.',
+    CODEX_DELIVERY_NO_EXCERPT_TEXT = 'Host confirmed sending this message. The full body was not retained.',
+    CODEX_DELIVERY_PARTIAL_TEXT = 'Host confirmed sending this message. Only an excerpt was retained.',
+  } = deps.messages;
   const {
     envelope,
     sourceTrace,
@@ -23,6 +30,7 @@ function createCodexDetailBuilder(deps) {
   } = deps;
   const {
     codeModeAssociableOutputFragments,
+    codeModeAttemptInventorySection = () => null,
     codeModeDisplayOutputText,
     codeModeExecSource,
     projectDeclaredCodeModeCalls,
@@ -97,10 +105,10 @@ function createCodexDetailBuilder(deps) {
   const CODE_MODE_SOURCE_EXCERPT_SUMMARY_LINE_LIMIT = 2;
   const BACKGROUND_TERMINAL_NAVIGATION_DIRECTORY_LIMIT = 128;
 
-  function rawPrimarySections(raw, relatedEvent, session = {}) {
+  function rawPrimarySections(raw, relatedEvent, session = {}, locale = 'en') {
     if (relatedEvent?.kind === 'protocol') {
       return {
-        sections: withoutSectionTypes(extractProtocolSections(relatedEvent, [raw]), ['raw_json']),
+        sections: withoutSectionTypes(extractProtocolSections(relatedEvent, [raw], locale), ['raw_json']),
         omitPayloadKeys: relatedEvent.subtype === 'session_meta'
           ? ['id', 'cwd', 'originator']
           : relatedEvent.subtype === 'turn_context'
@@ -115,7 +123,7 @@ function createCodexDetailBuilder(deps) {
       };
     }
 
-    const tool = rawToolSections(raw, relatedEvent, session);
+    const tool = rawToolSections(raw, relatedEvent, session, locale);
     if (tool.sections.length) return tool;
 
     if (rawConversationRole(raw)) {
@@ -153,7 +161,7 @@ function createCodexDetailBuilder(deps) {
 
   function legacyRawSectionIsInspectorSupplement(section) {
     if (!section) return false;
-    if (section.type === 'raw_json' || section.type === 'kv' || section.type === 'json') return true;
+    if (section.type === 'raw_json' || section.type === 'kv' || section.type === 'json' || section.type === 'tool_attempts') return true;
     if (section.type === 'notice' && /(metadata|status|fields|raw json)$/i.test(section.title || '')) return true;
     return false;
   }
@@ -168,11 +176,12 @@ function createCodexDetailBuilder(deps) {
     return { timelineSections, inspectorSections };
   }
 
-  function extractRawSections(raw, relatedEvent, session = {}) {
+  function extractRawSections(raw, relatedEvent, session = {}, options = {}) {
     const sections = [];
-    const primary = rawPrimarySections(raw, relatedEvent, session);
+    const primary = rawPrimarySections(raw, relatedEvent, session, i18n.resolveLocale(options.locale));
+    const needsPayload = !primary.sections.some(section => section.type !== 'tool_attempts');
     sections.push(...primary.sections);
-    if (!primary.sections.length && raw.messageText) {
+    if (needsPayload && raw.messageText) {
       const subtype = classifyProtocolText(raw.messageText, raw.role);
       if (subtype === 'user_shell_command') {
         maybePushCodeSection(sections, 'Message', raw.messageText, 'shell');
@@ -180,14 +189,14 @@ function createCodexDetailBuilder(deps) {
         maybePushMarkdownSection(sections, 'Message', raw.messageText);
       }
     }
-    if (!primary.sections.length && raw.commandText) {
+    if (needsPayload && raw.commandText) {
       maybePushCodeSection(sections, 'Command', raw.commandText, inferCommandLanguage(raw.commandText, {}, commandLanguageContext(session)));
       maybePushTerminalSection(sections, 'stdout', raw.stdout, 'stdout');
       maybePushTerminalSection(sections, 'stderr', raw.stderr, 'stderr');
       if (raw.stdout) maybePushStructuredSection(sections, 'stdout (structured)', raw.stdout);
       if (raw.stderr) maybePushStructuredSection(sections, 'stderr (structured)', raw.stderr);
     }
-    if (!primary.sections.length && raw.output) {
+    if (needsPayload && raw.output) {
       maybePushStructuredSection(sections, 'Payload', structuredOutputValue(raw.output));
     }
     const recordFields = withoutKeys(raw.parsed?.payload, primary.omitPayloadKeys);
@@ -200,6 +209,7 @@ function createCodexDetailBuilder(deps) {
   }
 
   function extractLogicalDetailSections(event, raws, session = {}, options = {}) {
+    const locale = i18n.resolveLocale(options.locale);
     if (event.kind !== 'protocol') raws = raws.map(semanticRaw);
     const facts = historyFacts(raws[0]);
     if (facts && event.kind === 'protocol') return historyDetailSections(event, facts, raws[0], session, options);
@@ -229,13 +239,22 @@ function createCodexDetailBuilder(deps) {
         const frameText = facts?.type === 'frame' ? raws[0]?.searchText : null;
         const edgeChars = 16_000;
         const shortened = typeof frameText === 'string' && frameText.length > 2 * edgeChars;
+        const delivered = event.deliveredAssistantMessage
+          || raws.map((raw) => raw.deliveredAssistantMessage).find(Boolean)
+          || null;
+        const deliveredIncomplete = delivered?.complete === false;
         // Hydration can recover text beyond the index preview. Bound markdown rendering
         // for large recordings and give the reader the exact Raw route to the middle.
-        const sections = typeof frameText === 'string' && frameText.length > edgeChars
-          ? extractConversationSections([{ ...raws[0], messageText: shortened
-            ? frameText.slice(0, edgeChars).replace(/[\uD800-\uDBFF]$/u, '') + '\n…\n'
-              + frameText.slice(-edgeChars).replace(/^[\uDC00-\uDFFF]/u, '') : frameText }])
-          : extractConversationSections(raws);
+        // An incomplete delivery's physical body is a writer placeholder, so
+        // construct its user-facing sections explicitly instead of first
+        // rendering that placeholder and trying to filter it back out.
+        const sections = deliveredIncomplete
+          ? []
+          : typeof frameText === 'string' && frameText.length > edgeChars
+            ? extractConversationSections([{ ...raws[0], messageText: shortened
+              ? frameText.slice(0, edgeChars).replace(/[\uD800-\uDBFF]$/u, '') + '\n…\n'
+                + frameText.slice(-edgeChars).replace(/^[\uDC00-\uDFFF]/u, '') : frameText }])
+            : extractConversationSections(raws);
         if (facts?.role) {
           const notice = facts.type === 'frame' ? 'Voice transcript from a recorded realtime frame.'
             : 'Committed transcript segment; modality and agent-turn boundaries are not inferred.';
@@ -251,6 +270,25 @@ function createCodexDetailBuilder(deps) {
               { key: 'Title', value: question.title },
               ...(question.options || []).map((option) => ({ key: 'Option', value: option })),
             ], 'content');
+          }
+        }
+        if (delivered && delivered.complete === true) {
+          sections.push(makeNoticeSection(
+            'Delivery status',
+            CODEX_DELIVERY_CONFIRMED_TEXT,
+            'info',
+            'fallback',
+          ));
+        } else if (delivered) {
+          const excerpt = raws.map((raw) => raw.deliveredAssistantMessage?.excerpt).find(Boolean) || '';
+          sections.push(makeNoticeSection(
+            'Delivery status',
+            excerpt ? CODEX_DELIVERY_PARTIAL_TEXT : CODEX_DELIVERY_NO_EXCERPT_TEXT,
+            'info',
+            'fallback',
+          ));
+          if (excerpt) {
+            maybePushMarkdownSection(sections, 'Delivered excerpt', excerpt, 'content');
           }
         }
         return {
@@ -269,29 +307,29 @@ function createCodexDetailBuilder(deps) {
       case 'reasoning':
         return { timelineSections: extractReasoningSections(raws), inspectorSections: [] };
       case 'command':
-        return extractCommandSections(raws, event, session);
+        return extractCommandSections(raws, event, session, locale);
       case 'patch':
-        return extractPatchSections(raws, event, session);
+        return extractPatchSections(raws, event, session, locale);
       case 'js_repl':
-        return extractJsReplSections(raws, event);
+        return extractJsReplSections(raws, event, locale);
       case 'mcp_call':
-        return extractMcpSections(raws, event);
+        return extractMcpSections(raws, event, locale);
       case 'hook':
-        return extractToolOperationSections(raws, event);
+        return extractToolOperationSections(raws, event, locale);
       case 'code_mode_operation':
-        return extractCodeModeOperationSections(event, raws, session);
+        return extractCodeModeOperationSections(event, raws, session, { ...options, locale });
       case 'agent_coordination':
       case 'other_tool_call':
-        if (event.toolName === 'update_plan') return extractUpdatePlanSections(raws, event);
-        return extractToolOperationSections(raws, event);
+        if (event.toolName === 'update_plan') return extractUpdatePlanSections(raws, event, locale);
+        return extractToolOperationSections(raws, event, locale);
       case 'web_search':
         return extractWebSearchSections(raws, event);
       case 'goal':
-        return extractGoalSections(raws, event);
+        return extractGoalSections(raws, event, locale);
       case 'user_shell_command':
-        return extractProtocolDetailSections(event, raws);
+        return extractProtocolDetailSections(event, raws, locale);
       case 'protocol':
-        return extractProtocolDetailSections(event, raws);
+        return extractProtocolDetailSections(event, raws, locale);
       case 'usage_limit_warning':
       case 'compaction':
       case 'abort':
@@ -820,7 +858,62 @@ function createCodexDetailBuilder(deps) {
     };
   }
 
-  function extractCodeModeOperationSections(event, raws, session = {}) {
+  function insertCodeModeAttemptSection(sections, attemptSection) {
+    if (!attemptSection) return sections;
+    const source = Array.isArray(sections) ? sections : [];
+    const firstResult = source.findIndex((section) => section?.purpose === 'result');
+    if (firstResult < 0) return [...source, attemptSection];
+    return [...source.slice(0, firstResult), attemptSection, ...source.slice(firstResult)];
+  }
+
+  function projectCodeModePresentation(execSource, session, outputFragments = [], hasOutput = false) {
+    const declared = projectDeclaredCodeModeCalls(execSource, { outputFragments });
+    const projections = declared.supported ? declared.calls.map((call) => codeModeToolProjectionSection(call, session)) : [];
+    const hasUnassociatedOutput = hasOutput && !declared.hasCompleteOutputAssociation;
+    let presentation;
+    if (projections.length === 1) {
+      const [single] = projections;
+      presentation = codeModePresentationDescriptor(CODE_MODE_PRESENTATION_VARIANT.SINGLE_TOOL, {
+        label: single.title,
+        toolName: single.toolName,
+        declaredToolCount: 1,
+        requestEvidence: single.requestEvidence,
+        resultAssociation: single.resultAssociation,
+        hasUnassociatedOutput,
+        collapsedPreview: codeModeSingleRequestCollapsedPreview(single, declared.calls[0]),
+      });
+    } else if (projections.length > 1) {
+      presentation = codeModePresentationDescriptor(CODE_MODE_PRESENTATION_VARIANT.MULTI_TOOL, {
+        label: 'Multiple operations',
+        declaredToolCount: projections.length,
+        requestEvidence: projections[0].requestEvidence,
+        resultAssociation: projections[0].resultAssociation,
+        hasUnassociatedOutput,
+        collapsedPreview: codeModeDeclaredSequenceCollapsedPreview(projections, declared.calls),
+      });
+    } else {
+      presentation = codeModePresentationDescriptor(CODE_MODE_PRESENTATION_VARIANT.RAW_CODE_MODE, {
+        label: 'Scripted operation',
+        toolName: 'exec',
+        collapsedPreview: codeModeSourceExcerptCollapsedPreview(execSource),
+      });
+    }
+    return { presentation, projections, hasUnassociatedOutput };
+  }
+
+  function buildFoldedCodeModePresentation(event, raws, session, locale) {
+    const rawById = new Map(raws.map((raw) => [raw.rawId, semanticRaw(raw)]));
+    const source = codeModeExecSource(event, rawById);
+    const { presentation, projections } = projectCodeModePresentation(source, session);
+    const { variant, label, toolName, declaredToolCount, collapsedPreview } =
+      localizeCodeModePresentation(sanitizeCodeModePresentation(presentation), locale);
+    return {
+      presentation: { variant, label, toolName, declaredToolCount, collapsedPreview },
+      hasWebProjection: projections.some((projection) => projection.toolName === 'web__run'),
+    };
+  }
+
+  function extractCodeModeOperationSections(event, raws, session = {}, options = {}) {
     const operation = event.codeModeOperation || {};
     const rawById = new Map(raws.map((raw) => [raw.rawId, raw]));
     const phases = Array.isArray(operation.phases) ? operation.phases : [];
@@ -837,6 +930,7 @@ function createCodexDetailBuilder(deps) {
         { key: 'Poll count', value: String(pollCount) },
       ].filter((entry) => entry.value !== ''),
     }];
+    const attemptInventory = codeModeAttemptInventorySection(operation, phases, rawById);
 
     const execPhase = phases.find((phase) => phase.kind === 'exec');
     const execSource = codeModeExecSource(event, rawById);
@@ -851,24 +945,13 @@ function createCodexDetailBuilder(deps) {
       && finalObservedOutput?.phase === execPhase
       ? codeModeAssociableOutputFragments(finalObservedOutput.raw)
       : [];
-    const declaredProjection = projectDeclaredCodeModeCalls(execSource, {
-      outputFragments: associableFragments,
-    });
-    const hasUnassociatedOutput = Boolean(finalObservedOutput && !declaredProjection.hasCompleteOutputAssociation);
-
-    let presentation = codeModePresentationDescriptor(CODE_MODE_PRESENTATION_VARIANT.RAW_CODE_MODE, {
-      label: 'Scripted operation',
-      toolName: 'exec',
-      collapsedPreview: codeModeSourceExcerptCollapsedPreview(execSource),
-    });
-    const projections = declaredProjection.supported
-      ? declaredProjection.calls.map((call) => codeModeToolProjectionSection(call, session))
-      : [];
+    const { presentation, projections, hasUnassociatedOutput } =
+      projectCodeModePresentation(execSource, session, associableFragments, Boolean(finalObservedOutput));
     const singleProjection = projections.length === 1 ? projections[0] : null;
 
     if (singleProjection) {
       const split = splitSingleCodeModeProjection(singleProjection);
-      timelineSections.push(...split.timelineSections);
+      timelineSections.push(...insertCodeModeAttemptSection(split.timelineSections, attemptInventory));
       inspectorSections.push(
         codeModeProjectionEvidenceSection(singleProjection, 1),
         ...split.inspectorSections,
@@ -880,17 +963,9 @@ function createCodexDetailBuilder(deps) {
           language: 'javascript',
         },
       );
-      presentation = codeModePresentationDescriptor(CODE_MODE_PRESENTATION_VARIANT.SINGLE_TOOL, {
-        label: singleProjection.title,
-        toolName: singleProjection.toolName,
-        declaredToolCount: 1,
-        requestEvidence: singleProjection.requestEvidence,
-        resultAssociation: singleProjection.resultAssociation,
-        hasUnassociatedOutput,
-        collapsedPreview: codeModeSingleRequestCollapsedPreview(singleProjection, declaredProjection.calls[0]),
-      });
     } else if (projections.length > 1) {
       timelineSections.push(...projections);
+      if (attemptInventory) timelineSections.push(attemptInventory);
       timelineSections.push({
         purpose: 'context',
         type: 'code_mode_source',
@@ -899,17 +974,10 @@ function createCodexDetailBuilder(deps) {
         language: 'javascript',
       });
       inspectorSections.push(codeModeProjectionEvidenceSection(projections[0], projections.length));
-      presentation = codeModePresentationDescriptor(CODE_MODE_PRESENTATION_VARIANT.MULTI_TOOL, {
-        label: 'Multiple operations',
-        declaredToolCount: projections.length,
-        requestEvidence: projections[0].requestEvidence,
-        resultAssociation: projections[0].resultAssociation,
-        hasUnassociatedOutput,
-        collapsedPreview: codeModeDeclaredSequenceCollapsedPreview(projections, declaredProjection.calls),
-      });
     } else {
       maybePushCodeSection(timelineSections, 'Command', execSource, 'javascript', 'request');
       if (timelineSections.at(-1)?.type === 'code') timelineSections.at(-1).role = 'command';
+      if (attemptInventory) timelineSections.push(attemptInventory);
     }
 
     if (hasUnassociatedOutput) {
@@ -1152,7 +1220,7 @@ function createCodexDetailBuilder(deps) {
       const raw = session.rawEvents.find((candidate) => candidate.rawId === eventId);
       if (!raw) return null;
       const relatedLogical = session.logicalEvents.find((event) => rawMatchesEvent(raw, event));
-      const sections = filterDetailSections(extractRawSections(raw, relatedLogical, session));
+      const sections = filterDetailSections(extractRawSections(raw, relatedLogical, session, options));
       for (const section of sections) {
         if (section.type === 'raw_json') section.expanded = true;
       }
@@ -1239,6 +1307,7 @@ function createCodexDetailBuilder(deps) {
 
   return {
     buildEventDetail,
+    buildFoldedCodeModePresentation,
     extractLogicalDetailSections,
     extractRawSections,
   };

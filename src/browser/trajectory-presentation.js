@@ -1,6 +1,7 @@
 'use strict';
 
 const { backgroundTerminalLabel } = require('../shared/background-terminal-presentation');
+const i18n = require('../shared/i18n');
 
 const TRAJECTORY_LANES = Object.freeze({
   INPUT: 'input',
@@ -125,7 +126,7 @@ function trajectoryEventPreview(event, locale) {
   const preview = event?.hasSearchHit && event?.snippet
     ? event.snippet
     : event?.preview || event?.snippet || event?.label || '';
-  return compactTrajectoryText(preview);
+  return i18n.messagePreview(event, compactTrajectoryText(preview), locale);
 }
 
 function trajectoryEventType(event, fallback = 'Event', locale) {

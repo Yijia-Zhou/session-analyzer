@@ -4,11 +4,32 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   orderDetailSections,
+  renderAttemptSummary,
   renderInspectorSections,
   renderSection,
   renderSections,
   renderTimelineSections,
 } = require('../src/browser/renderers');
+
+test('attempt lists escape recorded names, arguments and result sources in folded and expanded cards', () => {
+  const name = '<fixture>';
+  const summary = renderAttemptSummary({ names: [{ name, count: 1 }], count: 1, partial: false });
+  assert.match(summary, /1 tool attempt</u);
+  assert.match(summary, /&lt;fixture&gt;/u);
+  const section = renderSection({
+    type: 'tool_attempts', title: 'Tool attempts', groups: [{
+      phase: 'wait', waitIndex: 2, shownCount: 1, listCompleteness: 'complete', nameCompleteness: 'complete',
+      calls: [{ ordinal: 3, name, arguments: { query: '<term>' },
+        result: { sources: [{ type: 'item', id: '<item>' }], metadata: { note: '<note>' } } }],
+    }],
+  });
+  assert.match(section, /Wait 2/u);
+  assert.match(section, /<li value="3">/u);
+  assert.match(section, /query=&quot;&lt;term&gt;&quot;/u);
+  assert.match(section, /&lt;item&gt;/u);
+  assert.match(section, /&lt;note&gt;/u);
+  assert.doesNotMatch(summary + section, /<(fixture|term|item|note)>/u);
+});
 
 test('renderer outputs safe markdown, code, terminal, json, diff, notice, and kv fragments', () => {
   const markdown = renderSection({ type: 'markdown', title: 'Message', html: '<p><strong>safe</strong></p>' });

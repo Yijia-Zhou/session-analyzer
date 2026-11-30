@@ -730,7 +730,7 @@ test('browser Wave 1C M2 temporary reveal makes Main append fall back without in
       await targetPage.route('**/api/sessions/*/events/**', async (route) => {
         const requestUrl = new URL(route.request().url());
         const decodedPath = decodeURIComponent(requestUrl.pathname);
-        if (decodedPath.endsWith(`/events/${operation.id}/detail`)) {
+        if (decodedPath.endsWith(`/events/${operation.id}/detail`) && requestUrl.searchParams.get('view') !== 'folded') {
           const response = await route.fetch();
           const body = await response.json();
           const refs = [...(body.timelineSections || []), ...(body.inspectorSections || [])]

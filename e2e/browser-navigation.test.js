@@ -23,7 +23,7 @@ const {
   switchToProjectScope,
 } = require('./browser-helpers');
 
-async function makeCollaborationNavigationFixture(t, { precedingCount = 12, statusOnly = false, repeatedWait = false, nested = false } = {}) {
+async function makeCollaborationNavigationFixture(t, { precedingCount = 12, statusOnly = false, repeatedWait = false, nested = false, foldedCodeMode = false } = {}) {
   const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'collaboration-navigation-'));
   t.after(() => fsp.rm(home, { recursive: true, force: true }));
   const project = path.join(home, 'repo');
@@ -35,6 +35,12 @@ async function makeCollaborationNavigationFixture(t, { precedingCount = 12, stat
   await writeJsonl(path.join(home, 'sessions', `rollout-${parentId}.jsonl`), [
     { timestamp, type: 'session_meta', payload: { id: parentId, cwd: project } },
     ...Array.from({ length: precedingCount }, (_, i) => message(`Parent navigation context ${i}`)),
+    ...(foldedCodeMode ? ['cached-preview', 'pending-preview'].flatMap((callId) => [
+      { timestamp, type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: callId,
+        input: 'const result = await tools.update_plan({plan: []}); text(result);' } },
+      { timestamp, type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: callId, output: 'Script completed\nOutput:\n{}',
+        internal_chat_message_metadata_passthrough: { cell_id: callId, executed_tool_calls: [{ name: 'update_plan', arguments: { plan: [] } }], tool_calls_complete: true } } },
+    ]) : []),
     { timestamp, type: 'response_item', payload: { type: 'function_call', name: statusOnly ? 'list_agents' : 'wait_agent', call_id: 'wait-nav', arguments: JSON.stringify(statusOnly ? {} : { targets: [childId, otherId, 'missing-agent'], timeout_ms: 1000 }) } },
     { timestamp, type: 'response_item', payload: { type: 'function_call_output', call_id: 'wait-nav', output: JSON.stringify({ status: { [childId]: { completed: 'Child recorded result' }, [otherId]: { completed: 'Other recorded result' }, ...(statusOnly ? { 'missing-agent': 'running', status: 'running' } : {}) } }) } },
     ...(repeatedWait ? [
@@ -59,6 +65,7 @@ async function makeCollaborationNavigationFixture(t, { precedingCount = 12, stat
   const parent = await materializeSessionForIndex(index, index.sessionsById.get(parentId));
   const eventId = parent.logicalEvents.find((event) => event.kind === 'agent_coordination').id;
   return { index, parentId, childId, otherId, eventId,
+    foldedEventIds: parent.logicalEvents.filter((event) => event.kind === 'code_mode_operation').map((event) => event.id),
     repeatedEventId: parent.logicalEvents.find((event) => event.id.endsWith(':wait-nav-again'))?.id,
     sourceEventId: parent.logicalEvents.find((event) => event.layer === 'main').id };
 }
@@ -257,6 +264,61 @@ test('file navigation recovers failed lists, cancels stale requests and searches
   assert.equal(await page.locator('.fileActivityDialog').count(), 0);
 });
 
+for (const locale of ['en', 'zh-CN']) test(`attached thread reading path distinguishes side chat and restores the selected event (${locale})`, async t => {
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'attached-reading-'));
+  t.after(() => fsp.rm(home, { recursive: true, force: true }));
+  const project = path.join(home, 'repo');
+  const id = n => 'aaaaaaaa-0172-4172-8172-' + String(n).padStart(12, '0');
+  const [parent, side, generic, ordinary, orphan, outside, delegated] = [1, 2, 3, 4, 5, 6, 7].map(id);
+  for (const [thread, title, fields] of [
+    [parent, 'Implement a feature', {}],
+    [side, 'Discuss implementation', { forked_from_id: parent, attached_thread: true, thread_source: 'tui_side_chat' }],
+    [generic, 'Explore design', { forked_from_id: parent, attached_thread: true }],
+    [ordinary, 'Ordinary fork', { forked_from_id: parent }],
+    [orphan, 'Review notes', { forked_from_id: outside, attached_thread: true }],
+    [outside, 'Other project', { cwd: path.join(home, 'elsewhere') }],
+    [delegated, 'Delegate notes', { forked_from_id: parent, attached_thread: true,
+      source: { subagent: { thread_spawn: { parent_thread_id: ordinary } } } }],
+  ]) {
+    const rows = [{ type: 'session_meta', payload: { id: thread, cwd: project, history_mode: 'paginated', ...fields } },
+      ...[title, title + ' continuation'].map(message => ({ type: 'event_msg', payload: { type: 'user_message', message } }))];
+    await writeJsonl(path.join(home, 'sessions', 'rollout-2026-11-24T02-00-00-' + thread + '.jsonl'),
+      rows.map((row, ordinal) => ({ timestamp: new Date(Date.UTC(2026, 10, 24, 2, 0, ordinal)).toISOString(), ordinal, ...row })));
+  }
+  const index = await buildIndex({ repoRoot: project, codexHome: home });
+  t.after(() => require('../src/index-resources').disposeIndexResources(index));
+  const { page } = await openApp(t, index, { locale });
+  await page.locator(`[data-session-id="${parent}"]`).click();
+  const selected = page.locator('#timeline .event').nth(1);
+  await selected.click();
+  const eventId = await selected.getAttribute('data-event-id');
+  const nav = page.locator('.sessionReadingRelations');
+  await nav.locator('summary').click();
+  const sideButton = nav.locator(`[data-reading-session="${side}"]`);
+  assert.match(await sideButton.innerText(), locale === 'en' ? /Side Chat · Discuss implementation/ : /旁聊 · Discuss implementation/);
+  assert.match(await nav.locator(`[data-reading-session="${generic}"]`).innerText(),
+    locale === 'en' ? /Attached Thread · Explore design/ : /附属线程 · Explore design/);
+  assert.equal(await nav.locator(`[data-reading-session="${ordinary}"]`).count(), 0);
+  await sideButton.click();
+  await page.waitForFunction(id => document.querySelector('.sessionItem.active')?.dataset.sessionId === id, side);
+  await page.locator('#sessionHeader [data-reading-back]').click();
+  await page.waitForFunction(id => document.querySelector('#timeline .event.selected')?.dataset.eventId === id, eventId);
+  await page.locator(`[data-session-id="${orphan}"]`).click();
+  await page.waitForFunction(id => document.querySelector('.sessionReadingRelations')?.textContent.includes(id), outside);
+  const recordedParentLabel = locale === 'en' ? 'Recorded parent' : '已记录的父会话';
+  assert.ok((await nav.textContent()).includes(`${await nav.locator('[aria-current="page"]').innerText()} · ${recordedParentLabel} · ${outside}`));
+  assert.equal(await nav.locator('[data-reading-session]').count(), 0);
+  assert.equal(index.sessionsById.has(outside), false);
+  await page.locator(`[data-session-id="${parent}"]`).click();
+  await nav.locator('summary').click();
+  await nav.locator(`[data-reading-session="${delegated}"]`).click();
+  assert.match(await nav.locator(`[data-reading-session="${parent}"]`).innerText(),
+    locale === 'en' ? /Attachment parent · Implement a feature/ : /附属关系父会话 · Implement a feature/);
+  assert.match(await nav.locator(`[data-reading-session="${ordinary}"]`).innerText(), /Ordinary fork/);
+  const attachedParentLabel = await nav.locator(`[data-reading-session="${parent}"]`).innerText();
+  assert.ok((await nav.textContent()).includes(`${await nav.locator('[aria-current="page"]').innerText()} · ${attachedParentLabel}`));
+});
+
 test('session reading paths open siblings and resume a previously visited event with return', async (t) => {
   const { index, parentId, childId, otherId, eventId } = await makeCollaborationNavigationFixture(t);
   const { page } = await openApp(t, index, { locale: 'en' });
@@ -416,6 +478,62 @@ test('collaboration return rebases hidden search expansion after sorting', async
   assert.equal(await page.locator('[data-reading-back]').count(), 0);
   await fillSearch(page, '');
   await page.waitForSelector(`#timeline .event[data-event-id="${eventId}"].hiddenByProfile`, { state: 'attached' });
+});
+
+test('collaboration Back settles cached and pending folded Code Mode previews before restoring focus', async (t) => {
+  const { index, parentId, childId, eventId, foldedEventIds } =
+    await makeCollaborationNavigationFixture(t, { precedingCount: 48, foldedCodeMode: true });
+  assert.equal(foldedEventIds.length, 2);
+  const eventPath = (id) => `/api/sessions/${parentId}/events/${encodeURIComponent(id)}/detail`;
+  const [cachedPath, pendingPath] = foldedEventIds.map(eventPath);
+  const departureGate = deferred();
+  const returnGate = deferred();
+  const profile = { id: 'custom:folded-reading-return', name: 'Folded reading return',
+    rules: { fallback: 'collapsed', kindStates: { agent_coordination: 'expanded' }, conditions: [] } };
+  let returning = false;
+  const { page, requestedUrls } = await openApp(t, index, {
+    locale: 'en',
+    localStorage: { 'sessionAnalyzer.customProfiles': JSON.stringify([profile]), 'sessionAnalyzer.profile': profile.id },
+    beforeGoto: (page) => page.route('**/events/*/detail?*', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get('view') === 'folded') {
+        if (returning && [cachedPath, pendingPath].includes(url.pathname)) await returnGate.promise;
+        else if (url.pathname === pendingPath) await departureGate.promise;
+      }
+      await route.continue();
+    }),
+  });
+  try {
+    await page.locator(`[data-session-id="${parentId}"]`).click();
+    const actionCard = page.locator(`#timeline [data-event-id="${eventId}"]`);
+    const pendingStarted = page.waitForRequest(request => new URL(request.url()).pathname === pendingPath);
+    await actionCard.scrollIntoViewIfNeeded();
+    const preview = (id) => page.locator(`#timeline [data-event-id="${id}"] .codeModeCollapsedPreview`);
+    await preview(foldedEventIds[0]).waitFor();
+    await pendingStarted;
+    const origin = actionCard.locator(`[data-open-collaboration-session="${childId}"]`).first();
+    await origin.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#timeline')?.textContent.includes('Child own work'));
+    departureGate.resolve();
+    returning = true;
+    const start = requestedUrls.length;
+    const returnReads = [cachedPath, pendingPath].map(path => page.waitForRequest(request => new URL(request.url()).pathname === path));
+    await page.locator('#sessionHeader [data-reading-back]').click();
+    await Promise.all(returnReads);
+    assert.equal(await origin.evaluate((node) => node === document.activeElement), false);
+    returnGate.resolve();
+    await page.waitForFunction((id) => document.activeElement?.dataset.openCollaborationSession === id, childId);
+    for (const id of foldedEventIds) await preview(id).waitFor();
+    await page.waitForLoadState('networkidle');
+    assert.equal(await origin.evaluate((node) => node === document.activeElement), true);
+    for (const path of [cachedPath, pendingPath]) {
+      const reads = requestedUrls.slice(start).filter(url => url.startsWith(path + '?'));
+      assert.deepEqual(reads.map(url => new URLSearchParams(url.split('?')[1]).get('view')), ['folded']);
+    }
+  } finally {
+    departureGate.resolve();
+    returnGate.resolve();
+  }
 });
 
 test('collaboration failed paginated return retries the complete saved position', async (t) => {

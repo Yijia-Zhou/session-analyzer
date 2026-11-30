@@ -41,6 +41,7 @@ const {
   validateProjectQueryStoreForCommit,
 } = require('./project-query-store');
 const {
+  deferToolAttemptSections,
   sanitizeStructuredLogicalDetailDto,
   validateLogicalDetailEnvelope,
   validateStructuredLogicalDetailDto,
@@ -1733,6 +1734,7 @@ async function buildEventDetailForSessionOwned(index, session, eventId, layer, o
   const sessionSourceKind = validateCanonicalSessionShape(session, indexKind);
   const requestedLayer = layer === undefined ? 'main' : layer;
   let selectedLogicalEvent = null;
+  let rawById;
   if (requestedLayer === 'raw') {
     const raw = session.rawEvents.find((candidate) => candidate.rawId === eventId);
     if (!raw) return null;
@@ -1744,7 +1746,7 @@ async function buildEventDetailForSessionOwned(index, session, eventId, layer, o
     if (!event) return null;
     selectedLogicalEvent = event;
     validateCanonicalLogicalEventShape(event, sessionSourceKind);
-    validateLogicalEventRawReferences(session, event, sessionSourceKind);
+    rawById = validateLogicalEventRawReferences(session, event, sessionSourceKind);
   }
   const adapter = adapterForSession(session);
   if (adapter.kind !== indexKind) {
@@ -1752,10 +1754,15 @@ async function buildEventDetailForSessionOwned(index, session, eventId, layer, o
     error.code = 'SOURCE_OWNERSHIP_MISMATCH';
     throw error;
   }
+  if (options.foldedCodeMode) {
+    return indexKind === SOURCE_KIND.CODEX && requestedLayer === 'main' && selectedLogicalEvent?.kind === 'code_mode_operation'
+      ? codex.buildFoldedCodeModePresentation(index, session, selectedLogicalEvent, rawById, options) : null;
+  }
   const detail = await adapter.buildEventDetail(index, session, eventId, layer, options);
   if (requestedLayer === 'raw') return detailNavigation(session, detail, options.locale);
 
-  const conformed = conformStructuredLogicalDetail(detail, selectedLogicalEvent, {
+  const attempts = indexKind === SOURCE_KIND.CODEX && detail ? deferToolAttemptSections(detail) : null;
+  const conformed = conformStructuredLogicalDetail(attempts?.body || detail, selectedLogicalEvent, {
     layer: requestedLayer,
   });
   const navigable = collaborationNavigation(
@@ -1772,8 +1779,9 @@ async function buildEventDetailForSessionOwned(index, session, eventId, layer, o
     inspected = { ...inspected, inspectorSections: [configuration, ...inspected.inspectorSections] };
   }
   const linked = detailNavigation(session, inspected, options.locale);
-  validateStructuredLogicalDetailDto(linked);
-  return linked;
+  const result = attempts ? attempts.restore(linked) : linked;
+  validateStructuredLogicalDetailDto(result);
+  return result;
 }
 
 function conformStructuredLogicalDetail(detail, selectedLogicalEvent, options = {}) {
@@ -1800,6 +1808,7 @@ function validateLogicalEventRawReferences(session, event, expectedSourceKind) {
     }
     validateCanonicalRawEventShape(raw, expectedSourceKind);
   }
+  return rawById;
 }
 
 async function readImagePreviewForSession(index, session, eventId, previewId, options = {}) {

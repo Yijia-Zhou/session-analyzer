@@ -69,6 +69,15 @@ function sessionConfiguration(session) {
   const owned = raw => !raw.subagentInherited && session._forkSegmentsByRawId?.get(raw.rawId) !== 'inherited_context';
   // Retain excluded rows as discontinuities; filtering before walking could bridge inherited history.
   const ownership = buildRawTurnOwnershipIndex(session.rawEvents.filter(owned));
+  const deliveryMirrors = new Map();
+  for (const event of session.logicalEvents) {
+    if (!event.deliveredAssistantMessage) continue;
+    for (const ref of event.rawRefs) {
+      if (ref.sourceRecordType === 'event_msg' && ref.sourceEventType === 'item_completed') {
+        deliveryMirrors.set(ref.rawId, event.turnId);
+      }
+    }
+  }
   const locations = new Map();
   for (const raw of session.rawEvents) {
     const key = JSON.stringify([raw.source.file.replace(/\\/g, '/'), raw.source.line]);
@@ -116,6 +125,13 @@ function sessionConfiguration(session) {
       closeTurn(raw, 'ownership_gap'); close('thread_settings', raw, 'ownership_gap');
       owner = ''; ownerRef = null; ownershipBroken = true;
       byRawId.set(raw.rawId, []);
+      continue;
+    }
+    if (raw.turnId && raw.turnId !== owner
+        && (raw.deliveredAssistantMessage || deliveryMirrors.get(raw.rawId) === raw.turnId)) {
+      // A retained message from another turn cannot close the active
+      // configuration interval or inherit that turn's model and effort.
+      byRawId.set(raw.rawId, active.thread_settings === null ? [] : [active.thread_settings]);
       continue;
     }
     const assigned = ownership.byRawId.get(raw.rawId);

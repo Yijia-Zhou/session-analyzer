@@ -177,6 +177,88 @@ test('logical detail validates purpose independently from renderer type and titl
   assert.equal(validateLogicalDetailSection(resultPatch), resultPatch);
 });
 
+test('tool-attempt detail contract preserves phase gaps separately from scan omissions', () => {
+  const section = {
+    purpose: 'result',
+    type: 'tool_attempts',
+    title: 'Tool attempts',
+    groups: [{
+      phase: 'exec',
+      availability: 'partial',
+      listCompleteness: 'partial',
+      nameCompleteness: 'partial',
+      recordedCount: 1,
+      shownCount: 1,
+      calls: [{
+        ordinal: 1,
+        name: 'fixture_tool',
+        nameCompleteness: 'complete',
+        arguments: {},
+        argumentCompleteness: 'complete',
+      }],
+    }],
+    phasesWithoutInventory: 2,
+    uninspectedPhases: 3,
+  };
+  assert.equal(validateLogicalDetailSection(section), section);
+  assert.throws(
+    () => validateLogicalDetailSection({ ...section, phasesWithoutInventory: -1 }),
+    (error) => error.code === 'LOGICAL_DETAIL_CONTRACT_VIOLATION'
+      && /phasesWithoutInventory/.test(error.message),
+  );
+  const call = section.groups[0].calls[0];
+  call.argumentCompleteness = 'truncated';
+  for (const args of [null, 42, {}, { originalBytes: 8, maxBytes: -1 }, { originalBytes: 8, maxBytes: 4, omittedCalls: '2' }]) {
+    call.arguments = args;
+    assert.throws(() => validateLogicalDetailSection(section), { code: 'LOGICAL_DETAIL_CONTRACT_VIOLATION' });
+  }
+  call.arguments = { originalBytes: 8, maxBytes: 4 };
+  assert.equal(validateLogicalDetailSection(section), section);
+});
+
+test('tool-attempt sanitizer preserves structural tokens but bounds same-key payload values', () => {
+  const dto = detailDto({
+    timelineSections: [{
+      purpose: 'result',
+      type: 'tool_attempts',
+      title: 'Tool attempts',
+      groups: [{
+        phase: 'wait',
+        waitIndex: 1,
+        availability: 'partial',
+        listCompleteness: 'partial',
+        nameCompleteness: 'partial',
+        recordedCount: 1,
+        shownCount: 1,
+        calls: [{
+          ordinal: 1,
+          name: 'fixture_tool',
+          nameCompleteness: 'truncated',
+          arguments: { type: 'argument-type', purpose: 'argument-purpose', payload: 'x'.repeat(100) },
+          argumentCompleteness: 'complete',
+          result: { metadata: { type: 'metadata-type', purpose: 'metadata-purpose', payload: 'y'.repeat(100) } },
+        }],
+      }],
+    }],
+    inspectorSections: [],
+  });
+  const sanitized = sanitizeStructuredLogicalDetailDto(dto, {
+    maxStringChars: 8,
+    maxTotalStringChars: 8,
+  });
+  const group = sanitized.timelineSections[0].groups[0];
+  const call = group.calls[0];
+  assert.equal(group.phase, 'wait');
+  assert.equal(group.availability, 'partial');
+  assert.equal(group.listCompleteness, 'partial');
+  assert.equal(call.nameCompleteness, 'truncated');
+  assert.equal(call.argumentCompleteness, 'complete');
+  assert.notEqual(call.arguments.type, 'argument-type');
+  assert.notEqual(call.arguments.purpose, 'argument-purpose');
+  assert.notEqual(call.result.metadata.type, 'metadata-type');
+  assert.notEqual(call.result.metadata.purpose, 'metadata-purpose');
+});
+
 test('KV metadata facts use a closed semantic vocabulary', () => {
   const section = {
     purpose: 'context',

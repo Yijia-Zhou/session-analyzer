@@ -60,15 +60,22 @@ function createCodexSearch(deps = {}) {
         );
       },
       contextMap: deps.codeModePresentationContextMap,
-      factsForEvent(session, eventId) {
-        const codeMode = deps.codeModePresentationFactsForEvent?.(session, eventId);
+      factsForEvent(session, eventId, event) {
+        const codeMode = deps.codeModePresentationFactsForEvent?.(session, eventId, event);
         const backgroundTerminal = deps.backgroundTerminalFactsForEvent
           ? deps.backgroundTerminalFactsForEvent(session, eventId)
           : session?.presentationIndexes?.backgroundTerminalRequests?.get(eventId);
-        return backgroundTerminal ? { ...codeMode, backgroundTerminal: { ...backgroundTerminal } } : codeMode;
+        const delivery = event?.deliveredAssistantMessage;
+        const hasDeliveredExcerpt = delivery?.complete === false && Boolean(delivery.excerpt?.trim());
+        if (!backgroundTerminal && !hasDeliveredExcerpt) return codeMode;
+        return {
+          ...codeMode,
+          ...(backgroundTerminal ? { backgroundTerminal: { ...backgroundTerminal } } : {}),
+          ...(hasDeliveredExcerpt ? { hasDeliveredExcerpt: true } : {}),
+        };
       },
       projectRowFacts(session, event) {
-        const fact = deps.codeModePresentationFactsForEvent?.(session, event.id)?.codeModeDeclaredRequests;
+        const fact = deps.codeModePresentationFactsForEvent?.(session, event.id, event)?.codeModeDeclaredRequests;
         const declaredRequestNames = [...(fact?.toolNames || [])].filter((request) => (
           deps.codeModeRequestMatches?.(event, session, request)
         ));

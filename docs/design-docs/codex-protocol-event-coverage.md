@@ -2,6 +2,16 @@
 
 ## 0.163–0.172 investigation / 兼容性调查
 
+A retained delivery's nested turn identifies the send. A late receipt keeps that origin while the active turn's pending tools and configuration continue. Adjacent legacy and delivered messages with explicitly different turns keep distinct Main events and Raw references. Older mirrors without an explicit turn retain the existing pairing rules. / 交付记录内的回合标识指向发送操作。迟到回执仍归属于发送回合，当前回合的待完成工具和配置区间继续有效。相邻的旧式消息与交付消息若显式记录了不同回合，则各自保留 Main 事件和 Raw 引用。缺少显式回合的旧镜像沿用原配对规则。
+
+For imported history, an immediately following typed assistant completion can corroborate the delivery when its explicit thread, turn, unique message ID and content agree. The message then retains both physical references. The pinned writer's confirmed-send path persists one retained event. / 对导入的历史，紧随其后的 typed 助手完成记录若有相符的显式线程、回合、唯一消息 ID 和内容，可作为同一次交付的镜像。消息保留两条物理引用。固定版本 writer 的已确认发送路径持久化一条交付记录。
+
+A typed completion without a thread ID keeps its own Raw reference even within the delivery's turn. / 即使处于交付消息所属的同一回合，缺少线程 ID 的 typed 完成记录也独立保留其 Raw 引用。
+
+A `DeliveredAssistantMessage` is encoded as a single assistant output part on a `response_item` with the host's root delivery marker, input acceptance order and nested turn identity. A complete marker takes its body from that part. An incomplete marker carries its retained excerpt in the suffix, while the part holds the compatibility placeholder. The message retains its physical Raw reference and one Main owner. Ordinary assistant text and async questions keep their existing meaning. [Writer and recovery](../research/codex-0172/messages.md) / `DeliveredAssistantMessage` 写为含一个助手输出片段的 `response_item`，包含宿主写入的顶层交付标记、输入接纳顺序和嵌套回合身份。完整交付的正文来自该输出片段；部分交付的节选来自标记后缀，片段内存放兼容占位文本。消息在 Main 中只有一个归属，并保留物理 Raw 引用。普通助手回复和异步问题沿用原有语义。
+
+An optional `attachedThread` comes from the first physical row of a named rollout whose thread identity matches its session header and whose `attached_thread` flag is true. Only a distinct declared fork ID supplies a navigation target. Paginated history with that target and the exact `tui_side_chat` source qualifies for the Side Chat label. In a selected revert chain, owned headers must agree. Inherited headers and bootstrap message text supply no attachment. History context carries the fact alongside existing snapshot-scoped fork references. / 标准命名的 rollout 首行会话头与物理线程身份一致、且 `attached_thread` 为真时，投影可选的 `attachedThread`。导航目标取自声明的、与自身不同的分叉父级 ID。在此基础上，分页历史还须具有精确的 `tui_side_chat` 来源才能标为旁聊。选中的回退链中，本线程自己的会话头须一致。继承的会话头和引导正文不能证明附属关系。History context 同时给出该事实和现有快照范围内的分叉引用。
+
 The [pinned audit and decision matrix](codex-0163-0172-audit.md) compares 0.162.1 with 0.172.0 and includes actual local writer and synthetic reader controls. At the candidate, `tool_calls_complete` can remain true when arguments are truncated. It describes the ordered call inventory; each argument needs its own truncation evidence. The implementation proposals have separate acceptance units. / [固定版本审计与决策矩阵](codex-0163-0172-audit.md)比较两个端点，并提供实际本地 writer 与合成 reader 对照。在候选版本，参数截断时 tool_calls_complete 仍可为真；它描述有序调用清单，参数完整性需另查。适配提案分别验收。
 
 ### Implemented reader decisions / 已实施的读取决策

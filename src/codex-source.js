@@ -16,6 +16,7 @@ const { factsFromRecord, targetFromRecord, isTransientRealtimeRecord } = require
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { projectSearchJson } = require('./search-json');
 const { redactEmbeddedDataUrls } = require('./shared/logical-detail-sanitizer');
+const { deliveredAssistantMessageFromRecord } = require('./codex-delivered-message');
 
 const OPAQUE_SEARCH_KEYS = new Set([
   'signature', 'thought_signature', 'thoughtSignature', 'encrypted_content', 'encryptedContent',
@@ -244,6 +245,14 @@ function createCodexRawParser(deps) {
       rawIndex: lineNumber,
     };
 
+    const deliveredAssistantMessage = deliveredAssistantMessageFromRecord(record);
+    if (deliveredAssistantMessage) {
+      raw.deliveredAssistantMessage = deliveredAssistantMessage;
+      // The 0.172 wire shape keeps the retained turn in the nested passthrough
+      // object rather than the ordinary response-item turn_id field.
+      raw.turnId = deliveredAssistantMessage.turnId;
+    }
+
     const attachmentSummary = sourceAttachmentSummary || summarizeCodexAttachments(payload);
     const foreignCompletedItem = recordType === 'event_msg' && payloadType === 'item_completed'
       && payload.thread_id != null && payload.thread_id !== sessionId;
@@ -320,7 +329,9 @@ function createCodexRawParser(deps) {
       if (payloadType === 'message') {
         raw.messageText = extractContentText(payload.content);
         raw.preview = truncate(raw.messageText || payload.role || 'message');
-        raw.searchText = raw.messageText;
+        raw.searchText = deliveredAssistantMessage?.complete === false
+          ? [raw.messageText, deliveredAssistantMessage.excerpt].filter(Boolean).join('\n')
+          : raw.messageText;
         return finishRaw();
       }
       if (payloadType === 'reasoning') {

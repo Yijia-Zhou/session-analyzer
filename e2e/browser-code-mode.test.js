@@ -6,6 +6,7 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { buildEventDetailForSession } = require('../src/source-adapters');
 const {
   buildIndex: buildResidentCodexIndex,
   buildSourceBackedIndex: buildIndex,
@@ -14,6 +15,7 @@ const {
 
 const {
   repoRoot,
+  deferred,
   materializeIndexedSession,
   openApp,
   switchHiddenLocale,
@@ -26,6 +28,7 @@ const {
   makeCodeModeCodexHome,
   makeContextCodeModeCodexHome,
   makeCodeModeSearchPreviewCodexHome,
+  openWave1bM2App,
 } = require('./browser-helpers');
 
 async function captureTerminalPresentation(page, name) {
@@ -113,6 +116,66 @@ async function makeSingleLineRawCodeModeCodexHome(t) {
   await fsp.writeFile(file, rows.map((row) => JSON.stringify(row)).join('\n') + '\n', 'utf8');
   t.after(() => fsp.rm(codexHome, { recursive: true, force: true }));
   return { codexHome, repoRoot: rawRepoRoot };
+}
+
+async function makeExecutionInventoryCodeModeCodexHome(t, { earlierMessages = 0, attemptArguments = { note: 'long argument '.repeat(12) } } = {}) {
+  const codexHome = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-analyzer-browser-code-mode-inventory-'));
+  const inventoryRepoRoot = path.join(codexHome, 'repo');
+  const sessionId = 'c1c1c1c1-c1c1-41c1-81c1-c1c1c1c1c1c1';
+  const dir = path.join(codexHome, 'sessions', '2026', '11', '26');
+  const file = path.join(dir, `rollout-2026-11-26T09-00-00-${sessionId}.jsonl`);
+  const source = "const declared = await tools.update_plan({ explanation: 'declared request', plan: [] }); text(declared);";
+  const rows = [
+    { timestamp: '2026-11-26T01:00:00.000Z', type: 'session_meta', payload: { id: sessionId, cwd: inventoryRepoRoot } },
+    ...Array.from({ length: earlierMessages }, (_, index) => ({
+      timestamp: new Date(Date.parse('2026-11-26T01:00:00Z') + index + 1).toISOString(),
+      type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `Earlier message ${index}` }] },
+    })),
+    { timestamp: '2026-11-26T01:00:01.000Z', type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Inspect recorded Code Mode attempts.' }] } },
+    { timestamp: '2026-11-26T01:00:02.000Z', type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'exec-browser-inventory', turn_id: 'turn-browser-inventory', input: source } },
+    { timestamp: '2026-11-26T01:00:03.000Z', type: 'response_item', payload: {
+      type: 'custom_tool_call_output', call_id: 'exec-browser-inventory', turn_id: 'turn-browser-inventory',
+      output: 'Script completed\nOutput:\n{"ok":true}',
+      internal_chat_message_metadata_passthrough: {
+        cell_id: 'exec-browser-inventory',
+        executed_tool_calls: [
+          {
+            name: '\r\nupdate_plan', arguments: { _codex_executed_tool_call_truncated: { original_bytes: 2, max_bytes: 4000, omitted_calls: 2 } },
+            tool_result_sources: [
+              { type: 'resource_link', id: 'browser-result-1' },
+              { type: 'resource_link', id: 'A  B' },
+              { type: 'resource_link', id: 'A B' },
+              { type: 'parse_failed', id: '' },
+            ],
+            tool_result_metadata: { isError: false, note: 'host-recorded result evidence' },
+          },
+          { name: 'read  note', arguments: attemptArguments,
+            tool_result_metadata: 'omitted_due_to_size_limit (overage_bytes=9)' },
+        ],
+        tool_calls_complete: true,
+      },
+    } },
+    { timestamp: '2026-11-26T01:00:04.000Z', type: 'response_item', payload: {
+      type: 'custom_tool_call', name: 'exec', call_id: 'weekly-export', turn_id: 'turn-browser-inventory',
+      input: 'const report = await tools.inspect_export({name:"weekly"}); text(report);',
+    } },
+    { timestamp: '2026-11-26T01:00:05.000Z', type: 'response_item', payload: {
+      type: 'custom_tool_call_output', call_id: 'weekly-export', turn_id: 'turn-browser-inventory',
+      output: [{ type: 'input_text', text: 'Script completed\nOutput:' }, { type: 'input_text', text: 'weekly.csv' }],
+      internal_chat_message_metadata_passthrough: {
+        cell_id: 'weekly-export', tool_calls_complete: true,
+        executed_tool_calls: [
+          { name: 'inspect_export', arguments: { name: 'weekly', path: 'a  b.txt' } },
+          { name: 'inspect_export', arguments: { _codex_executed_tool_call_truncated: { original_bytes: 8000, max_bytes: 4096 } } },
+        ],
+      },
+    } },
+  ];
+  await fsp.mkdir(inventoryRepoRoot, { recursive: true });
+  await fsp.mkdir(dir, { recursive: true });
+  await fsp.writeFile(file, `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8');
+  t.after(() => fsp.rm(codexHome, { recursive: true, force: true }));
+  return { codexHome, repoRoot: inventoryRepoRoot, sessionId };
 }
 
 async function makeAdaptiveCodeModeCodexHome(t) {
@@ -462,6 +525,263 @@ test('browser single-tool Code Mode keeps native request and operation output pr
   }
 });
 
+test('browser Code Mode shows declared source and readable recorded attempts without changing Main cards', async (t) => {
+  const fixture = await makeExecutionInventoryCodeModeCodexHome(t);
+  const index = await buildIndex({ repoRoot: fixture.repoRoot, codexHome: fixture.codexHome });
+  const session = await materializeIndexedSession(index, fixture.sessionId);
+  const [operation, weekly] = session.logicalEvents.filter((event) => event.kind === 'code_mode_operation');
+  assert.ok(operation && weekly);
+
+  async function inspectInventoryInLocale(locale) {
+    const { page } = await openWave1bM2App(t, index, { locale });
+    const cards = page.locator('#timeline .event[data-event-id]');
+    const initialCardCount = await cards.count();
+    assert.equal(initialCardCount, 3, 'the user message and two operations should be the only Main cards');
+    const event = page.locator(`#timeline .event[data-event-id="${operation.id}"]`);
+    assert.equal(await event.count(), 1);
+    const zh = locale === 'zh-CN';
+    const partialSummary = event.locator('.attemptSummary');
+    assert.match(await partialSummary.innerText(), zh ? /已记录 2 次尝试 · 部分记录/u : /2 recorded attempts · partial record/u);
+    assert.doesNotMatch(await partialSummary.innerText(), /long argument|browser-result-1/u);
+    assert.match(await partialSummary.innerText(), /read  note/u);
+    const shownNames = partialSummary.locator('.attemptSummaryNames code');
+    assert.deepEqual(await shownNames.allInnerTexts(), ['"\\r\\nupdate_plan"', 'read  note']);
+    const nameRects = await shownNames.evaluateAll(nodes => nodes.map(node => [...node.getClientRects()]
+      .filter(rect => rect.width > 0 && rect.height > 0)
+      .map(({ top, bottom }) => ({ top, bottom }))));
+    assert.ok(nameRects.every(rects => rects.length > 0), 'both names have visible text fragments');
+    const fragments = nameRects.flat();
+    assert.ok(Math.max(...fragments.map(r => r.top)) < Math.min(...fragments.map(r => r.bottom)),
+      `all folded name fragments must share a line: ${JSON.stringify(nameRects)}`);
+    const weeklyCard = page.locator(`#timeline .event[data-event-id="${weekly.id}"]`);
+    const weeklySummary = weeklyCard.locator('.attemptSummary');
+    assert.match(await weeklySummary.innerText(), /inspect_export ×2/u);
+    await weeklySummary.focus();
+    await weeklySummary.press(zh ? 'Space' : 'Enter');
+    const weeklyList = weeklyCard.locator('.toolAttempts');
+    await weeklyList.waitFor();
+    const entries = weeklyList.locator('ol > li');
+    assert.equal(await entries.count(), 2);
+    assert.equal(await entries.first().locator('code.toolAttemptArguments').innerText(), 'name="weekly", path="a  b.txt"');
+    assert.match(await entries.last().innerText(), /8,000/u);
+    assert.doesNotMatch(await entries.last().innerText(), /4,096/u);
+    assert.equal(await weeklyList.locator('.toolAttemptBatch > p').count(), 1);
+    const sections = await weeklyCard.locator('.eventBody > .eventSection').allInnerTexts();
+    assert.ok(sections.findIndex(text => text.includes('const report')) >= 0);
+    const attemptsIndex = sections.findIndex(text => text.includes('8,000'));
+    assert.ok(sections.findIndex(text => text.includes('const report')) < attemptsIndex);
+    assert.ok(sections.findIndex(text => text.includes('weekly.csv')) > attemptsIndex);
+    assert.equal(await weeklyCard.locator('.eventToggle').evaluate(el => el === document.activeElement), true);
+
+    await event.locator('.eventKind').click();
+    await waitForDetailView(page, 'inspector');
+    await page.waitForSelector('#detail .inspectorDetailBody');
+    const source = page.locator('#detail .codeModeSource');
+    assert.equal(await source.count(), 1, `${locale}: declared source is available on the expanded surface`);
+    assert.match(await source.textContent(), /tools\.update_plan/u);
+
+    const attempts = page.locator('#detail .toolAttempts');
+    await attempts.waitFor();
+    const attemptsText = await attempts.innerText();
+    assert.match(attemptsText, zh ? /记录上限省略了 2 次尝试/u : /2 attempts omitted by recorded limit/u);
+    assert.match(attemptsText, /resource_link · browser-result-1/u);
+    assert.deepEqual(await attempts.locator('.toolAttemptSource').allInnerTexts(), [
+      'resource_link · browser-result-1', 'resource_link · A  B', 'resource_link · A B',
+    ]);
+    assert.doesNotMatch(attemptsText, /parse_failed/u);
+    assert.match(attemptsText, /4,000/u);
+    assert.match(attemptsText, /read  note/u);
+    assert.equal(await attempts.locator('.toolAttemptName').first().textContent(), '\r\nupdate_plan');
+    assert.match(attemptsText, zh ? /记录时因大小超限省略了结果元数据/u : /Result metadata omitted by the recorded size limit/u);
+    await attempts.evaluate(el => { el.style.maxWidth = '220px'; });
+    assert.equal(await attempts.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+    const disclosure = event.locator('.toolAttempts summary').filter({ hasText: zh ? '查看参数' : 'View arguments' });
+    await disclosure.focus();
+    await disclosure.press('Enter');
+    assert.equal(await event.locator('.toolAttempts details[open] pre').innerText(), JSON.stringify({ note: 'long argument '.repeat(12) }, null, 2));
+    assert.doesNotMatch(attemptsText, /cellId|rawId|inventoryCompleteness/u);
+    assert.equal(await cards.count(), initialCardCount, `${locale}: opening the inspector must not add or remove Main cards`);
+    await page.locator('#mainPresentationControl [data-main-presentation="trajectory"]').click();
+    await page.locator('.trajectoryPresentation').waitFor();
+    for (const group of await page.locator('.trajectoryToolGroup:not([open]) > summary').all()) await group.click();
+    const trajectoryCard = page.locator(`#timeline [data-trajectory-event-id="${weekly.id}"]`);
+    await trajectoryCard.click();
+    const inlineArgs = page.locator('#detail code.toolAttemptArguments');
+    await inlineArgs.waitFor();
+    assert.equal(await inlineArgs.innerText(), 'name="weekly", path="a  b.txt"');
+    assert.equal(await page.locator('#detail .toolAttempts').count(), 1);
+    await page.locator('#detail [data-detail-action="raw"]').click();
+    await waitForDetailView(page, 'rawRefs');
+    await page.locator('#detail .rawRefsView pre').first().waitFor();
+    const raw = page.locator('#detail .rawRefsView');
+    assert.match(await raw.textContent(), /weekly-export/u);
+  }
+
+  await inspectInventoryInLocale('en');
+  await inspectInventoryInLocale('zh-CN');
+});
+
+test('keyboard focus stays on the next attempt summary when the previous card finishes loading', async (t) => {
+  const fixture = await makeExecutionInventoryCodeModeCodexHome(t);
+  const index = await buildIndex({ repoRoot: fixture.repoRoot, codexHome: fixture.codexHome });
+  const session = await materializeIndexedSession(index, fixture.sessionId);
+  const [first, second] = session.logicalEvents.filter((event) => event.kind === 'code_mode_operation');
+  const releaseFull = deferred();
+  const { page } = await openApp(t, index, {
+    locale: 'en',
+    beforeGoto: (page) => page.route('**/api/sessions/*/events/*/detail?*', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith(`/events/${encodeURIComponent(first.id)}/detail`) && !url.searchParams.has('view')) {
+        await releaseFull.promise;
+      }
+      await route.continue();
+    }),
+  });
+  const firstCard = page.locator(`#timeline .event[data-event-id="${first.id}"]`);
+  const secondCard = page.locator(`#timeline .event[data-event-id="${second.id}"]`);
+  const secondSummary = secondCard.locator('.attemptSummary');
+  await firstCard.locator('.codeModeCollapsedPreview').waitFor();
+  await secondCard.locator('.codeModeCollapsedPreview').waitFor();
+  try {
+    await firstCard.locator('.attemptSummary').press('Enter');
+    await firstCard.locator('.eventBody .notice').waitFor();
+    for (let tab = 0; tab < 6 && !await secondSummary.evaluate(node => node === document.activeElement); tab += 1) {
+      await page.keyboard.press('Tab');
+    }
+    assert.equal(await secondSummary.evaluate(node => node === document.activeElement), true);
+    releaseFull.resolve();
+    await firstCard.locator('.toolAttempts').waitFor();
+    assert.equal(await secondSummary.evaluate(node => node === document.activeElement), true);
+    await page.keyboard.press('Enter');
+    await secondCard.locator('code.toolAttemptArguments').waitFor();
+    assert.equal(await secondCard.locator('code.toolAttemptArguments').innerText(), 'name="weekly", path="a  b.txt"');
+  } finally {
+    releaseFull.resolve();
+  }
+});
+
+test('a late sibling preview preserves open tool attempts and the current keyboard focus', async (t) => {
+  const attemptArguments = Object.fromEntries(Array.from({ length: 90 }, (_, i) => [`argument_${i}`, i]));
+  const fixture = await makeExecutionInventoryCodeModeCodexHome(t, { attemptArguments });
+  const index = await buildIndex({ repoRoot: fixture.repoRoot, codexHome: fixture.codexHome });
+  const session = await materializeIndexedSession(index, fixture.sessionId);
+  const [first, second] = session.logicalEvents.filter(event => event.kind === 'code_mode_operation');
+  for (const focus of ['arguments', 'metadata', 'closed arguments', 'argument text', 'collapse button', 'other card']) {
+    await t.test(focus, async t => {
+      const releasePreview = deferred();
+      const { page } = await openWave1bM2App(t, index, {
+        locale: 'en',
+        serverOptions: {
+          async buildEventDetail(index, session, id, layer, options) {
+            if (id === second.id && options.foldedCodeMode) await releasePreview.promise;
+            return buildEventDetailForSession(index, session, id, layer, options);
+          },
+        },
+      });
+      try {
+        if (focus === 'argument text') await page.setViewportSize({ width: 1000, height: 400 });
+        const card = page.locator(`#timeline .event[data-event-id="${first.id}"]`);
+        const sibling = page.locator(`#timeline .event[data-event-id="${second.id}"]`);
+        await card.locator('.codeModeCollapsedPreview').waitFor();
+        await card.locator('.attemptSummary').press('Enter');
+        const summaries = card.locator('.toolAttempts details > summary');
+        const args = summaries.filter({ hasText: 'View arguments' });
+        const metadata = summaries.filter({ hasText: 'Result metadata' });
+        const pre = args.locator('..').locator('pre');
+        await metadata.press('Enter');
+        await args.press('Enter');
+        if (focus === 'closed arguments') await args.press('Enter');
+        const target = {
+          arguments: args,
+          metadata,
+          'closed arguments': args,
+          'argument text': pre,
+          'collapse button': card.locator('.eventCollapseBtn'),
+          'other card': sibling.locator('.attemptSummary'),
+        }[focus];
+        if (focus === 'argument text') {
+          await args.press('Tab');
+          assert.equal(await pre.evaluate(node => node === document.activeElement), true);
+          assert.equal(await pre.evaluate(node => { node.scrollTop = 64; return node.scrollTop; }), 64);
+        } else {
+          await target.focus();
+        }
+        releasePreview.resolve();
+        await sibling.locator('.codeModeCollapsedPreview').waitFor();
+        assert.equal(await args.evaluate(node => node.parentElement.open), focus !== 'closed arguments');
+        assert.equal(await metadata.evaluate(node => node.parentElement.open), true);
+        assert.equal(await target.evaluate(node => node === document.activeElement), true);
+        if (focus === 'argument text') assert.equal(await pre.evaluate(node => node.scrollTop), 64);
+      } finally {
+        releasePreview.resolve();
+      }
+    });
+  }
+});
+
+test('scrolling a folded Code Mode card reads only its declaration and a late preview cannot replace expanded Detail', async (t) => {
+  const fixture = await makeExecutionInventoryCodeModeCodexHome(t, { earlierMessages: 30 });
+  const index = await buildIndex({ repoRoot: fixture.repoRoot, codexHome: fixture.codexHome });
+  const session = await materializeIndexedSession(index, fixture.sessionId);
+  const operation = session.logicalEvents.find((event) => event.kind === 'code_mode_operation');
+  const phase = operation.codeModeOperation.phases[0];
+  const reads = [];
+  const releaseFolded = deferred();
+  const path = `/events/${encodeURIComponent(operation.id)}/detail`;
+  const profile = { id: 'custom:folded-inventory', name: 'Folded inventory', rules: { fallback: 'collapsed', kindStates: {}, conditions: [] } };
+  const { page, requestedUrls } = await openApp(t, index, {
+    locale: 'en',
+    localStorage: {
+      'sessionAnalyzer.customProfiles': JSON.stringify([profile]), 'sessionAnalyzer.profile': profile.id,
+    },
+    serverOptions: {
+      async buildEventDetail(index, session, eventId, layer, options) {
+        if (eventId !== operation.id) return buildEventDetailForSession(index, session, eventId, layer, options);
+        const lines = [];
+        const data = await buildEventDetailForSession(index, session, eventId, layer, {
+          ...options, onSourceLine: (_file, line) => lines.push(line),
+        });
+        reads.push({ folded: options.foldedCodeMode, lastLine: lines.at(-1) });
+        if (options.foldedCodeMode) await releaseFolded.promise;
+        return data;
+      },
+    },
+  });
+  const event = page.locator(`#timeline .event[data-event-id="${operation.id}"]`);
+  assert.equal(await event.evaluate((el) => el.getBoundingClientRect().top > innerHeight), true);
+  assert.equal(requestedUrls.some((url) => url.includes(path)), false);
+  const folded = (url) => url.includes(path) && new URL(url).searchParams.get('view') === 'folded';
+  const requestStarted = page.waitForRequest((request) => folded(request.url()));
+  await event.scrollIntoViewIfNeeded();
+  await requestStarted;
+  try {
+    assert.equal(requestedUrls.filter((url) => url.includes(path)).length, 1);
+    assert.equal(await event.locator('.attemptSummary').isVisible(), true);
+    const fullResponse = page.waitForResponse((response) => response.url().includes(path) && !folded(response.url()));
+    await event.locator('.eventKind').click();
+    const full = await (await fullResponse).json();
+    assert.ok(full.timelineSections.some((section) => section.type === 'tool_attempts'));
+    await event.locator('.toolAttempts').getByText('resource_link · browser-result-1').waitFor();
+    await page.locator('#detail .toolAttempts').getByText('resource_link · browser-result-1').waitFor();
+    const foldedResponse = page.waitForResponse((response) => folded(response.url()));
+    releaseFolded.resolve();
+    const preview = await (await foldedResponse).json();
+    assert.deepEqual(Object.keys(preview).sort(), ['hasWebProjection', 'presentation']);
+    assert.deepEqual(preview.presentation.collapsedPreview, full.presentation.collapsedPreview);
+    assert.doesNotMatch(JSON.stringify(preview), /long argument|browser-result-1|tool_attempts|host-recorded result evidence/);
+    assert.deepEqual(reads, [
+      { folded: true, lastLine: phase.callRef.line },
+      { folded: false, lastLine: phase.outputRef.line },
+    ]);
+    await event.locator('.eventToggle').click();
+    await event.locator('.attemptSummary').click();
+    await event.locator('.toolAttempts').getByText('resource_link · browser-result-1').waitFor();
+    assert.equal(requestedUrls.filter((url) => url.includes(path)).length, 2);
+  } finally {
+    releaseFolded.resolve();
+  }
+});
+
 test('browser Code Mode projects direct write_stdin emissions as terminal requests without native origin relation', async (t) => {
   const fixture = await makeCodeModeDirectWriteStdinCodexHome(t);
   const index = await buildIndex({ repoRoot: fixture.repoRoot, codexHome: fixture.codexHome });
@@ -484,7 +804,7 @@ test('browser Code Mode projects direct write_stdin emissions as terminal reques
   assert.equal((await poll.locator('.eventHeader').textContent()).includes('npm test'), false);
 
   await poll.locator('.eventHeader > .eventToggle').click();
-  await page.waitForSelector(`#timeline .event[data-event-id="${operations[0].id}"] .eventBody`);
+  await poll.locator('.eventBody .kvTable').waitFor();
   assert.match(await poll.textContent(), /Background terminal poll request.*Process ID.*49497.*Output.*still working/s);
   assert.equal((await poll.textContent()).match(/Background terminal poll request/g)?.length, 1);
   assert.equal((await poll.textContent()).includes('Request type'), false);
@@ -495,7 +815,7 @@ test('browser Code Mode projects direct write_stdin emissions as terminal reques
   assert.equal(await poll.locator('.codeModeSource').count(), 0);
 
   await input.locator('.eventHeader > .eventToggle').click();
-  await page.waitForSelector(`#timeline .event[data-event-id="${operations[1].id}"] .eventBody`);
+  await input.locator('.eventBody').getByText('Requested input (JSON string)', { exact: true }).waitFor();
   assert.match(await input.textContent(), /Background terminal input request.*Requested input \(JSON string\).*q\\n/s);
   assert.equal((await input.textContent()).includes('Originating command'), false);
   assert.equal((await input.textContent()).match(/Background terminal input request/g)?.length, 1);
@@ -532,7 +852,7 @@ test('background terminal metadata keeps differing response IDs and raw evidence
     const card = page.locator(`#timeline .event[data-event-id="${event.id}"]`);
     await page.waitForFunction((id) => document.querySelector(`[data-event-id="${CSS.escape(id)}"]`)?.classList.contains('code-mode-single-tool'), event.id);
     await card.locator('.eventHeader > .eventToggle').click();
-    await card.locator('.eventBody').waitFor();
+    await card.locator('.eventBody .kvTable').waitFor();
     assert.equal(await card.locator('.kvTable').count(), 1);
     const metadata = await card.locator('.kvTable').textContent();
     assert.match(metadata, /49497.*49498.*0/s);

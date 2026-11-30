@@ -1532,12 +1532,13 @@ function kindLabel(value) {
   return i18n.eventKindLabel(value, state.locale) || KIND_LABELS[value] || humanizeKind(value) || value;
 }
 
-function timelineEventDetail(event) {
-  if (!event) return null;
-  return state.detailCache[detailKey(state.selectedSessionId, activeLayerId(), event.id)] || null;
+function timelineEventDetail(eventId) {
+  const layer = activeLayerId();
+  return state.detailCache[detailKey(state.selectedSessionId, layer, eventId)]
+    || (layer === 'main' && state.detailCache[detailKey(state.selectedSessionId, 'folded-main', eventId)]) || null;
 }
 
-function codeModeEventPresentation(event, detail = timelineEventDetail(event)) {
+function codeModeEventPresentation(event, detail = timelineEventDetail(event?.id)) {
   if (event?.kind !== 'code_mode_operation') return null;
   const presentation = detail?.presentation;
   return presentation && codeModePresentationContract.isCodeModePresentationVariant(presentation.variant)
@@ -1546,6 +1547,7 @@ function codeModeEventPresentation(event, detail = timelineEventDetail(event)) {
 }
 
 function detailHasWebProjection(detail) {
+  if (detail?.hasWebProjection) return true;
   if (detail?.presentation?.variant
       === codeModePresentationContract.CODE_MODE_PRESENTATION_VARIANT.SINGLE_TOOL
       && detail.presentation.toolName === 'web__run') return true;
@@ -1554,18 +1556,10 @@ function detailHasWebProjection(detail) {
   ));
 }
 
-function compactCodeModeWebLifecycleIds() {
-  const ids = new Set();
-  for (const detail of Object.values(state.detailCache)) {
-    if (detail?.kind !== 'code_mode_operation' || !detailHasWebProjection(detail)) continue;
-    for (const section of detail.inspectorSections || []) {
-      if (section?.type !== 'event_refs') continue;
-      for (const item of section.items || []) {
-        if (item?.kind === 'web_search' && item.id) ids.add(item.id);
-      }
-    }
-  }
-  return ids;
+function isCompactWebLifecycle(event) {
+  if (event.kind !== 'web_search') return false;
+  const parentId = navigationApi.enclosingOperationParentId(event);
+  return Boolean(parentId && detailHasWebProjection(timelineEventDetail(parentId)));
 }
 
 function codeModeRequestEvidenceBadge(value) {
@@ -3905,9 +3899,10 @@ function renderInspectorDetail(event) {
       ? renderTimelineSections((detail.timelineSections || []).filter((section) => !(section.type === 'notice'
         && section.hideTitle === true && (detail.inspectorSections || []).some((other) => other.type === 'notice' && other.text === section.text))))
       : '';
-    const supplementalSections = (!includePrimary && cacheUsageFact(event)
-      ? [...(detail.timelineSections || []), ...(detail.inspectorSections || [])]
-      : (detail.inspectorSections || [])).filter((section) => !(includePrimary
+    const timelineSections = detail.timelineSections || [];
+    const primaryForInspector = includePrimary ? [] : cacheUsageFact(event)
+      ? timelineSections : timelineSections.filter(section => section.type === 'tool_attempts');
+    const supplementalSections = [...primaryForInspector, ...(detail.inspectorSections || [])].filter((section) => !(includePrimary
         && section.type === 'collaboration' && section.purpose === 'traceability'));
     const terminal = event.presentationFacts?.backgroundTerminal;
     const terminalDirectoryTitles = ['Follow-up terminal requests', 'Associated terminal requests']
@@ -5324,13 +5319,13 @@ function focusHistoryEvent(eventId) {
   header.scrollIntoView({ block: 'start', behavior: 'instant' });
 }
 
-function renderHistoryContextCards(events, compactWebLifecycleIds) {
+function renderHistoryContextCards(events) {
   const context = state.historyEvidence.context;
   const gap = (label) => `<div class="historyContextGap">⋯ <span>${escapeHtml(label)}</span></div>`;
   return `${context.previous ? gap(t('historyEarlierRecords')) : ''}${events.map((event, index) => {
     const before = events[index - 1];
     const omitted = before && context.gaps?.find((item) => item.beforeEventId === before.id && item.afterEventId === event.id);
-    return `${omitted?.count > 0 ? gap(t('historySkippedRecords', { count: omitted.count })) : ''}${renderTimelineCardMarkup(event, compactWebLifecycleIds)}`;
+    return `${omitted?.count > 0 ? gap(t('historySkippedRecords', { count: omitted.count })) : ''}${renderTimelineCardMarkup(event)}`;
   }).join('')}${context.next ? gap(t('historyLaterRecords')) : ''}`;
 }
 
@@ -6791,13 +6786,32 @@ function readingScopeKey() {
 }
 
 function renderSessionReadingRelations(session) {
-  const parentId = session.parentSessionInferred ? '' : session.parentSessionId || session.forkedFromSessionId;
-  const parent = parentId && state.sessions.find((item) => item.id === parentId && item.sourceKind === session.sourceKind);
-  const siblings = parent ? state.sessions.filter((item) => item.id !== session.id && !item.parentSessionInferred
-    && item.sourceKind === session.sourceKind && (item.parentSessionId || item.forkedFromSessionId) === parentId) : [];
-  if (!parent) return '';
-  const button = (item) => `<button class="smallBtn" type="button" data-reading-session="${escapeHtml(item.id)}" data-reading-scope="${escapeHtml(readingScopeKey())}">${escapeHtml(shortSessionTitle(item.title) || shortId(item.id))}</button>`;
-  return `<nav class="sessionReadingRelations" aria-label="${escapeHtml(t('sessionReadingRelations'))}">${button(parent)}<span aria-current="page"> / ${escapeHtml(shortSessionTitle(session.title) || shortId(session.id))}</span>${siblings.length ? `<details><summary>${escapeHtml(t('sessionSiblings'))}</summary>${siblings.map(button).join('')}</details>` : ''}</nav>`;
+  const peers = state.sessions.filter(item => item.sourceKind === session.sourceKind);
+  const byId = new Map();
+  for (const item of peers) byId.set(item.id, byId.has(item.id) ? null : item);
+  const readingParent = item => (!item.parentSessionInferred && item.parentSessionId)
+    || (item.attachedThread ? item.attachedThread.parentSessionId : !item.parentSessionInferred && item.forkedFromSessionId);
+  const parentId = readingParent(session);
+  const parent = parentId && byId.get(parentId);
+  const attached = session.attachedThread;
+  const children = peers.filter(item => item.attachedThread?.parentSessionId === session.id && byId.get(item.id));
+  if (!parent && !attached && !children.length) return '';
+  const label = item => {
+    const title = shortSessionTitle(item.title) || shortId(item.id);
+    return item.attachedThread ? `${t(item.attachedThread.kind === 'tui_side_chat' ? 'sideChat' : 'attachedThread')} · ${title}` : title;
+  };
+  const button = (item, caption = label(item)) => `<button class="smallBtn" type="button" data-reading-session="${escapeHtml(item.id)}" data-reading-scope="${escapeHtml(readingScopeKey())}">${escapeHtml(caption)}</button>`;
+  const group = (key, items) => items.length ? `<details><summary>${escapeHtml(t(key))}</summary>${items.map(item => button(item)).join('')}</details>` : '';
+  const siblings = parent ? peers.filter(item => item.id !== session.id && byId.get(item.id) && readingParent(item) === parentId) : [];
+  let path = parent ? `${button(parent)} / ` : '';
+  if (parent || attached) path += `<span aria-current="page">${escapeHtml(label(session))}</span>`;
+  if (attached?.parentSessionId && (!parent || parentId !== attached.parentSessionId)) {
+    const target = byId.get(attached.parentSessionId);
+    path += ' · ';
+    path += target ? button(target, t('attachmentParent', { title: label(target) }))
+      : `<span>${escapeHtml(t('recordedAttachmentParent', { id: attached.parentSessionId }))}</span>`;
+  }
+  return `<nav class="sessionReadingRelations" aria-label="${escapeHtml(t('sessionReadingRelations'))}">${path}${group('sessionSiblings', siblings)}${group('attachedThreads', children)}</nav>`;
 }
 
 function rememberReadingPosition(position) {
@@ -7048,12 +7062,25 @@ function captureReadingPosition(button) {
   const visibleExpandedIds = new Set([...el.timeline.querySelectorAll('.event.expanded[data-event-id]')]
     .filter((node) => rectIntersectsScrollport(node.getBoundingClientRect(), bounds, true))
     .map((node) => node.dataset.eventId));
+  const layer = activeLayerId();
+  const detailRequests = [];
+  for (const event of renderedTimelineEvents()) {
+    const key = detailKey(state.selectedSessionId, layer, event.id);
+    if (state.detailCache[key] || state.detailPending[key] || visibleExpandedIds.has(event.id)) {
+      detailRequests.push({ eventId: event.id, key, foldedCodeMode: false });
+    } else if (layer === 'main' && event.kind === 'code_mode_operation') {
+      const foldedKey = detailKey(state.selectedSessionId, 'folded-main', event.id);
+      if (state.detailCache[foldedKey] || state.detailPending[foldedKey]) {
+        detailRequests.push({ eventId: event.id, key: foldedKey, foldedCodeMode: true });
+      }
+    }
+  }
   return {
     scope: readingScopeKey(), sessionId: state.selectedSessionId,
     historyContext: historyExcerptActive() ? { ref: state.historyEvidence.ref,
       originalRef: state.historyEvidence.originalRef, displayOverrides: { ...state.historyEvidence.displayOverrides },
       viewport: historyContextViewport() } : null,
-    layerId: activeLayerId(), searchQuery: state.searchQuery, searchFilters: { ...state.searchFilters },
+    layerId: layer, searchQuery: state.searchQuery, searchFilters: { ...state.searchFilters },
     mainPresentationId: state.mainPresentationId, profileId: state.profileId,
     profileDraft: cloneProfile(state.profileDraft || activeProfile()),
     projectReturnContext: state.projectReturnContext,
@@ -7066,10 +7093,7 @@ function captureReadingPosition(button) {
     detailScrollTop: el.detail.closest('.detailPane').scrollTop,
     mobileView: state.mobileView,
     returnFocus: captureCollaborationAction(button),
-    detailEventIds: renderedTimelineEvents().filter((item) => {
-      const key = detailKey(state.selectedSessionId, activeLayerId(), item.id);
-      return state.detailCache[key] || state.detailPending[key] || visibleExpandedIds.has(item.id);
-    }).map((item) => item.id),
+    detailRequests,
     navigationEventReveal: structuredClone(state.navigationEventReveal),
     temporaryEventReveal: state.temporaryEventReveal ? {
       eventId: state.temporaryEventReveal.event.id,
@@ -7176,6 +7200,14 @@ function startReadingRestoration(position, { historyPosition = position, consume
   return operation.promise;
 }
 
+async function restoreReadingDetails(requests) {
+  await Promise.all(requests.map(({ eventId, key, foldedCodeMode }) => {
+    const event = currentTimelineEvent(eventId);
+    return event && (state.detailPending[key] || ensureEventDetail(event, { foldedCodeMode }));
+  }));
+  return requests.map(({ key }) => state.detailErrors[key]).find(Boolean);
+}
+
 async function restoreReadingPosition(position, operation, { historyPosition = position, consumeHistory = true,
   historyCurrent = () => state.readingHistory.at(-1) === historyPosition, piNavigation = false } = {}) {
   state.searchQuery = position.searchQuery;
@@ -7191,11 +7223,12 @@ async function restoreReadingPosition(position, operation, { historyPosition = p
   el.profileSelect.value = position.profileId;
   syncSearchInputValue();
   updateProfileApplicabilityUi();
+  // Retry failures for the same representation saved at departure.
+  for (const { key } of position.detailRequests) delete state.detailErrors[key];
   if (position.historyContext) {
     const current = () => (piNavigation || state.readingRestoration === operation) && historyCurrent()
       && position.scope === readingScopeKey();
     operation.current = current;
-    for (const id of position.detailEventIds) delete state.detailErrors[detailKey(position.sessionId, position.layerId, id)];
     const opened = await openHistoryEvidence(position.historyContext.ref, {
       originalRef: position.historyContext.originalRef, preserveReadingHistory: true,
       displayOverrides: position.historyContext.displayOverrides, piNavigation,
@@ -7208,9 +7241,8 @@ async function restoreReadingPosition(position, operation, { historyPosition = p
       if (position.detailView.type === 'rawRefs') await showRaw(selected, { replace: true, passive: true });
       else showInspector(selected, { replace: true, passive: true, mobileView: 'events' });
     } else resetDetailPane();
-    await Promise.all(position.detailEventIds.map((id) => currentTimelineEvent(id)).filter(Boolean).map((event) => loadEventDetail(event)));
+    const detailFailure = await restoreReadingDetails(position.detailRequests);
     if (!operation.current()) return false;
-    const detailFailure = position.detailEventIds.map((id) => state.detailErrors[detailKey(position.sessionId, position.layerId, id)]).find(Boolean);
     if (detailFailure) throw Object.assign(new Error(detailFailure.message), detailFailure);
     setMobileView(position.mobileView, { scroll: false });
     restoreHistoryContextViewport(position.historyContext.viewport);
@@ -7233,8 +7265,6 @@ async function restoreReadingPosition(position, operation, { historyPosition = p
     && state.searchScope === 'session' && state.searchQuery === position.searchQuery
     && JSON.stringify(state.searchFilters) === JSON.stringify(position.searchFilters);
   operation.current = current;
-  // A previous attempt may have cached a detail failure for this same session.
-  for (const id of position.detailEventIds) delete state.detailErrors[detailKey(position.sessionId, position.layerId, id)];
   const loading = selectSession(position.sessionId, { mobileView: 'events', preserveReadingHistory: true, settleRequests: true, piNavigation });
   searchKey = searchTargetKey();
   await loading;
@@ -7269,10 +7299,8 @@ async function restoreReadingPosition(position, operation, { historyPosition = p
     }
   }
   setNavigationEventReveal(position.navigationEventReveal);
-  await Promise.all(position.detailEventIds.map((id) => currentTimelineEvent(id)).filter(Boolean).map((event) =>
-    state.detailPending[detailKey(position.sessionId, position.layerId, event.id)] || ensureEventDetail(event)));
+  const detailFailure = await restoreReadingDetails(position.detailRequests);
   if (!current()) return false;
-  const detailFailure = position.detailEventIds.map((id) => state.detailErrors[detailKey(position.sessionId, position.layerId, id)]).find(Boolean);
   if (detailFailure) throw Object.assign(new Error(detailFailure.message), detailFailure);
   // Detail arrival can change card heights. Restore the viewport after those details settle.
   state.trajectoryPresentationState = structuredClone(position.trajectory);
@@ -8136,14 +8164,14 @@ function renderEventBody(event, display) {
   const detail = state.detailCache[key];
   const error = state.detailErrors[key];
   if (detail) {
-    const preview = event.snippet || event.preview || event.label;
+    const preview = i18n.messagePreview(event, event.snippet || event.preview, state.locale) || event.label;
     return `<div class="eventBody">${renderTimelineSections(detail.timelineSections, preview)}${renderEventSearchSupplement(event)}</div>`;
   }
   if (error) {
     return `<div class="eventBody">${renderDetailFailure(error, 'data-action')}${renderEventSearchSupplement(event)}</div>`;
   }
   const snippet = event.hasSearchHit && event.snippet
-    ? `<div class="eventPreview eventLoadingSnippet">${escapeHtml(event.snippet)}</div>`
+    ? `<div class="eventPreview eventLoadingSnippet">${escapeHtml(i18n.messagePreview(event, event.snippet, state.locale))}</div>`
     : '';
   return `<div class="eventBody">${snippet}<div class="notice info"><p>${escapeHtml(t('loadingStructuredDetail'))}</p></div></div>`;
 }
@@ -8318,7 +8346,7 @@ function renderEventPreview(event, display, presentation = null) {
   if (display === 'expanded') return '';
   if (historyExcerptActive()) {
     const item = state.historyEvidence.context.events.find((item) => item.eventId === event.id);
-    if (item?.excerpt?.text) return `<div class="eventPreview historyContextPreview">${escapeHtml(item.excerpt.text)}</div>`;
+    if (item?.excerpt?.text) return `<div class="eventPreview historyContextPreview">${escapeHtml(i18n.messagePreview(event, item.excerpt.text, state.locale))}</div>`;
   }
   if (backgroundTerminalLabel(event?.presentationFacts?.backgroundTerminal, state.locale)) return '';
   if (event.kind === 'usage_limit_warning' && event.usageLimits?.length) {
@@ -8335,12 +8363,12 @@ function renderEventPreview(event, display, presentation = null) {
     return `${cacheUsagePreview}${renderCacheDiscontinuityContext(event)}${searchPreview}`;
   }
   if (event.hasSearchHit && event.snippet) {
-    return `<div class="eventPreview">${escapeHtml(event.snippet)}</div>`;
+    return `<div class="eventPreview">${escapeHtml(i18n.messagePreview(event, event.snippet, state.locale))}</div>`;
   }
   const codeModePreview = renderCodeModeCollapsedPreview(presentation, display);
   if (codeModePreview) return codeModePreview;
   if (presentation?.variant === codeModePresentationContract.CODE_MODE_PRESENTATION_VARIANT.SINGLE_TOOL) return '';
-  const preview = event.snippet || event.preview || presentedEventLabel(event, presentation);
+  const preview = i18n.messagePreview(event, event.snippet || event.preview, state.locale) || presentedEventLabel(event, presentation);
   return `<div class="eventPreview">${escapeHtml(preview)}</div>`;
 }
 
@@ -8369,10 +8397,9 @@ function renderRawForkSegmentHeading(event, previousEvent) {
   return key ? `<h3 class="rawForkSegmentHeading" data-fork-segment="${escapeHtml(event.forkSegment)}">${escapeHtml(t(key))}</h3>` : '';
 }
 
-function renderTimelineCardMarkup(event, compactWebLifecycleIds) {
+function renderTimelineCardMarkup(event, compactWebLifecycle = isCompactWebLifecycle(event)) {
   const ds = displayState(event);
   const presentation = codeModeEventPresentation(event);
-  const compactWebLifecycle = event.kind === 'web_search' && compactWebLifecycleIds.has(event.id);
   const temporaryReveal = state.temporaryEventReveal?.event.id === event.id
     && !hasCanonicalTimelineEvent(event.id);
   const historyLinked = historyContextCurrent() && state.historyEvidence.target.eventId === event.id;
@@ -8410,13 +8437,15 @@ function renderTimelineCardMarkup(event, compactWebLifecycleIds) {
   const toggleLabel = ds === 'expanded' ? t('collapseEvent') : t('expandEvent');
   return `${renderContextRevealSlot(event)}<article class="${classes}" data-event-id="${escapeHtml(event.id)}">
       <div class="eventHeader">
-        <button class="eventToggle" type="button" data-action="toggle" aria-label="${toggleLabel}" title="${toggleLabel}">
+        <button class="eventToggle" type="button" data-action="toggle" aria-expanded="${ds === 'expanded'}" aria-label="${toggleLabel}" title="${toggleLabel}">
           <span class="srOnly">${toggleLabel}</span>
         </button>
         <span class="eventKind">${escapeHtml(presentedEventLabel(event, presentation, compactWebLifecycle))}</span>
         ${chips ? `<span class="chips">${chips}</span>` : ''}
         <span class="eventTime">${fmtDateHtml(event.timestamp)}</span>
       </div>
+      ${event.kind === 'code_mode_operation' && (ds === 'summary' || ds === 'collapsed')
+        ? rendererApi.renderAttemptSummary(event.presentationFacts?.toolAttempts) : ''}
       ${compactWebLifecycle && !event.hasSearchHit ? '' : renderEventPreview(event, ds, presentation)}
       ${renderMainCacheDiscontinuityAffordance(event)}
       ${renderEnclosingOperationAffordance(event, ds)}
@@ -8483,10 +8512,9 @@ function validateIncrementalMainAppend(boundary, suffixEvents) {
 
 function prepareIncrementalMainAppend(boundary, suffixEvents) {
   const eligibility = validateIncrementalMainAppend(boundary, suffixEvents);
-  const compactWebLifecycleIds = compactCodeModeWebLifecycleIds();
   const template = document.createElement('template');
   template.innerHTML = suffixEvents.map((event) => (
-    renderTimelineCardMarkup(event, compactWebLifecycleIds)
+    renderTimelineCardMarkup(event)
   )).join('');
   const fragment = template.content;
   const articles = [...fragment.querySelectorAll('.event[data-event-id]')];
@@ -8620,7 +8648,7 @@ function prependTrajectoryDetachedReference() {
       <h3>${escapeHtml(t('trajectoryDetachedReference'))}</h3>
       <p>${escapeHtml(t('trajectoryDetachedReferenceHint'))}</p>
     </header>
-    ${renderTimelineCardMarkup(event, new Set())}
+    ${renderTimelineCardMarkup(event, false)}
   </section>`;
   el.timeline.prepend(template.content);
 }
@@ -8686,7 +8714,24 @@ function presentCommittedTimelineAppend(boundary, suffixEvents) {
   }
 }
 
-function renderTimeline() {
+function captureTimelineAttemptDisclosures() {
+  const disclosures = el.timeline.querySelectorAll('.event details[data-attempt-disclosure]:is([open], :focus-within)');
+  return Array.from(disclosures, node => {
+    const eventId = node.closest('.event').dataset.eventId;
+    const key = node.dataset.attemptDisclosure;
+    const summary = node.querySelector('summary');
+    const pre = node.querySelector('pre');
+    return {
+      selector: `.event[data-event-id="${CSS.escape(eventId)}"] details[data-attempt-disclosure="${CSS.escape(key)}"]`,
+      open: node.open,
+      focusedPart: summary === document.activeElement ? 'summary' : pre === document.activeElement ? 'pre' : null,
+      scrollTop: pre.scrollTop,
+      scrollLeft: pre.scrollLeft,
+    };
+  });
+}
+
+function renderTimeline({ preserveAttemptDisclosures = false } = {}) {
   syncMainPresentationUi();
   if (state.searchScope !== 'session') {
     clearContextReveal({ render: false });
@@ -8698,19 +8743,30 @@ function renderTimeline() {
     renderTrajectoryProjection();
     return;
   }
-  const compactWebLifecycleIds = compactCodeModeWebLifecycleIds();
   const timelineEvents = renderedTimelineEvents();
   const excerpt = historyExcerptActive();
   const viewport = excerpt && el.timeline.dataset.historyContextRef === state.historyEvidence.ref ? historyContextViewport() : null;
-  const markup = excerpt ? renderHistoryContextCards(timelineEvents, compactWebLifecycleIds)
+  const markup = excerpt ? renderHistoryContextCards(timelineEvents)
     : `${renderInheritedContextCard()}${timelineEvents.map((event, index) => (
-      `${renderRawForkSegmentHeading(event, timelineEvents[index - 1])}${renderTimelineCardMarkup(event, compactWebLifecycleIds)}`
+      `${renderRawForkSegmentHeading(event, timelineEvents[index - 1])}${renderTimelineCardMarkup(event)}`
     )).join('')}`;
   const ownsMountedMainCards = activeLayerId() === 'main'
     && !excerpt
     && state.currentEvents.length > 0
     && Boolean(state.timelineDataContext);
+  const disclosures = preserveAttemptDisclosures ? captureTimelineAttemptDisclosures() : [];
   replaceTimelineRoot(markup, ownsMountedMainCards ? 'main' : 'non-main');
+  for (const saved of disclosures) {
+    const node = el.timeline.querySelector(saved.selector);
+    if (!node) continue;
+    node.open = saved.open;
+    if (saved.scrollTop || saved.scrollLeft) {
+      node.querySelector('pre').scrollTo(saved.scrollLeft, saved.scrollTop);
+    }
+    if (saved.focusedPart && document.activeElement === document.body) {
+      node.querySelector(saved.focusedPart).focus({ preventScroll: true });
+    }
+  }
   state.searchSurfaceContexts.timeline = state.timelineDataContext === timelineDataContextKey()
     ? timelineSearchSurfaceContextKey()
     : '';
@@ -9065,6 +9121,10 @@ function presentDetailWithFullRenderFallback(transaction) {
   // Capture focus at settlement time, not request time: the user may have moved elsewhere.
   const restoreOverviewFocus = trajectoryPresentationActive()
     && document.activeElement === el.timeline.querySelector('.trajectoryOverviewViewport');
+  // The reader may have tabbed to another card while Code Mode Detail loaded.
+  const focusedControlSelector = transaction.event.kind === 'code_mode_operation'
+    && ['.eventToggle', '.attemptSummary', '.eventCollapseBtn'].find(selector => document.activeElement?.matches(selector));
+  const focusedEventId = focusedControlSelector && document.activeElement.closest('.event')?.dataset.eventId;
   if (selectedInspectorNeedsDetailFallback(transaction)) {
     const current = currentTimelineEvent(transaction.event.id)
       || detachedContextEvent(transaction.event.id);
@@ -9075,9 +9135,11 @@ function presentDetailWithFullRenderFallback(transaction) {
       });
     }
   }
-  renderTimeline();
+  renderTimeline({ preserveAttemptDisclosures: true });
   if (restoreOverviewFocus && trajectoryPresentationActive() && document.activeElement === document.body) {
     el.timeline.querySelector('.trajectoryOverviewViewport')?.focus({ preventScroll: true });
+  } else if (focusedEventId && document.activeElement === document.body) {
+    el.timeline.querySelector(`.event[data-event-id="${CSS.escape(focusedEventId)}"] ${focusedControlSelector}`)?.focus({ preventScroll: true });
   }
 }
 
@@ -9152,11 +9214,12 @@ function presentAcceptedDetailMutation(transaction, accepted) {
   return result;
 }
 
-function loadEventDetail(event) {
+function loadEventDetail(event, { foldedCodeMode = false } = {}) {
   const layer = activeLayerId();
   const sessionId = state.selectedSessionId;
   const generation = state.detailCacheGeneration;
-  const key = detailKey(sessionId, layer, event.id);
+  const fullKey = detailKey(sessionId, layer, event.id);
+  const key = foldedCodeMode ? detailKey(sessionId, 'folded-main', event.id) : fullKey;
   if (state.detailCache[key] || state.detailErrors[key]) {
     return Promise.resolve(closedDetailRequestResult({ requestOutcome: 'alreadyAvailable' }));
   }
@@ -9171,12 +9234,14 @@ function loadEventDetail(event) {
       presentationSettled: false,
     };
     detailRequestControllers.set(key, controller);
-    const transportPromise = api(`/api/sessions/${encodeURIComponent(sessionId)}/events/${encodeURIComponent(event.id)}/detail?layer=${encodeURIComponent(layer)}`, {
+    const view = foldedCodeMode ? '&view=folded' : '';
+    const transportPromise = api(`/api/sessions/${encodeURIComponent(sessionId)}/events/${encodeURIComponent(event.id)}/detail?layer=${encodeURIComponent(layer)}${view}`, {
       signal: controller.signal,
     });
     const classifiedPromise = transportPromise.then(
       (detail) => {
         if (detailRequestControllers.get(key) !== controller
+            || (foldedCodeMode && state.detailCache[fullKey])
             || state.selectedSessionId !== sessionId
             || state.detailCacheGeneration !== generation) {
           return { requestOutcome: 'stale', acceptedMutation: false };
@@ -9202,6 +9267,7 @@ function loadEventDetail(event) {
           return { requestOutcome: 'abort', acceptedMutation: false };
         }
         if (detailRequestControllers.get(key) !== controller
+            || (foldedCodeMode && state.detailCache[fullKey])
             || state.selectedSessionId !== sessionId
             || state.detailCacheGeneration !== generation) {
           return { requestOutcome: 'stale', acceptedMutation: false };
@@ -9256,10 +9322,11 @@ function loadEventDetail(event) {
   return state.detailPending[key];
 }
 
-function ensureEventDetail(event) {
+function ensureEventDetail(event, { foldedCodeMode = false } = {}) {
   const key = detailKey(state.selectedSessionId, activeLayerId(), event.id);
-  if (state.detailCache[key] || state.detailErrors[key]) return undefined;
-  return loadEventDetail(event);
+  if (state.detailCache[key] || (!foldedCodeMode && state.detailErrors[key])) return undefined;
+  if (foldedCodeMode && state.detailPending[key]) return state.detailPending[key];
+  return loadEventDetail(event, { foldedCodeMode });
 }
 
 function rectIntersectsScrollport(rect, bounds, hasScroller) {
@@ -9303,7 +9370,7 @@ function loadVisibleExpandedDetails() {
     const rect = article.getBoundingClientRect();
     articleGeometryReadCount += 1;
     if (!rectIntersectsScrollport(rect, bounds, Boolean(scroller))) continue;
-    ensureEventDetail(item);
+    ensureEventDetail(item, { foldedCodeMode: state.sourceKind === 'codex' && !article.classList.contains('expanded') });
     ensuredDetailCount += 1;
   }
   recordVisibleDetailScanObservation({
@@ -10841,6 +10908,7 @@ for (const button of el.mobileViewButtons) {
 
 el.timeline.addEventListener('click', (event) => {
   if (event.target.closest('.searchSupplement')) return;
+  if (event.target.closest('.toolAttempts details')) return;
   if (handleReadingAction(event)) return;
   const collaborationTarget = event.target.closest('[data-open-collaboration-session]');
   if (collaborationTarget) {
@@ -10892,8 +10960,12 @@ el.timeline.addEventListener('click', (event) => {
     ).catch(showError);
   } else if (action === 'toggle') {
     const next = article.classList.contains('expanded') ? foldedDisplayState(item) : 'expanded';
+    const focusedSummary = actionTarget.matches('.attemptSummary') && actionTarget === document.activeElement;
     setOverride(item.id, next);
     renderTimeline();
+    if (focusedSummary) {
+      el.timeline.querySelector(`.event[data-event-id="${CSS.escape(item.id)}"] .eventToggle`)?.focus({ preventScroll: true });
+    }
     if (next === 'expanded') ensureEventDetail(item);
   } else if (action === 'retry-detail') {
     const key = detailKey(state.selectedSessionId, activeLayerId(), item.id);

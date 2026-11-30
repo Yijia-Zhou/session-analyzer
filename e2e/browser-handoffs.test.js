@@ -1172,7 +1172,7 @@ test('Wave 1A M3 browser keeps true temporary-event enclosing affordances on the
           return { response, body: await response.json() };
         };
 
-        if (decodedPath.endsWith(`/events/${operation.id}/detail`)) {
+        if (decodedPath.endsWith(`/events/${operation.id}/detail`) && requestUrl.searchParams.get('view') !== 'folded') {
           const response = await route.fetch();
           const body = await response.json();
           const refs = [...(body.timelineSections || []), ...(body.inspectorSections || [])]
