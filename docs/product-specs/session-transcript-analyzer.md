@@ -64,6 +64,8 @@ Codex durable `write_stdin` calls have dedicated Main and Detail presentation: o
 
 Reading controls must remain visible and operable without document-level horizontal overflow at desktop widths, including manual fold overrides that expose Reset folds. Project drill-down offers one return action in the center session header (including while loading), plus one in the Inspector when open. Returning preserves the active query, filters, Layer and project cards, restores Project Scope and focuses the originating card. / 桌面宽度下阅读控件必须可见、可操作，且不产生文档级横向溢出，包括手动折叠后显示 Reset folds 的状态。项目下钻在中间 session header 提供一个返回入口（加载期间也可用），Inspector 打开时另有一个。返回保留当前 query、筛选、Layer 与项目卡片，恢复项目范围并聚焦来源卡片。
 
+Protocol Detail distinguishes a recorded tool catalog replacement from an explicit empty reset. The complete snapshot remains available through its Raw reference. / 协议详情区分工具目录替换与显式清空，可通过原始引用核查完整快照。
+
 ## Codex record capacity / Codex 单条记录容量
 
 Codex readers accept individual decoded records up to 64 MiB for both plain and compressed rollouts. Project discovery and initial indexing exclude oversized artifacts with `CODEX_ROLLOUT_RECORD_TOO_LARGE` diagnostics. Direct reads return an explicit capacity error. Unrelated readable Sessions remain available, and counts with diagnostics may be incomplete. Project discovery is cancelled when its request disconnects or its source configuration changes. See [record capacity](../design-docs/codex-record-capacity.md) for exact boundaries. / Codex reader 对普通与压缩 rollout 均接纳最大 64 MiB 的单条解码记录。项目发现和初始索引排除超限工件并返回所列诊断。直接读取返回明确的容量错误。无关的可读会话继续可用，存在诊断的计数可能不完整。请求断开或来源配置改变会取消项目发现。精确边界见所链设计。

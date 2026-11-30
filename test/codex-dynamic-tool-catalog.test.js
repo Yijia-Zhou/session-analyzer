@@ -20,7 +20,17 @@ test('a recorded dynamic tool catalog and its empty reset retain separate Protoc
       { type: 'function', name: marker, description: 'Synthetic lookup', inputSchema: { type: 'object' } },
     ] } },
     { type: 'dynamic_tools_updated', payload: { thread_id: thread, tools: [] } },
+    { type: 'dynamic_tools_updated', payload: { thread_id: thread } },
+    { type: 'dynamic_tools_updated', payload: { thread_id: thread, tools: 'invalid' } },
+    { type: 'dynamic_tools_updated', payload: { thread_id: 'other', tools: [] } },
+    { type: 'dynamic_tools_updated', payload: { thread_id: thread, tools: Array.from({ length: 9 }, (_, i) => ({
+      type: 'namespace', name: 'space-' + i, description: 'Synthetic namespace', tools: [],
+    })) } },
   ];
+  const definitions = records.at(-1).payload.tools.slice(0, 8);
+  for (const tools of [[...definitions, null], [null, ...definitions]]) {
+    records.push({ type: 'dynamic_tools_updated', payload: { thread_id: thread, tools } });
+  }
   const indexes = [];
   t.after(async () => {
     for (const index of indexes.reverse()) await disposeIndexResources(index);
@@ -44,12 +54,24 @@ test('a recorded dynamic tool catalog and its empty reset retain separate Protoc
     const session = indexed.logicalEvents ? indexed : await materializeSessionForIndex(index, indexed);
     const hits = layer => codex.getTimeline(index, session, { layer, q: marker }).searchEventCount;
     assert.deepEqual([hits('main'), hits('protocol'), hits('raw')], [0, 1, 1], mode);
-    for (const line of [2, 3]) {
+    for (let line = 2; line <= rows.length; line++) {
       const owners = session.logicalEvents.filter(event => event.rawRefs.some(ref => ref.line === line));
       assert.equal(owners.length, 1, mode);
       const [owner] = owners;
       assert.equal(owner.layer, 'protocol', mode);
       assert.deepEqual(owner.rawRefs.map(ref => ref.line), [line], mode);
+      const detail = await codex.buildHydratedEventDetail(index, session, owner.id, 'protocol');
+      const catalog = detail.timelineSections.find(section => ['Recorded tool catalog replacement', 'Tool catalog cleared'].includes(section.title));
+      if (line === 2 || line === 7) {
+        assert.equal(catalog?.title, 'Recorded tool catalog replacement', mode);
+        assert.equal(catalog.entries[1].value, line === 2 ? marker : Array.from({ length: 8 }, (_, i) => 'space-' + i).join('\n'));
+        if (line === 7) assert.equal(catalog.entries[2].value, '1');
+      } else if (line === 3) {
+        assert.equal(catalog?.title, 'Tool catalog cleared', mode);
+        assert.equal(catalog.entries[0].value, '0');
+      } else {
+        assert.equal(catalog, undefined, mode);
+      }
       const raw = session.rawEvents.find(row => row.rawId === owner.rawRefs[0].rawId);
       assert.equal(raw.source.file, path.basename(file), mode);
       assert.equal(raw.source.line, line, mode);
