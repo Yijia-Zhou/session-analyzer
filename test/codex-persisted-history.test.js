@@ -214,6 +214,21 @@ test('remote audio is described as a URL and unmodeled split order remains inspe
   }
 });
 
+test('audio reference previews preserve complete code points at the length limit', async t => {
+  const prefix = 'a'.repeat(238);
+  const exact = prefix + '🎧';
+  const fitsBeforeEllipsis = 'a'.repeat(237) + '🎧';
+  const ids = [exact + '.wav', exact, fitsBeforeEllipsis + '.wav'];
+  const content = ids.map(file_id => ({ type: 'input_audio', file_id }));
+  const { index, session } = await fixture(t, [{ type: 'response_item', payload: { type: 'message', role: 'user', content } }]);
+  const owner = session.logicalEvents.find(event => event.rawRefs.some(ref => ref.line === 2));
+  const detail = await buildEventDetailForSession(index, session, owner.id, owner.layer);
+  const previews = detail.inspectorSections.find(s => s.title === 'Recorded audio attachments').entries;
+  assert.deepEqual(previews.map(entry => entry.value), [prefix + '…', exact, fitsBeforeEllipsis + '…'].map(id => 'Audio file reference · ' + id));
+  const raw = session.rawEvents.find(event => event.rawId === owner.rawRefs[0].rawId);
+  assert.deepEqual((await codex.readIndexedCodexRawRecord(index, session, raw)).parsed.payload.content, content);
+});
+
 test('audio extras identify the same source position as their descriptor when the hint moves', async t => {
   const records = [0, 1].map(withHint => ({ type: 'response_item', payload: { type: 'message', role: 'user',
     content: ['A', 'B'].map((file_id, i) => ({ type: 'input_audio', file_id, ...(i === withHint ? { codec_hint: 'wav' } : {}) })) } }));

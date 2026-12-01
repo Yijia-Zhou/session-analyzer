@@ -2,6 +2,7 @@
 
 const { redactEmbeddedDataUrls } = require('./shared/logical-detail-sanitizer');
 const AUDIO_DESCRIPTOR_LIMIT = 32;
+const AUDIO_REFERENCE_PREVIEW_LIMIT = 240;
 
 function audioReferenceKey(part) {
   const inline = typeof part?.audio_url === 'string' && part.audio_url.length > 0;
@@ -99,8 +100,13 @@ function audioDetail(payload, recordType, label) {
     if (entries.length >= AUDIO_DESCRIPTOR_LIMIT) { omitted = true; return; }
     let description = label(kind);
     if (value) {
-      const safe = redactEmbeddedDataUrls(value);
-      description += ' · ' + (safe.length > 240 ? safe.slice(0, 239) + '…' : safe);
+      let preview = redactEmbeddedDataUrls(value);
+      if (preview.length > AUDIO_REFERENCE_PREVIEW_LIMIT) {
+        let end = AUDIO_REFERENCE_PREVIEW_LIMIT - 1; // Leave room for the ellipsis.
+        if (preview.codePointAt(end - 1) > 0xffff) end -= 1;
+        preview = preview.slice(0, end) + '…';
+      }
+      description += ' · ' + preview;
     }
     const ordinal = String(entries.length + 1);
     entries.push({ key: position ? ordinal + ' · ' + position : ordinal, value: description });
