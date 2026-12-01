@@ -7,6 +7,8 @@ function createCodexDetailBuilder(deps) {
     externalToolInputFromRaw,
     asyncAgentMessageFromRaw,
     summarizeCodexAttachments,
+    receiptFrameLinks,
+    audioDetail,
     CODEX_DELIVERY_CONFIRMED_TEXT = 'Host confirmed sending this message.',
     CODEX_DELIVERY_NO_EXCERPT_TEXT = 'Host confirmed sending this message. The full body was not retained.',
     CODEX_DELIVERY_PARTIAL_TEXT = 'Host confirmed sending this message. Only an excerpt was retained.',
@@ -103,7 +105,7 @@ function createCodexDetailBuilder(deps) {
   const CODE_MODE_COLLAPSED_PREVIEW_ITEM_LIMIT = 2;
   const CODE_MODE_COLLAPSED_PREVIEW_TEXT_LIMIT = 160;
   const CODE_MODE_SOURCE_EXCERPT_SUMMARY_LINE_LIMIT = 2;
-  const BACKGROUND_TERMINAL_NAVIGATION_DIRECTORY_LIMIT = 128;
+  const DETAIL_LINK_DIRECTORY_LIMIT = 128;
 
   function rawPrimarySections(raw, relatedEvent, session = {}, locale = 'en') {
     if (relatedEvent?.kind === 'protocol') {
@@ -254,7 +256,7 @@ function createCodexDetailBuilder(deps) {
             ? extractConversationSections([{ ...raws[0], messageText: shortened
               ? frameText.slice(0, edgeChars).replace(/[\uD800-\uDBFF]$/u, '') + '\n…\n'
                 + frameText.slice(-edgeChars).replace(/^[\uDC00-\uDFFF]/u, '') : frameText }])
-            : extractConversationSections(raws);
+            : extractConversationSections(raws, { omitModeledAudio: event.kind === 'user_message' });
         if (facts?.role) {
           const notice = facts.type === 'frame' ? 'Voice transcript from a recorded realtime frame.'
             : 'Committed transcript segment; modality and agent-turn boundaries are not inferred.';
@@ -1019,17 +1021,22 @@ function createCodexDetailBuilder(deps) {
 
   function codeModeEventRefsSection(event, session, locale) {
     const ids = event.codeModeOperation?.eventRefs || [];
-    const items = ids.map((id) => {
-      const target = session.logicalEvents.find((candidate) => candidate.id === id);
-      if (!target) return null;
-      return {
-        id: target.id,
-        label: localizedLogicalLabel(target, locale),
-        kind: target.kind,
-        status: target.status,
-      };
-    }).filter(Boolean);
-    return items.length ? { purpose: 'traceability', type: 'event_refs', title: 'Observed nested activity', items } : null;
+    if (!ids.length) return null;
+    const directory = ids.slice(0, DETAIL_LINK_DIRECTORY_LIMIT);
+    const pending = new Set(directory);
+    const targets = new Map();
+    for (const candidate of session.logicalEvents) {
+      if (pending.delete(candidate.id)) targets.set(candidate.id, candidate);
+      if (!pending.size) break;
+    }
+    const items = directory.map(id => targets.get(id)).filter(Boolean).map(target => ({
+      id: target.id,
+      label: localizedLogicalLabel(target, locale),
+      kind: target.kind,
+      status: target.status,
+    }));
+    return { purpose: 'traceability', type: 'event_refs', title: 'Observed nested activity', items,
+      ...(ids.length > items.length ? { omittedCount: ids.length - items.length } : {}) };
   }
 
   function backgroundTerminalRelationIndexes(session) {
@@ -1122,7 +1129,7 @@ function createCodexDetailBuilder(deps) {
       const next = currentIndex >= 0 && currentIndex + 1 < associated.length
         ? associated[currentIndex + 1]
         : null;
-      const directory = associated.length <= BACKGROUND_TERMINAL_NAVIGATION_DIRECTORY_LIMIT
+      const directory = associated.length <= DETAIL_LINK_DIRECTORY_LIMIT
         ? associated.filter((event) => event.id !== logical.id)
         : [];
       return {
@@ -1130,18 +1137,21 @@ function createCodexDetailBuilder(deps) {
           purpose: 'traceability',
           type: 'event_refs',
           title: 'Originating command',
+          sequential: true,
           items: [originRef],
         } : null,
         previousSection: previous ? {
           purpose: 'traceability',
           type: 'event_refs',
           title: 'Previous terminal request',
+          sequential: true,
           items: [backgroundTerminalEventRef(previous, session, locale)].filter(Boolean),
         } : null,
         nextSection: next ? {
           purpose: 'traceability',
           type: 'event_refs',
           title: 'Next terminal request',
+          sequential: true,
           items: [backgroundTerminalEventRef(next, session, locale)].filter(Boolean),
         } : null,
         associatedSection: directory.length ? {
@@ -1156,20 +1166,14 @@ function createCodexDetailBuilder(deps) {
     if (!isOrigin) return { originSection: null, associatedSection: null, previousSection: null, nextSection: null };
     const associated = confirmedBackgroundTerminalContinuations(session, logical.id, eventIndex);
     // Bound the directory before projecting references; sequential links still use all relations.
-    const directory = associated.slice(0, BACKGROUND_TERMINAL_NAVIGATION_DIRECTORY_LIMIT);
+    const directory = associated.slice(0, DETAIL_LINK_DIRECTORY_LIMIT);
     return {
       originSection: null,
-      directoryNotice: directory.length < associated.length ? {
-        purpose: 'traceability',
-        type: 'notice',
-        level: 'info',
-        title: 'Follow-up terminal requests',
-        text: i18n.t(locale, 'ui', 'terminalDirectoryLimited', { shown: directory.length, total: associated.length }),
-      } : null,
       associatedSection: directory.length ? {
         purpose: 'traceability',
         type: 'event_refs',
         title: 'Follow-up terminal requests',
+        ...(directory.length < associated.length ? { omittedCount: associated.length - directory.length } : {}),
         items: directory.map((event) => backgroundTerminalEventRef(event, session, locale)).filter(Boolean),
       } : null,
       previousSection: null,
@@ -1253,6 +1257,27 @@ function createCodexDetailBuilder(deps) {
       else detailSections.inspectorSections.push(makeNoticeSection('Unresolved reference', 'No unique, same-owner target is available in this accepted history.', 'info', 'traceability'));
     }
     appendAttachmentSections(detailSections, logical, raws, locale);
+    if (logical.kind === 'user_message' || logical.kind === 'user_shell_command' || logical.layer === 'protocol') {
+      const frameLinks = receiptFrameLinks(options.referenceSession || session, raws);
+      const mediaSections = [];
+      if (frameLinks?.items.length) mediaSections.push({ purpose: 'traceability', type: 'event_refs', title: 'Referenced realtime frames', items: frameLinks.items });
+      if (frameLinks?.unchecked) maybePushKvSection(mediaSections, 'Realtime source lookup', [
+        { key: 'Unchecked source IDs (see Raw)', value: String(frameLinks.unchecked) },
+      ], 'traceability');
+      const spansFiles = logical.rawRefs.some(ref => ref.file !== logical.rawRefs[0].file);
+      for (const raw of raws) {
+        const label = key => i18n.sectionTitle(key, locale);
+        const audio = audioDetail(raw.parsed?.payload, raw.recordType, label);
+        if (!audio.entries.length) continue;
+        if (raws.length > 1) audio.entries.unshift(spansFiles
+          ? { key: 'Source file and line', value: `${raw.source.file}:${raw.source.line}` }
+          : { key: 'Source line', value: String(raw.source.line) });
+        maybePushKvSection(mediaSections, 'Recorded audio attachments', audio.entries, 'content');
+        if (audio.orderUnknown) mediaSections.push(makeNoticeSection('Attachment order', 'The record does not establish the order of all audio attachments.', 'info', 'content'));
+        if (audio.omitted) mediaSections.push(makeNoticeSection('Recorded audio attachments', 'Additional attachments remain available through Raw refs.', 'info', 'content'));
+      }
+      detailSections.inspectorSections.unshift(...mediaSections);
+    }
     if (logical.cacheObservation) {
       const cacheSections = cacheObservationPresentation.cacheObservationDetailSections(
         logical.cacheObservation,
@@ -1278,7 +1303,6 @@ function createCodexDetailBuilder(deps) {
       detailSections.timelineSections.unshift(summary);
       detailSections.inspectorSections.unshift(summary);
     }
-    if (terminalNavigation.directoryNotice) detailSections.inspectorSections.push(terminalNavigation.directoryNotice);
     if (terminalNavigation.associatedSection) detailSections.inspectorSections.push(terminalNavigation.associatedSection);
     if (!detailSections.timelineSections.length && !detailSections.inspectorSections.length) {
       detailSections.inspectorSections.push(makeRawJsonSection('Unmodeled fields', logicalFallbackPayload(raws), false, 'fallback'));

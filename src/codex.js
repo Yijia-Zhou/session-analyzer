@@ -40,11 +40,13 @@ const i18n = require('./shared/i18n');
 const { asyncMessageMetadata } = require('./codex-async-message');
 const { resolvedSubAgentStartup, additionalToolsSummary } = require('./codex-turn-items');
 const rolloutHistory = require('./codex-rollout-history');
+const { EXTERNALIZED_IMAGE_MARKER } = require('./codex-attachments');
 const { readCurrentRolloutPaths } = require('./codex-current-rollout');
 const { historyFacts, validHistoryFacts, validHistoryTarget, resolveHistoryReference, historyOwner } = require('./codex-persisted-history');
 const codexMessageEvidence = {
   ...require('./codex-turn-items'),
   ...require('./codex-persisted-history'),
+  ...require('./codex-audio-detail'),
   ...require('./codex-async-message'),
   ...require('./codex-attachments'),
   ...require('./codex-external-input'),
@@ -145,7 +147,6 @@ const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/
 
 const SECTION_TYPES = new Set(['markdown', 'code', 'terminal', 'json', 'diff', 'patch', 'kv', 'tool_attempts', 'notice', 'raw_json', 'token_usage', 'usage_limits', 'user_input', 'plan_update', 'collaboration', 'image_preview', 'event_refs', 'code_mode_trace', 'code_mode_tool_projection', 'code_mode_source', 'web_request']);
 const TIMELINE_DATA_URL_MARKER = '[data URL omitted]';
-const EMBEDDED_IMAGE_EXTERNALIZED_MARKER = '[embedded image payload externalized; open raw refs for source]';
 const IMAGE_PREVIEW_LIMIT = 8;
 const IMAGE_PREVIEW_MAX_ENCODED_CHARS = 16 * 1024 * 1024;
 const IMAGE_PREVIEW_MAX_DECODED_BYTES = 12 * 1024 * 1024;
@@ -1614,8 +1615,14 @@ function makeRawJsonSection(title, value, expanded = false, purpose) {
   }, purpose);
 }
 
-function logicalFallbackPayload(raws) {
+function logicalFallbackPayload(raws, { omitModeledAudio = false } = {}) {
   const values = (raws || []).map((raw) => {
+    if (omitModeledAudio) {
+      const original = raw.originalRaw || raw;
+      const payload = original.parsed?.payload;
+      const residual = codexMessageEvidence.unmodeledAudioPayload(payload, original.recordType);
+      if (residual !== payload) return residual;
+    }
     if (raw?.parsed && Object.hasOwn(raw.parsed, 'payload')) return raw.parsed.payload;
     if (raw && Object.hasOwn(raw, 'payload')) return raw.payload;
     return raw?.parsed;
@@ -2657,11 +2664,11 @@ function logicalMeta(event) {
   };
 }
 
-function extractConversationSections(raws) {
+function extractConversationSections(raws, options) {
   const sections = [];
   maybePushMarkdownSection(sections, 'Message', uniqueNonEmpty(raws.map((raw) => raw.messageText)).join('\n\n'), 'content');
   hideSectionTitle(sections[0]);
-  if (!sections.length) sections.push(makeRawJsonSection('Unmodeled fields', logicalFallbackPayload(raws), false, 'fallback'));
+  if (!sections.length) sections.push(makeRawJsonSection('Unmodeled fields', logicalFallbackPayload(raws, options), false, 'fallback'));
   return sections;
 }
 
@@ -3378,13 +3385,13 @@ function externalizeEmbeddedImages(value, source, images = [], jsonPath = [], se
         estimatedBytes: inspected.estimatedBytes,
         dedupeKey: imagePresentationKey(value, inspected.mimeType),
       });
-      return EMBEDDED_IMAGE_EXTERNALIZED_MARKER;
+      return EXTERNALIZED_IMAGE_MARKER;
     }
     if (!/data:image\/(?:png|jpeg|gif|webp|avif);base64,/i.test(value)) return value;
     return redactEmbeddedBase64DataUrls(
       value,
       /data:image\/(?:png|jpeg|gif|webp|avif);base64,/gi,
-      EMBEDDED_IMAGE_EXTERNALIZED_MARKER,
+      EXTERNALIZED_IMAGE_MARKER,
     );
   }
   if (!value || typeof value !== 'object' || seen.has(value)) return value;
@@ -3411,7 +3418,7 @@ function externalizeKnownImageGenerationResult(record, source, images = []) {
   if (typedImage && codexMessageEvidence.hasGeneratedImageFile(payload)) {
     // GeneratedImageRef::File wins even when a migration left stale inline bytes.
     // The exact row remains available through its snapshot-bound Raw reference.
-    if (payload.result) payload.result = EMBEDDED_IMAGE_EXTERNALIZED_MARKER;
+    if (payload.result) payload.result = EXTERNALIZED_IMAGE_MARKER;
     return;
   }
   const inspected = inspectSupportedBareImageBase64(payload.result);
@@ -3429,7 +3436,7 @@ function externalizeKnownImageGenerationResult(record, source, images = []) {
     encoding: 'bare_base64',
     detail: 'generated image',
   });
-  payload.result = EMBEDDED_IMAGE_EXTERNALIZED_MARKER;
+  payload.result = EXTERNALIZED_IMAGE_MARKER;
 }
 
 function imagePreviewUrl(sessionId, eventId, previewId) {
@@ -3492,8 +3499,13 @@ function sanitizeLogicalEventDto(dto) {
 }
 
 function sanitizeLogicalDetailSection(section) {
-  if (section?.type !== 'image_preview') return sanitizeToolInspectorValue(section);
   const sanitized = sanitizeToolInspectorValue(section);
+  if (section?.type === 'event_refs') {
+    sanitized.items = sanitized.items.filter((item, index) => item.id === section.items[index].id);
+    const omitted = section.items.length - sanitized.items.length;
+    if (omitted) sanitized.omittedCount = (section.omittedCount || 0) + omitted;
+  }
+  if (section?.type !== 'image_preview') return sanitized;
   sanitized.images = (section.images || []).map((image) => {
     const src = safeImagePreviewUrl(image?.src);
     return src ? { ...sanitizeToolInspectorValue(image), src } : null;
@@ -4329,7 +4341,7 @@ function extractWebSearchSections(raws, event) {
   return { timelineSections, inspectorSections };
 }
 
-function extractProtocolDetailSections(event, raws, locale = 'en') {
+function extractProtocolDetailSections(event, raws, locale = 'en', { receiptPreview = true } = {}) {
   const timelineSections = [];
   const inspectorSections = [];
   const primary = raws[0];
@@ -4433,7 +4445,16 @@ function extractProtocolDetailSections(event, raws, locale = 'en') {
   const inventory = metadata && executedToolCallInventorySections(raws)[0];
   if (inventory) inspectorSections.push(inventory);
   if (!timelineSections.length) {
-    let payload = logicalFallbackPayload(raws);
+    let payload = logicalFallbackPayload(raws, { omitModeledAudio: true });
+    if (receiptPreview && primary.recordType === 'realtime_item' && codexMessageEvidence.standaloneFrameReceipt(payload)
+        && payload.source_event_ids.length > codexMessageEvidence.RECEIPT_SOURCE_ID_LIMIT) {
+      const ids = payload.source_event_ids;
+      const shown = ids.slice(0, codexMessageEvidence.RECEIPT_SOURCE_ID_LIMIT);
+      maybePushKvSection(inspectorSections, 'Receipt preview', [
+        { key: 'Source IDs shown (full list in Raw)', value: `${shown.length} / ${ids.length}` },
+      ], 'traceability');
+      payload = { ...payload, source_event_ids: shown };
+    }
     if (inventory) {
       const key = 'internal_chat_message_metadata_passthrough';
       const consumed = ['executed_tool_calls'];
@@ -4448,7 +4469,7 @@ function extractProtocolDetailSections(event, raws, locale = 'en') {
 }
 
 function extractProtocolSections(event, raws, locale = 'en') {
-  const detail = extractProtocolDetailSections(event, raws, locale);
+  const detail = extractProtocolDetailSections(event, raws, locale, { receiptPreview: false });
   return [...detail.timelineSections, ...detail.inspectorSections];
 }
 
@@ -8606,7 +8627,7 @@ async function buildHydratedEventDetail(index, session, eventId, layer = 'main',
     });
     throwIfAborted(options.signal);
     const historyReference = resolveHistoryReference(session, session.logicalEvents.find((event) => event.id === eventId));
-    return buildEventDetail({ ...session, rawEvents: hydratedRaws }, eventId, layer, { ...options, historyReference, historyOwnerId: historyOwner(session) });
+    return buildEventDetail({ ...session, rawEvents: hydratedRaws }, eventId, layer, { ...options, referenceSession: session, historyReference, historyOwnerId: historyOwner(session) });
   });
 }
 

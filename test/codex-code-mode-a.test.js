@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { buildEventDetailForSession } = require('../src/source-adapters');
 const {
   buildHydratedEventDetail,
   buildIndex,
@@ -16,7 +17,7 @@ const {
   CODE_MODE_REQUEST_EVIDENCE,
 } = require('../src/shared/code-mode-presentation-contract');
 
-async function candidateIndex(t) {
+async function candidateIndex(t, nestedIds = ['nested-a']) {
   const codexHome = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-analyzer-code-mode-a-'));
   t.after(() => fsp.rm(codexHome, { recursive: true, force: true }));
   const repoRoot = path.join(codexHome, 'repo');
@@ -28,7 +29,7 @@ async function candidateIndex(t) {
     { type: 'response_item', timestamp: '2026-07-14T00:00:01.000Z', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'exec-a', turn_id: 'turn-a', input: "const value = await tools.shell_command({ command: 'echo fixture', sandbox_permissions: 'require_escalated' }); text(value);" } },
     { type: 'response_item', timestamp: '2026-07-14T00:00:02.000Z', payload: { type: 'custom_tool_call_output', call_id: 'exec-a', turn_id: 'turn-a', output: 'Script running with cell ID 4242\nexec-output-token' } },
     { type: 'response_item', timestamp: '2026-07-14T00:00:03.000Z', payload: { type: 'function_call', name: 'wait', call_id: 'wait-a', turn_id: 'turn-a', arguments: '{"cell_id":"4242"}' } },
-    { type: 'event_msg', timestamp: '2026-07-14T00:00:04.000Z', payload: { type: 'mcp_tool_call_end', call_id: 'nested-a', turn_id: 'turn-a', tool_name: 'nested-search-token', status: 'failed' } },
+    ...nestedIds.map(call_id => ({ type: 'event_msg', timestamp: '2026-07-14T00:00:04.000Z', payload: { type: 'mcp_tool_call_end', call_id, turn_id: 'turn-a', tool_name: 'nested-search-token', status: 'failed' } })),
     { type: 'response_item', timestamp: '2026-07-14T00:00:05.000Z', payload: { type: 'function_call_output', call_id: 'wait-a', turn_id: 'turn-a', output: 'Script completed\nwait-output-token' } },
   ];
   await fsp.writeFile(path.join(dir, `rollout-${id}.jsonl`), `${records.map(JSON.stringify).join('\n')}\n`, 'utf8');
@@ -103,6 +104,47 @@ test('candidate A counts and searches one operation plus nested activity while w
   assert.equal(Object.hasOwn(detail.presentation, 'codeModeDeclaredRequests'), false);
   assert.equal(Object.hasOwn(declaredShell.events[0].presentationFacts, 'variant'), false);
   assert.equal(Object.hasOwn(declaredShell.events[0].presentationFacts, 'resultAssociation'), false);
+});
+
+test('large nested link directories retain exact destinations and leave the command and result readable', async t => {
+  const { id, index } = await candidateIndex(t, Array.from({ length: 250 }, (_, i) => String(i).padEnd(2000, 'x')));
+  const session = index.sessionsById.get(id);
+  const operation = session.logicalEvents.find(e => e.kind === 'code_mode_operation');
+  const detail = await buildEventDetailForSession(index, session, operation.id, 'main');
+  const refs = detail.inspectorSections.find(s => s.type === 'event_refs');
+  assert.equal(operation.codeModeOperation.eventRefs.length, 250);
+  assert.ok(refs.items.length > 0 && refs.omittedCount > 0);
+  assert.equal(refs.items.length + refs.omittedCount, 250);
+  assert.deepEqual(refs.items.map(item => item.id), operation.codeModeOperation.eventRefs.slice(0, refs.items.length));
+  assert.ok(refs.items.every(item => item.layer === 'main'));
+  assert.match(JSON.stringify(detail.timelineSections), /echo fixture/);
+  assert.match(JSON.stringify(detail.timelineSections), /wait-output-token/);
+});
+
+test('a 5001-call nested directory can be inspected without shortening the canonical relation', async t => {
+  const { id, index } = await candidateIndex(t, Array.from({ length: 5001 }, (_, i) => `nested-${i}`));
+  const session = index.sessionsById.get(id);
+  const operation = session.logicalEvents.find(event => event.kind === 'code_mode_operation');
+  const detail = await buildEventDetailForSession(index, session, operation.id, 'main');
+  const refs = detail.inspectorSections.find(section => section.type === 'event_refs');
+  assert.equal(operation.codeModeOperation.eventRefs.length, 5001);
+  assert.ok(refs.items.length > 0 && refs.items.length <= 128);
+  assert.deepEqual(refs.items.map(item => item.id), operation.codeModeOperation.eventRefs.slice(0, refs.items.length));
+  assert.equal(refs.items.length + refs.omittedCount, 5001);
+  assert.match(JSON.stringify(detail.timelineSections), /echo fixture/);
+  assert.match(JSON.stringify(detail.timelineSections), /wait-output-token/);
+});
+
+test('a redacted nested destination is counted while adjacent exact targets remain navigable', async t => {
+  const { id, index } = await candidateIndex(t, ['before', 'data:text/plain,example', 'after']);
+  const session = index.sessionsById.get(id);
+  const operation = session.logicalEvents.find(event => event.kind === 'code_mode_operation');
+  const detail = await buildEventDetailForSession(index, session, operation.id, 'main');
+  const refs = detail.inspectorSections.find(section => section.type === 'event_refs');
+  const [before, embedded, after] = operation.codeModeOperation.eventRefs;
+  assert.ok(embedded.includes('data:text/plain,example'));
+  assert.deepEqual(refs.items.map(item => item.id), [before, after]);
+  assert.equal(refs.omittedCount, 1);
 });
 
 test('public Code Mode context is parity-safe, omits unproven parents, and preserves kind filtering', async (t) => {

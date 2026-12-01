@@ -397,6 +397,10 @@ test('bounded terminal directory explains its limit and links beyond it in both 
     const { page } = await openApp(t, index, { locale });
     await page.locator(`#timeline .event[data-event-id="${originId}"] .eventKind`).click();
     if (presentation === 'trajectory') await page.locator('#mainPresentationControl [data-main-presentation="trajectory"]').click();
+    const directoryNotice = page.locator('#detail .terminalRequestDirectory + p');
+    await directoryNotice.waitFor();
+    assert.match(await directoryNotice.innerText(), /128.*129/);
+    assert.match(await directoryNotice.innerText(), locale === 'en' ? /Next terminal request/ : /下一个终端请求/);
     await page.locator('#detail .terminalRequestDirectory > summary').click();
     await page.locator(`#detail [data-target-event-id="${requests[127].id}"]`).waitFor();
     assert.match(await page.locator('#detail').innerText(), /128.*129/);

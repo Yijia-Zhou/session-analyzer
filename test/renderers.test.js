@@ -116,6 +116,7 @@ test('renderer outputs safe markdown, code, terminal, json, diff, notice, and kv
   assert.match(eventRefs, /data-event-ref-id="event-&lt;1&gt;"/);
   assert.match(eventRefs, /Nested &lt;tool&gt;/);
   assert.doesNotMatch(eventRefs, /Nested <tool>/);
+  assert.match(renderSection({ type: 'event_refs', items: [], omittedCount: 42 }), /Additional links omitted: 42/);
   assert.match(webRequest, /class="eventSection webRequestBlock"/);
   assert.match(webRequest, /site:example\.test &lt;query&gt;/);
   assert.match(webRequest, /Domains/);

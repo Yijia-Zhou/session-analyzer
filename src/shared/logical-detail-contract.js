@@ -83,7 +83,7 @@ const SECTION_KEYS_BY_TYPE = Object.freeze({
   image_preview: ['images', 'notice'],
   notice: ['text', 'level'],
   raw_json: ['value', 'expanded'],
-  event_refs: ['items'],
+  event_refs: ['items', 'omittedCount', 'sequential'],
   ...CODE_MODE_DETAIL_SECTION_KEYS,
 });
 
@@ -575,6 +575,12 @@ function validateLogicalDetailSectionShape(section, path) {
       break;
     case 'event_refs':
       validateEventRefItems(section.items, `${path}.items`);
+      if (section.sequential !== undefined && (section.sequential !== true || section.items.length > 1)) {
+        throw detailContractError('sequential navigation accepts a single destination', `${path}.sequential`);
+      }
+      if (section.omittedCount !== undefined && (!Number.isSafeInteger(section.omittedCount) || section.omittedCount < 0)) {
+        throw detailContractError('invalid omitted reference count', `${path}.omittedCount`);
+      }
       break;
     case 'user_input':
       validateUserInputQuestions(section.questions, `${path}.questions`);
@@ -946,9 +952,38 @@ function sanitizeTypedValue(value, state, key = '', sectionRoot = false, preserv
   return output;
 }
 
+function sanitizeEventRefsSection(section, budget) {
+  const result = sanitizeTypedValue({ ...section, items: [] }, budget);
+  for (const item of section.items) {
+    if (budget.remainingStringChars !== null && item.id.length > budget.remainingStringChars) continue;
+    const trial = { ...budget, truncated: false };
+    const safe = sanitizeTypedValue(item, trial);
+    if (trial.truncated || safe.id !== item.id) continue;
+    result.items.push(safe);
+    budget.remainingStringChars = trial.remainingStringChars;
+  }
+  const omitted = section.items.length - result.items.length;
+  if (omitted) result.omittedCount = (section.omittedCount || 0) + omitted;
+  return result;
+}
+
 function sanitizeStructuredLogicalDetailDto(dto, options = {}) {
   validateStructuredLogicalDetailDto(dto, options);
   const state = createSanitizerState(options);
+  const navigation = new Map();
+  const references = [...dto.timelineSections, ...dto.inspectorSections].filter(section => section.type === 'event_refs');
+  for (const section of references) {
+    if (section.sequential) navigation.set(section, sanitizeEventRefsSection(section, state));
+  }
+  // Share at most one eighth of the text allowance across link directories.
+  // Charge only retained rows, leaving the rest for the request and result.
+  const allowance = Math.floor((state.remainingStringChars ?? DEFAULT_SANITIZER_LIMITS.maxTotalStringChars) / 8);
+  const linkBudget = { ...state, remainingStringChars: allowance };
+  for (const section of references) {
+    if (!section.sequential) navigation.set(section, sanitizeEventRefsSection(section, linkBudget));
+  }
+  if (state.remainingStringChars !== null) state.remainingStringChars -= allowance - linkBudget.remainingStringChars;
+  const sanitizeSection = section => navigation.get(section) ?? sanitizeTypedValue(section, state, '', true);
   const sanitized = {
     id: dto.id,
     schemaVersion: dto.schemaVersion,
@@ -960,8 +995,8 @@ function sanitizeStructuredLogicalDetailDto(dto, options = {}) {
     sourceLocator: dto.sourceLocator,
     meta: sanitizeTypedValue(dto.meta, state),
     rawRefs: dto.rawRefs,
-    timelineSections: dto.timelineSections.map((section) => sanitizeTypedValue(section, state, '', true)),
-    inspectorSections: dto.inspectorSections.map((section) => sanitizeTypedValue(section, state, '', true)),
+    timelineSections: dto.timelineSections.map(sanitizeSection),
+    inspectorSections: dto.inspectorSections.map(sanitizeSection),
     ...(dto.presentation === undefined ? {} : { presentation: sanitizeTypedValue(dto.presentation, state) }),
   };
   validateStructuredLogicalDetailDto(sanitized, options);

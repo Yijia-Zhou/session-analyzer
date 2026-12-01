@@ -85,6 +85,7 @@
     "src/codex.js",
     "src/codex-legacy-raw-owners.js",
     "src/codex-attachments.js",
+    "src/codex-audio-detail.js",
     "src/codex-async-message.js",
     "src/codex-external-input.js",
     "src/codex-persisted-history.js",

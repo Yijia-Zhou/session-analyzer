@@ -42,6 +42,14 @@ The [2026-09-29 follow-up](../design-docs/claude-2.1.283-compatibility.md) captu
 
 ## Tracked items / 跟踪条目
 
+<a id="deepseek-code-mode-directory-capacity"></a>
+
+### 34. DeepSeek Code Mode directory capacity / DeepSeek Code Mode 目录容量
+
+Open (P2). At `ab5087d`, a synthetic `run_code` with 129 dispatches returned all 129 nested links. With 5,001 dispatches, the Inspector failed to open because `event_refs.items` exceeded the shared 5,000-item Detail validation limit. Frequency in natural logs is unknown. The DeepSeek builder predates the Codex directory limit. / 待处理（P2）。在 `ab5087d` 上，含 129 个 dispatch 的合成 `run_code` 展示全部 129 个嵌套链接；含 5,001 个时，`event_refs.items` 超过共享详情校验的 5,000 项上限，检查器无法打开。真实日志中的发生频率未知。DeepSeek 的目录构造早于 Codex 的目录限额。[DeepSeek Detail builder](../../src/deepseek-harness-detail.js)
+
+In a separate DeepSeek capacity change, bound the displayed directory before validation and report the omitted count. Reuse both fixtures to check that the command, result, exact link targets and complete canonical relations remain available. / 后续单独处理 DeepSeek 容量，在校验前限制展示目录并报告省略数。用上述两种规模验收命令和结果可读、展示链接准确、原始关联完整。
+
 ### 33. Search matches near the end of a long line / 长行末尾的搜索命中
 
 Open (P2), present on development base `629a8aa` since `f6dbeab`. For a single line of 400 ASCII `x` characters followed by `needle`, `excerptText(line, 400)` returns an 88-character excerpt. Passing it with the identical full line to `excerptCoveredByText` returns `false`. The History viewer can consequently offer to reveal a match that the reader already sees. / 待修复（P2），由 `f6dbeab` 引入，在开发基线 `629a8aa` 中已存在。一行由 400 个 ASCII 字符 `x` 和末尾的 `needle` 组成，在偏移 400 处得到 88 字符的节选。将节选和完整原行传入覆盖判断会返回 `false`，History 界面因而可能提示查看一处已经可见的命中。[Excerpt producer](../../src/history-search-text.js) · [Browser comparison](../../src/browser/search-excerpt.js)

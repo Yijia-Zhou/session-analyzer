@@ -509,6 +509,7 @@ module.exports = {
   ATTACHMENT_SUMMARY_VERSION,
   DEFAULT_MAX_ATTACHMENTS,
   DEFAULT_MAX_REFERENCE_CHARS,
+  EXTERNALIZED_IMAGE_MARKER,
   summarizeCodexAttachments,
   summarizeLegacyImageAttachments,
   summarizeResponseContentAttachments,
