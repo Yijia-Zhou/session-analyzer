@@ -551,10 +551,14 @@
     }).join('');
     const directory = ['Follow-up terminal requests', 'Associated terminal requests']
       .some((title) => section.title === title || section.title === i18n.sectionTitle(title, locale()));
+    const shown = section.items?.length || 0;
+    const omitted = section.omittedCount || 0;
+    const notice = omitted && (directory
+      ? tr('terminalDirectoryLimited', { shown, total: shown + omitted })
+      : tr('omittedEventRefs', { count: omitted }));
     return `<section class="eventSection"><div class="eventRefsBlock">${directory
-      ? `<details class="terminalRequestDirectory"><summary>${escapeHtml(section.title)} · ${(section.items || []).length}</summary><ul>${items}</ul></details>`
-      : `${renderSectionTitle(section)}<ul>${items}</ul>`}${section.omittedCount
-      ? `<p>${escapeHtml(tr('omittedEventRefs', { count: section.omittedCount }))}</p>` : ''}</div></section>`;
+      ? `<details class="terminalRequestDirectory"><summary>${escapeHtml(section.title)} · ${shown}</summary><ul>${items}</ul></details>`
+      : `${renderSectionTitle(section)}<ul>${items}</ul>`}${notice ? `<p>${escapeHtml(notice)}</p>` : ''}</div></section>`;
   }
 
   function renderCodeModeTrace(section) {

@@ -55,7 +55,6 @@
         terminalRecordedRunning: 'This receipt records a running process; its later outcome is not established here.',
         terminalExitUnrecorded: 'Completion recorded · process exit code not recorded.',
         terminalCompletionMissing: 'Incomplete record · process completion is not established here.',
-        terminalDirectoryLimited: 'Showing the first {shown} of {total} recorded requests. Open a request and use Next terminal request to continue beyond this directory.',
         selectProject: 'Select project',
         select: 'Select',
         change: 'Change',
@@ -1187,6 +1186,7 @@
       renderer: {
         recordedConfiguration: 'Recorded configuration',
         omittedEventRefs: 'Additional links omitted: {count}',
+        terminalDirectoryLimited: 'Showing {shown} of {total} recorded requests. Use Next terminal request from an open request to continue.',
         configurationEffort: 'Effort',
         configurationContextEffort: 'Context effort',
         configurationMixed: 'Multiple observations',
@@ -1295,7 +1295,6 @@
         terminalRecordedRunning: '此回执记录进程仍在运行；不能据此确定后续结果。',
         terminalExitUnrecorded: '已完成记录 · 进程退出码未记录。',
         terminalCompletionMissing: '记录未完成 · 此处尚无进程结束证据。',
-        terminalDirectoryLimited: '展示前 {shown} 条，共 {total} 条已记录请求。打开请求后，可使用“下一个终端请求”继续查看目录以外的记录。',
         selectProject: '选择项目',
         select: '选择',
         change: '切换',
@@ -2532,7 +2531,8 @@
       },
       renderer: {
         recordedConfiguration: '已记录配置',
-        omittedEventRefs: '因展示上限省略的链接数：{count}',
+        omittedEventRefs: '已省略的链接数：{count}',
+        terminalDirectoryLimited: '已展示 {shown} 条，共 {total} 条已记录请求。在已打开的请求中可使用“下一个终端请求”继续查看。',
         configurationEffort: '推理强度',
         configurationContextEffort: '上下文推理强度',
         configurationMixed: '涉及多段观测',

@@ -213,6 +213,10 @@ Synthetic Detail checks cover a partial legacy reference list with repeated inli
 
 A 250-call fixture with long routing IDs checks that commands and results remain readable and visible links retain exact destinations. Receipt tests compare the clipped Protocol list with complete Raw. Audio fixtures cover remote URLs, embedded data and rejected order retained in fallback. / 含 250 个长调用 ID 的用例验证命令与结果可读、展示的链接可准确定位。回执用例对照截短的 Protocol 列表与完整 Raw，音频用例覆盖远程地址、内嵌数据及在回退详情中保留的无效顺序。
 
+Four synthetic navigation cases failed against `1d595f2`. Regression coverage checks a readable Detail for 5,001 nested calls, exact origin/previous/next targets with 25,000-character call IDs, omission of an ID changed by redaction, and one shown/total count after both row and text limits affect a 129-request directory. Natural incidence is unknown. / 四个导航合成用例在 `1d595f2` 上均复现问题。回归覆盖 5,001 个嵌套调用时详情可读、调用 ID 长达 25,000 字符时起点与前后目标准确、脱敏改写目标时计为省略，以及 129 条请求同时触及条数和文本上限时仅显示一个准确的展示数／总数。真实记录中的发生频率尚未核实。
+
+Independent review reproduced HTTP 431 when opening a target with a 25,000-character call ID through the existing browser GET route. The Detail DTO preserves its exact ID. Browser tests exercise directory traversal with ordinary IDs. A transport change would affect event reads across sources. Revisit separately if a supported writer or historical import supplies IDs exceeding the HTTP limit. / 独立复审复现了既有传输边界：浏览器通过 GET 打开调用 ID 长达 25,000 字符的目标时，服务返回 HTTP 431。详情 DTO 保留了精确 ID；浏览器回归使用常规 ID 验证跨目录跳转。传输改动涉及各来源的事件读取。如受支持的 writer 或历史导入提供了超过 HTTP 限额的 ID，另行处理。
+
 ## Original sequencing and remaining evidence / 原定次序与待补证据
 
 **Deferred findings from merge review / 合并审阅的延期项**

@@ -3499,8 +3499,13 @@ function sanitizeLogicalEventDto(dto) {
 }
 
 function sanitizeLogicalDetailSection(section) {
-  if (section?.type !== 'image_preview') return sanitizeToolInspectorValue(section);
   const sanitized = sanitizeToolInspectorValue(section);
+  if (section?.type === 'event_refs') {
+    sanitized.items = sanitized.items.filter((item, index) => item.id === section.items[index].id);
+    const omitted = section.items.length - sanitized.items.length;
+    if (omitted) sanitized.omittedCount = (section.omittedCount || 0) + omitted;
+  }
+  if (section?.type !== 'image_preview') return sanitized;
   sanitized.images = (section.images || []).map((image) => {
     const src = safeImagePreviewUrl(image?.src);
     return src ? { ...sanitizeToolInspectorValue(image), src } : null;

@@ -121,6 +121,32 @@ test('large nested link directories retain exact destinations and leave the comm
   assert.match(JSON.stringify(detail.timelineSections), /wait-output-token/);
 });
 
+test('a 5001-call nested directory can be inspected without shortening the canonical relation', async t => {
+  const { id, index } = await candidateIndex(t, Array.from({ length: 5001 }, (_, i) => `nested-${i}`));
+  const session = index.sessionsById.get(id);
+  const operation = session.logicalEvents.find(event => event.kind === 'code_mode_operation');
+  const detail = await buildEventDetailForSession(index, session, operation.id, 'main');
+  const refs = detail.inspectorSections.find(section => section.type === 'event_refs');
+  assert.equal(operation.codeModeOperation.eventRefs.length, 5001);
+  assert.ok(refs.items.length > 0 && refs.items.length <= 128);
+  assert.deepEqual(refs.items.map(item => item.id), operation.codeModeOperation.eventRefs.slice(0, refs.items.length));
+  assert.equal(refs.items.length + refs.omittedCount, 5001);
+  assert.match(JSON.stringify(detail.timelineSections), /echo fixture/);
+  assert.match(JSON.stringify(detail.timelineSections), /wait-output-token/);
+});
+
+test('a redacted nested destination is counted while adjacent exact targets remain navigable', async t => {
+  const { id, index } = await candidateIndex(t, ['before', 'data:text/plain,example', 'after']);
+  const session = index.sessionsById.get(id);
+  const operation = session.logicalEvents.find(event => event.kind === 'code_mode_operation');
+  const detail = await buildEventDetailForSession(index, session, operation.id, 'main');
+  const refs = detail.inspectorSections.find(section => section.type === 'event_refs');
+  const [before, embedded, after] = operation.codeModeOperation.eventRefs;
+  assert.ok(embedded.includes('data:text/plain,example'));
+  assert.deepEqual(refs.items.map(item => item.id), [before, after]);
+  assert.equal(refs.omittedCount, 1);
+});
+
 test('public Code Mode context is parity-safe, omits unproven parents, and preserves kind filtering', async (t) => {
   const { id, index } = await candidateIndex(t);
   const session = index.sessionsById.get(id);

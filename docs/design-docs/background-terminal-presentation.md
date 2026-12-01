@@ -13,7 +13,9 @@ Phase A interprets durable Codex `response_item/function_call(name=write_stdin)`
 
 ## Presentation / 呈现
 
-Origin request directories are explicitly expandable and precede long request parameters. Their shown/total notice remains visible outside the disclosure; opening the directory and previous/next navigation preserve the same 128-item boundary and exact targets. / 起点请求目录提供显式展开入口，位于长请求参数之前；展示数量／总数说明持续可见于折叠区域之外。目录展开及前后导航保持相同的 128 项边界与精确目标。
+Origin request directories are expandable and precede long request parameters. The notice outside a clipped directory gives the number of links actually displayed and the total confirmed requests. Origin, previous and next controls use the overall Detail text budget independently of the bulk directory limit. / 起点请求目录可展开，位于长请求参数之前。目录裁剪后，折叠区域外的提示显示实际可用链接数和已确认请求总数。起点、上一条和下一条控件使用详情总文本预算，单独保留可完整展示的目标。
+
+The browser sends the target ID in the event URL. A synthetic 25,000-character call ID fits in a Detail link but exceeds the local server's HTTP request limit (431). / 浏览器通过事件 URL 传递目标 ID。合成用例中的 25,000 字符调用 ID 能完整保存在详情链接中，但请求超过本地服务的 HTTP 限额，返回 431。
 
 Outcome notices distinguish a completed request from its receipt's process exit code, a recorded running process, a completed command with unrecorded exit code, and missing completion evidence. They are display-only and do not change source status, origin state or failed-command counts. Continuation titles retain at most 48 command code points; directory entries omit the repeated command. Inspector places the outcome and origin/previous/next navigation before request bodies in both presentations. Full origin command and independent Raw evidence remain accessible. / 结果说明区分已完成请求与回执中的进程退出码、记录的运行中进程、已完成但未记录退出码的命令，以及缺少结束证据。它们仅改变呈现，不改变来源状态、起点状态或失败命令计数。后续请求标题最多保留 48 个命令码点，目录条目省去重复命令。两种呈现的 Inspector 均将结果与起点／前后导航置于请求正文之前；完整起点命令及独立 Raw 证据仍可访问。
 

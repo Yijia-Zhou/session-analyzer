@@ -9,12 +9,13 @@ const codex = require('../src/codex');
 const { backgroundTerminalRequest, backgroundTerminalCall } = require('../src/codex-background-terminal');
 const { backgroundTerminalLabel, compactBackgroundTerminalSections } = require('../src/shared/background-terminal-presentation');
 const { buildTrajectoryPresentation } = require('../src/browser/trajectory-presentation');
-const { getSourceAdapter, materializeSessionForIndex } = require('../src/source-adapters');
+const { renderSection } = require('../src/browser/renderers');
+const { buildEventDetailForSession, getSourceAdapter, materializeSessionForIndex } = require('../src/source-adapters');
 const { validateCanonicalMaterializedSessionShape } = require('../src/canonical-contract');
 const { displayStateFromRules, normalizeRules } = require('../src/shared/folding');
 const { validateStructuredLogicalDetailDto } = require('../src/shared/logical-detail-contract');
 
-for (const count of [128, 129, 5001]) test(`terminal origin directory stays bounded with ${count} confirmed requests`, async (t) => {
+async function terminalDirectoryFixture(t, count, idWidth = 0) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'terminal-directory-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const repoRoot = path.join(root, 'repo');
@@ -22,10 +23,11 @@ for (const count of [128, 129, 5001]) test(`terminal origin directory stays boun
   const template = source.trim().split('\n').map(JSON.parse);
   const rows = template.slice(0, 3);
   rows[0].payload.cwd = repoRoot;
+  for (const row of rows.slice(1)) row.payload.call_id = 'origin'.padEnd(idWidth, 'x');
   for (let i = 0; i < count; i += 1) {
     for (const row of template.slice(3, 5)) {
       const poll = structuredClone(row);
-      poll.payload.call_id = `poll-${i}`;
+      poll.payload.call_id = `poll-${i}`.padEnd(idWidth, 'x');
       rows.push(poll);
     }
   }
@@ -36,18 +38,38 @@ for (const count of [128, 129, 5001]) test(`terminal origin directory stays boun
   const originId = [...session.presentationIndexes.backgroundTerminalOrigins.keys()][0];
   const requests = session.logicalEvents.filter((event) => session.presentationIndexes.backgroundTerminalContinuations.get(event.id)?.originEventId === originId);
   assert.equal(requests.length, count);
+  return { index, session, originId, requests };
+}
+
+test('terminal sequential navigation fits three long exact IDs independently of the directory', async t => {
+  const { index, session, originId, requests } = await terminalDirectoryFixture(t, 3, 25_000);
+  const detail = await buildEventDetailForSession(index, session, requests[1].id, 'main');
+  for (const [title, id] of [['Originating command', originId], ['Previous terminal request', requests[0].id], ['Next terminal request', requests[2].id]]) {
+    const section = detail.inspectorSections.find(candidate => candidate.title === title);
+    assert.equal(section?.items.length, 1, title);
+    assert.ok(section.items[0].id === id && section.items[0].layer === 'main', title);
+  }
+});
+
+test('terminal directory omissions include both the 128-row limit and the text limit', async t => {
+  const { index, session, originId, requests } = await terminalDirectoryFixture(t, 129, 600);
+  const detail = await buildEventDetailForSession(index, session, originId, 'main');
+  const directory = detail.inspectorSections.find(section => section.type === 'event_refs');
+  assert.ok(directory.items.length > 0 && directory.items.length < 128);
+  assert.equal(directory.items.length + directory.omittedCount, requests.length);
+  assert.equal(detail.inspectorSections.some(section => section.type === 'notice' && section.purpose === 'traceability'), false);
+  assert.match(renderSection(directory), new RegExp(`</details><p>Showing ${directory.items.length} of 129 recorded requests`));
+});
+
+for (const count of [128, 129, 5001]) test(`terminal origin directory stays bounded with ${count} confirmed requests`, async (t) => {
+  const { index, session, originId, requests } = await terminalDirectoryFixture(t, count);
   for (const locale of ['en', 'zh-CN']) {
     const detail = await codex.buildHydratedEventDetail(index, session, originId, 'main', { locale });
     assert.doesNotThrow(() => validateStructuredLogicalDetailDto(detail));
     assert.ok(detail.timelineSections.length, 'the command body remains readable');
     const directory = detail.inspectorSections.find((section) => section.type === 'event_refs');
     assert.deepEqual(directory.items.map((item) => item.id), requests.slice(0, 128).map((event) => event.id));
-    const notice = detail.inspectorSections.find((section) => section.type === 'notice' && section.purpose === 'traceability');
-    if (count > 128) {
-      assert.ok(notice);
-      assert.match(notice.text, new RegExp(`128.*${count}`));
-      assert.match(notice.text, locale === 'en' ? /Next terminal request/ : /下一个终端请求/);
-    } else assert.equal(notice, undefined);
+    assert.equal(directory.omittedCount || 0, count - directory.items.length);
   }
   for (const position of new Set([0, 127, Math.min(128, count - 1), count - 1])) {
     const detail = await codex.buildHydratedEventDetail(index, session, requests[position].id, 'main');
