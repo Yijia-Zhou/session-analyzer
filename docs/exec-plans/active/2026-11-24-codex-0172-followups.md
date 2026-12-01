@@ -211,6 +211,8 @@ Receipt navigation now checks explicit inheritance as well as the inferred fork 
 
 Synthetic Detail checks cover a partial legacy reference list with repeated inline recordings, a 32-of-36 receipt preview with only filename-based thread identity, and audio mirrors on line 2 of two physical rollouts. Unmatched recordings remain visible with unknown relative order. / 合成详情用例覆盖旧引用清单仅含部分重复录音、仅由文件名提供线程身份时预览 36 个 ID 中的 32 个，以及两个物理文件第 2 行分别记录的音频镜像。未匹配的录音仍可见，并提示相对顺序未知。
 
+A 250-call fixture with long routing IDs checks that commands and results remain readable and visible links retain exact destinations. Receipt tests compare the clipped Protocol list with complete Raw. Audio fixtures cover remote URLs, embedded data and rejected order retained in fallback. / 含 250 个长调用 ID 的用例验证命令与结果可读、展示的链接可准确定位。回执用例对照截短的 Protocol 列表与完整 Raw，音频用例覆盖远程地址、内嵌数据及在回退详情中保留的无效顺序。
+
 ## Original sequencing and remaining evidence / 原定次序与待补证据
 
 **Deferred findings from merge review / 合并审阅的延期项**

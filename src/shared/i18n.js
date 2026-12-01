@@ -1186,6 +1186,7 @@
       },
       renderer: {
         recordedConfiguration: 'Recorded configuration',
+        omittedEventRefs: 'Additional links omitted: {count}',
         configurationEffort: 'Effort',
         configurationContextEffort: 'Context effort',
         configurationMixed: 'Multiple observations',
@@ -2363,6 +2364,8 @@
         'Unchecked source IDs (see Raw)': '未检查的来源 ID 数（见原始记录）',
         'Recorded audio attachments': '已记录的音频附件',
         'Inline audio': '内嵌音频',
+        'Remote audio URL': '远程音频地址',
+        'Audio reference': '音频引用',
         'Audio file reference': '音频文件引用',
         'Local audio path': '本地音频路径',
         'Source line': '原始行号',
@@ -2529,6 +2532,7 @@
       },
       renderer: {
         recordedConfiguration: '已记录配置',
+        omittedEventRefs: '因展示上限省略的链接数：{count}',
         configurationEffort: '推理强度',
         configurationContextEffort: '上下文推理强度',
         configurationMixed: '涉及多段观测',

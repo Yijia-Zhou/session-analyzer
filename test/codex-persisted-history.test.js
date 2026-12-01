@@ -158,6 +158,35 @@ test('receipt preview reports clipping even when the filename is the only thread
   assert.deepEqual(detail.inspectorSections.find(s => s.type === 'raw_json').value.source_event_ids, ids.slice(0, 32));
   const raw = session.rawEvents.find(r => r.rawId === owner.rawRefs[0].rawId);
   assert.deepEqual((await codex.readIndexedCodexRawRecord(index, session, raw)).parsed.payload.source_event_ids, ids);
+  const rawDetail = await buildEventDetailForSession(index, session, raw.rawId, 'raw');
+  const sections = [...rawDetail.timelineSections, ...rawDetail.inspectorSections];
+  assert.ok(!sections.some(s => s.title === 'Receipt preview'));
+  assert.deepEqual(sections.find(s => s.title === 'Raw JSON').value.payload.source_event_ids, ids);
+});
+
+test('remote audio is described as a URL and unmodeled split order remains inspectable', async t => {
+  const url = 'https://example.com/recording.mp3';
+  const data = 'data:audio/wav;base64,U0VDUkVU';
+  const file = { file_id: 'audio-file' };
+  const legacy = order => ({ type: 'event_msg', payload: { type: 'user_message', message: '',
+    audio: [url], audio_references: [file], audio_order: order } });
+  const { session, index } = await fixture(t, [
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [
+      { type: 'input_audio', audio_url: url }, { type: 'input_audio', audio_url: data }] } },
+    legacy(['file', 'inline']), legacy(['file']),
+  ]);
+  for (const line of [2, 3, 4]) {
+    const event = session.logicalEvents.find(e => e.rawRefs.some(ref => ref.line === line));
+    const detail = await buildEventDetailForSession(index, session, event.id, event.layer);
+    const fields = detail.inspectorSections;
+    const values = fields.find(s => s.title === 'Recorded audio attachments').entries.map(e => e.value);
+    assert.ok(values.includes('Remote audio URL · ' + url));
+    if (line === 2) assert.ok(values.includes('Inline audio'));
+    const residual = fields.find(s => s.title === 'Unmodeled fields');
+    assert.deepEqual(residual?.value.audio_order, line === 4 ? ['file'] : undefined);
+    assert.equal(fields.some(s => s.title === 'Attachment order'), line === 4);
+    assert.doesNotMatch(JSON.stringify(fields), /U0VDUkVU/);
+  }
 });
 
 test('audio-only Detail budgets descriptors once while retaining unrelated fallback fields and exact Raw', async t => {

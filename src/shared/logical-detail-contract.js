@@ -83,7 +83,7 @@ const SECTION_KEYS_BY_TYPE = Object.freeze({
   image_preview: ['images', 'notice'],
   notice: ['text', 'level'],
   raw_json: ['value', 'expanded'],
-  event_refs: ['items'],
+  event_refs: ['items', 'omittedCount'],
   ...CODE_MODE_DETAIL_SECTION_KEYS,
 });
 
@@ -575,6 +575,9 @@ function validateLogicalDetailSectionShape(section, path) {
       break;
     case 'event_refs':
       validateEventRefItems(section.items, `${path}.items`);
+      if (section.omittedCount !== undefined && (!Number.isSafeInteger(section.omittedCount) || section.omittedCount < 0)) {
+        throw detailContractError('invalid omitted reference count', `${path}.omittedCount`);
+      }
       break;
     case 'user_input':
       validateUserInputQuestions(section.questions, `${path}.questions`);
@@ -946,15 +949,33 @@ function sanitizeTypedValue(value, state, key = '', sectionRoot = false, preserv
   return output;
 }
 
+function sanitizeEventRefsSection(section, budget) {
+  const result = sanitizeTypedValue({ ...section, items: [] }, budget);
+  for (const item of section.items) {
+    if (item.id.length > budget.remainingStringChars) continue;
+    const trial = { ...budget, truncated: false };
+    const safe = sanitizeTypedValue(item, trial);
+    if (trial.truncated || safe.id !== item.id) continue;
+    result.items.push(safe);
+    budget.remainingStringChars = trial.remainingStringChars;
+  }
+  const omitted = section.items.length - result.items.length;
+  if (omitted) result.omittedCount = (section.omittedCount || 0) + omitted;
+  return result;
+}
+
 function sanitizeStructuredLogicalDetailDto(dto, options = {}) {
   validateStructuredLogicalDetailDto(dto, options);
   const state = createSanitizerState(options);
-  // Reserve navigation before bulk message content or fallback JSON spends
-  // the shared string budget. Keep the original section display order.
+  // Share at most one eighth of the text allowance across link directories.
+  // Charge only retained rows, leaving the rest for the request and result.
+  const allowance = Math.floor((state.remainingStringChars ?? DEFAULT_SANITIZER_LIMITS.maxTotalStringChars) / 8);
+  const linkBudget = { ...state, remainingStringChars: allowance };
   const navigation = new Map();
   for (const section of [...dto.timelineSections, ...dto.inspectorSections]) {
-    if (section.type === 'event_refs') navigation.set(section, sanitizeTypedValue(section, state, '', true));
+    if (section.type === 'event_refs') navigation.set(section, sanitizeEventRefsSection(section, linkBudget));
   }
+  if (state.remainingStringChars !== null) state.remainingStringChars -= allowance - linkBudget.remainingStringChars;
   const sanitizeSection = section => navigation.get(section) ?? sanitizeTypedValue(section, state, '', true);
   const sanitized = {
     id: dto.id,

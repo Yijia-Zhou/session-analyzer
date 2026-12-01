@@ -4336,7 +4336,7 @@ function extractWebSearchSections(raws, event) {
   return { timelineSections, inspectorSections };
 }
 
-function extractProtocolDetailSections(event, raws, locale = 'en') {
+function extractProtocolDetailSections(event, raws, locale = 'en', { receiptPreview = true } = {}) {
   const timelineSections = [];
   const inspectorSections = [];
   const primary = raws[0];
@@ -4441,7 +4441,7 @@ function extractProtocolDetailSections(event, raws, locale = 'en') {
   if (inventory) inspectorSections.push(inventory);
   if (!timelineSections.length) {
     let payload = logicalFallbackPayload(raws, { omitModeledAudio: true });
-    if (primary.recordType === 'realtime_item' && codexMessageEvidence.standaloneFrameReceipt(payload)
+    if (receiptPreview && primary.recordType === 'realtime_item' && codexMessageEvidence.standaloneFrameReceipt(payload)
         && payload.source_event_ids.length > codexMessageEvidence.RECEIPT_SOURCE_ID_LIMIT) {
       const ids = payload.source_event_ids;
       const shown = ids.slice(0, codexMessageEvidence.RECEIPT_SOURCE_ID_LIMIT);
@@ -4464,7 +4464,7 @@ function extractProtocolDetailSections(event, raws, locale = 'en') {
 }
 
 function extractProtocolSections(event, raws, locale = 'en') {
-  const detail = extractProtocolDetailSections(event, raws, locale);
+  const detail = extractProtocolDetailSections(event, raws, locale, { receiptPreview: false });
   return [...detail.timelineSections, ...detail.inspectorSections];
 }
 

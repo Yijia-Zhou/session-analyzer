@@ -553,7 +553,8 @@
       .some((title) => section.title === title || section.title === i18n.sectionTitle(title, locale()));
     return `<section class="eventSection"><div class="eventRefsBlock">${directory
       ? `<details class="terminalRequestDirectory"><summary>${escapeHtml(section.title)} · ${(section.items || []).length}</summary><ul>${items}</ul></details>`
-      : `${renderSectionTitle(section)}<ul>${items}</ul>`}</div></section>`;
+      : `${renderSectionTitle(section)}<ul>${items}</ul>`}${section.omittedCount
+      ? `<p>${escapeHtml(tr('omittedEventRefs', { count: section.omittedCount }))}</p>` : ''}</div></section>`;
   }
 
   function renderCodeModeTrace(section) {

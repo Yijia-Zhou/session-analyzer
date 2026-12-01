@@ -15,6 +15,18 @@ function audioContentKey(part, typed) {
   return '';
 }
 
+function hasCompleteAudioOrder(payload) {
+  const order = payload.audio_order;
+  const inline = payload.audio ?? [];
+  const refs = payload.audio_references ?? [];
+  return Array.isArray(order) && order.length > 0 && Array.isArray(inline) && Array.isArray(refs)
+    && order.length === inline.length + refs.length
+    && inline.every(url => typeof url === 'string' && url.length > 0)
+    && refs.every(ref => audioReferenceKey(ref) === 'file_id')
+    && order.every(kind => kind === 'inline' || kind === 'file')
+    && order.reduce((count, kind) => count + Number(kind === 'inline'), 0) === inline.length;
+}
+
 // Retain malformed parts and extra fields on otherwise recognized parts.
 // Only the logical fallback is reduced. Physical Raw reads use the original.
 function unmodeledAudioPayload(payload, recordType) {
@@ -49,7 +61,7 @@ function unmodeledAudioPayload(payload, recordType) {
   if (legacy) {
     for (const field of ['audio', 'local_audio']) removeModeled(field, value => typeof value === 'string' && value.length);
     removeModeled('audio_references', audioReferenceKey);
-    if (residual && Array.isArray(body.audio_order) && body.audio_order.every(k => k === 'inline' || k === 'file')) delete residual.audio_order;
+    if (residual && hasCompleteAudioOrder(body)) delete residual.audio_order;
   } else {
     removeModeled('content', part => audioContentKey(part, typed));
   }
@@ -74,18 +86,18 @@ function audioDetail(payload, recordType, label) {
   }
   function reference(part) {
     const key = audioReferenceKey(part);
-    if (key === 'audio_url') add('Inline audio');
+    if (key === 'audio_url') {
+      if (/^https?:\/\//i.test(part.audio_url)) add('Remote audio URL', part.audio_url);
+      else if (/^data:/i.test(part.audio_url)) add('Inline audio');
+      else add('Audio reference');
+    }
     if (key === 'file_id') add('Audio file reference', part.file_id);
   }
   if (recordType === 'event_msg' && payload?.type === 'user_message') {
     const inline = Array.isArray(payload.audio) ? payload.audio : [];
     const refs = Array.isArray(payload.audio_references) ? payload.audio_references : [];
     const order = payload.audio_order;
-    const splitOrder = Array.isArray(order) && order.length > 0 && order.length === inline.length + refs.length
-      && refs.every(ref => typeof ref?.file_id === 'string' && !ref.audio_url)
-      && order.every(kind => kind === 'inline' || kind === 'file')
-      && order.reduce((count, kind) => count + Number(kind === 'inline'), 0) === inline.length;
-    if (splitOrder) {
+    if (hasCompleteAudioOrder(payload)) {
       let i = 0, f = 0;
       for (const kind of order) reference(kind === 'inline' ? { audio_url: inline[i++] } : refs[f++]);
     } else if (refs.some(ref => audioReferenceKey(ref) === 'audio_url')) {
@@ -101,7 +113,7 @@ function audioDetail(payload, recordType, label) {
         const count = mirrored.get(url) || 0;
         if (count) mirrored.set(url, count - 1);
         else {
-          add('Inline audio');
+          reference({ audio_url: url });
           orderUnknown = true;
         }
       }
@@ -123,8 +135,7 @@ function audioDetail(payload, recordType, label) {
     if (Array.isArray(content)) for (const part of content) {
       const key = audioContentKey(part, typed);
       if (key === 'path') add('Local audio path', part.path);
-      else if (key === 'audio_url') add('Inline audio');
-      else if (key === 'file_id') add('Audio file reference', part.file_id);
+      else if (key) reference(part);
     }
   }
   return { entries, omitted, orderUnknown };
