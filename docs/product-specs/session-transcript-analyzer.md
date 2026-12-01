@@ -66,7 +66,7 @@ Reading controls must remain visible and operable without document-level horizon
 
 Protocol Detail distinguishes a recorded tool catalog replacement from an explicit empty reset. The complete snapshot remains available through its Raw reference. / 协议详情区分工具目录替换与显式清空，可通过原始引用核查完整快照。
 
-The Inspector links a realtime input receipt to uniquely identified speech frames in the same recording. User input details describe recorded inline audio, file references and local paths, with the source line when multiple records belong to the message. Unknown relative order is labeled. / 检查器可从实时输入回执跳转到同一录制中身份唯一的语音帧。用户输入详情展示记录中的内嵌音频、文件引用和本地路径；消息包含多条原始记录时标明来源行，无法确定的相对顺序也会标明。
+The Inspector links a realtime input receipt to uniquely identified speech frames in the same recording. When the lookup limit is reached, the Inspector reports how many source IDs remain unchecked and points to Raw. User input details describe recorded inline audio, file references and local paths, with the source line when multiple records belong to the message. Unknown relative order is labeled. / 检查器可从实时输入回执跳转到同一录制中身份唯一的语音帧。超过查找上限时，检查器提示未检查的来源 ID 数量及原始记录入口。用户输入详情展示记录中的内嵌音频、文件引用和本地路径；消息包含多条原始记录时标明来源行，无法确定的相对顺序也会标明。
 
 ## Codex record capacity / Codex 单条记录容量
 

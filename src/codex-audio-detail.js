@@ -2,6 +2,61 @@
 
 const { redactEmbeddedDataUrls } = require('./shared/logical-detail-sanitizer');
 
+function audioReferenceKey(part) {
+  const inline = typeof part?.audio_url === 'string' && part.audio_url.length > 0;
+  const file = typeof part?.file_id === 'string' && part.file_id.length > 0;
+  if (inline === file) return '';
+  return inline ? 'audio_url' : 'file_id';
+}
+
+function audioContentKey(part, typed) {
+  if (part?.type === (typed ? 'audio' : 'input_audio')) return audioReferenceKey(part);
+  if (typed && part?.type === 'local_audio' && typeof part.path === 'string' && part.path) return 'path';
+  return '';
+}
+
+// Retain malformed parts and extra fields on otherwise recognized parts.
+// Only the logical fallback is reduced. Physical Raw reads use the original.
+function unmodeledAudioPayload(payload, recordType) {
+  const typed = recordType === 'event_msg' && payload?.type === 'item_completed' && payload.item?.type === 'UserMessage';
+  const response = recordType === 'response_item' && payload?.type === 'message' && payload.role === 'user';
+  const legacy = recordType === 'event_msg' && payload?.type === 'user_message';
+  if (!typed && !response && !legacy) return payload;
+  const body = typed ? payload.item : payload;
+  let residual;
+  function removeModeled(field, keyFor) {
+    if (!Array.isArray(body[field]) || !body[field].length) return;
+    const remaining = [];
+    let changed = false;
+    for (const part of body[field]) {
+      const key = keyFor(part);
+      if (!key) {
+        remaining.push(part);
+        continue;
+      }
+      changed = true;
+      if (typeof part === 'object') {
+        const extra = { ...part };
+        delete extra[key];
+        if (Object.keys(extra).some(k => field !== 'content' || k !== 'type')) remaining.push(extra);
+      }
+    }
+    if (!changed) return;
+    residual ??= { ...body };
+    if (remaining.length) residual[field] = remaining;
+    else delete residual[field];
+  }
+  if (legacy) {
+    for (const field of ['audio', 'local_audio']) removeModeled(field, value => typeof value === 'string' && value.length);
+    removeModeled('audio_references', audioReferenceKey);
+    if (residual && Array.isArray(body.audio_order) && body.audio_order.every(k => k === 'inline' || k === 'file')) delete residual.audio_order;
+  } else {
+    removeModeled('content', part => audioContentKey(part, typed));
+  }
+  if (!residual) return payload;
+  return typed ? { ...payload, item: residual } : residual;
+}
+
 // Describe the content of one physical user input. Never dereference a file or
 // copy an inline recording into the descriptor.
 function audioDetail(payload, recordType, label) {
@@ -18,10 +73,9 @@ function audioDetail(payload, recordType, label) {
     entries.push({ key: String(entries.length + 1), value: description });
   }
   function reference(part) {
-    const inline = typeof part?.audio_url === 'string' && part.audio_url.length > 0;
-    const file = typeof part?.file_id === 'string' && part.file_id.length > 0;
-    if (inline && !file) add('Inline audio');
-    if (file && !inline) add('Audio file reference', part.file_id);
+    const key = audioReferenceKey(part);
+    if (key === 'audio_url') add('Inline audio');
+    if (key === 'file_id') add('Audio file reference', part.file_id);
   }
   if (recordType === 'event_msg' && payload?.type === 'user_message') {
     const inline = Array.isArray(payload.audio) ? payload.audio : [];
@@ -53,11 +107,13 @@ function audioDetail(payload, recordType, label) {
     const response = recordType === 'response_item' && payload?.type === 'message' && payload.role === 'user';
     const content = typed ? payload.item.content : response ? payload.content : null;
     if (Array.isArray(content)) for (const part of content) {
-      if (part?.type === (typed ? 'audio' : 'input_audio')) reference(part);
-      if (typed && part?.type === 'local_audio' && typeof part.path === 'string' && part.path) add('Local audio path', part.path);
+      const key = audioContentKey(part, typed);
+      if (key === 'path') add('Local audio path', part.path);
+      else if (key === 'audio_url') add('Inline audio');
+      else if (key === 'file_id') add('Audio file reference', part.file_id);
     }
   }
   return { entries, omitted, orderUnknown };
 }
 
-module.exports = { audioDetail };
+module.exports = { audioDetail, unmodeledAudioPayload };

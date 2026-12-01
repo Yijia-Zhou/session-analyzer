@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { zstdCompressSync } = require('node:zlib');
 const codex = require('../src/codex');
-const { materializeSessionForIndex } = require('../src/source-adapters');
+const { buildEventDetailForSession, materializeSessionForIndex } = require('../src/source-adapters');
 const ID = 'aaaaaaaa-0919-4919-8919-aaaaaaaaaaaa';
 const realtime = (id, type, fields = {}) => ({ type: 'realtime_item', payload: { id, realtime_session_id: 'realtime/one', type, ...fields } });
 const segment = (id, role = 'user', text = 'same text') => realtime(id, 'transcript_segment', { role, text });
@@ -106,6 +106,58 @@ test('receipt Detail links explicit unique frames on their recorded realtime ses
       assert.equal(target.rawRefs[0].line, item.label === 'two' ? 3 : 2);
     }
   }
+});
+
+test('validated receipt Detail retains link identity and reports the unchecked suffix', async t => {
+  const missing = Array.from({ length: 125 }, (_, i) => String(i).padEnd(4000, 'x'));
+  const saved = (id, ids) => realtime(id, 'session_input_saved', { reason: 'session_end', input: 'saved',
+    input_item_id: id + '-input', source_event_ids: ids });
+  const large = saved('large', ['source', ...missing]);
+  large.payload.extra_fields = missing;
+  const { session, index } = await fixture(t, [
+    realtime('source', 'frame', { channels: { voice_transcript: { role: 'user', text: 'frame body' } } }),
+    large, saved('late', [...missing.slice(0, 32), 'source']),
+    { type: 'response_item', payload: { type: 'message', id: 'copy', role: 'user', content: [{ type: 'input_text', text: 'copied' }] },
+      metadata: { inherited_user_message: true, realtime_session_input: { event_id: 'saved', realtime_session_id: 'realtime/one',
+        observed_at_ms: 5, source_event_ids: ['source'] } } },
+    saved('many', ['source', ...Array(5000).fill('missing')]),
+  ], true);
+  const owner = line => session.logicalEvents.find(e => e.rawRefs.some(ref => ref.line === line));
+  const read = event => buildEventDetailForSession(index, session, event.id, event.layer, { locale: 'en' });
+  for (const [line, unchecked] of [[3, 94], [4, 1], [5, undefined], [6, 4969]]) {
+    const detail = await read(owner(line));
+    assert.deepEqual(detail.rawRefs, owner(line).rawRefs);
+    const links = detail.inspectorSections.find(s => s.title === 'Referenced realtime frames');
+    if (line === 3 || line === 6) {
+      assert.equal(links.items[0].layer, 'main');
+      assert.equal(links.items[0].id, owner(2).id);
+      assert.deepEqual((await read(links.items[0])).rawRefs, owner(2).rawRefs);
+    } else assert.equal(links, undefined);
+    const limit = detail.inspectorSections.find(s => s.title === 'Realtime source lookup');
+    assert.equal(limit?.entries[0].value, unchecked === undefined ? undefined : String(unchecked));
+    if (line === 6) {
+      const raw = session.rawEvents.find(r => r.rawId === owner(line).rawRefs[0].rawId);
+      assert.equal((await codex.readIndexedCodexRawRecord(index, session, raw)).parsed.payload.source_event_ids.length, 5001);
+      assert.equal(detail.inspectorSections.find(s => s.type === 'raw_json').value.source_event_ids.length, 32);
+    }
+  }
+});
+
+test('audio-only Detail budgets descriptors once while retaining unrelated fallback fields and exact Raw', async t => {
+  const content = Array.from({ length: 2500 }, (_, i) => ({ type: 'input_audio', file_id: String(i).padEnd(200, 'x') }));
+  content[0].codec_hint = 'retained-extra';
+  const { index, session, rows } = await fixture(t, [{ type: 'response_item',
+    payload: { type: 'message', role: 'user', content, reader_note: 'retained-field' } }]);
+  const owner = session.logicalEvents.find(e => e.rawRefs.some(ref => ref.line === 2));
+  const detail = await buildEventDetailForSession(index, session, owner.id, owner.layer);
+  const audio = detail.inspectorSections.find(s => s.title === 'Recorded audio attachments' && s.type === 'kv');
+  assert.equal(audio.entries.length, 32);
+  assert.equal(audio.entries[31].value, 'Audio file reference · ' + content[31].file_id);
+  const fallback = detail.inspectorSections.find(s => s.type === 'raw_json').value;
+  assert.equal(fallback.reader_note, 'retained-field');
+  assert.deepEqual(fallback.content, [{ type: 'input_audio', codec_hint: 'retained-extra' }]);
+  const raw = session.rawEvents.find(r => r.rawId === owner.rawRefs[0].rawId);
+  assert.deepEqual((await codex.readIndexedCodexRawRecord(index, session, raw)).parsed, rows[1]);
 });
 
 test('user shell Detail retains its frame link or recorded file audio on the original Main owner', async t => {

@@ -152,6 +152,16 @@ function historyOwner(session) {
   return identity(metadata?.sessionMetaId || metadata?.parsed?.payload?.id);
 }
 
+const RECEIPT_SOURCE_ID_LIMIT = 32;
+
+function standaloneFrameReceipt(payload) {
+  if (!identity(payload?.id) || !identity(payload.input_item_id) || typeof payload.input !== 'string'
+      || !identity(payload.realtime_session_id) || !Array.isArray(payload.source_event_ids)) return false;
+  if (payload.type === 'session_input_saved') return ['chunk', 'session_end'].includes(payload.reason);
+  return payload.type === 'turn_input_accepted' && identity(payload.turn_id) && identity(payload.handoff_id)
+    && ['start', 'steer'].includes(payload.mode);
+}
+
 // Resolve only when reading Detail, against the already accepted logical history.
 function receiptFrameLinks(session, raws) {
   const receipts = [];
@@ -159,9 +169,8 @@ function receiptFrameLinks(session, raws) {
     const record = raw.parsed;
     const p = record?.payload;
     let receipt;
-    if (record?.type === 'realtime_item' && identity(p?.id) && identity(p.input_item_id) && typeof p.input === 'string') {
-      if (p.type === 'session_input_saved' && ['chunk', 'session_end'].includes(p.reason)
-          || p.type === 'turn_input_accepted' && identity(p.turn_id) && identity(p.handoff_id) && ['start', 'steer'].includes(p.mode)) receipt = p;
+    if (record?.type === 'realtime_item' && standaloneFrameReceipt(p)) {
+      receipt = p;
     } else if (record?.type === 'response_item' && p?.type === 'message' && p.role === 'user' && identity(p.id)
         && Array.isArray(p.content) && p.content.length === 1 && p.content[0]?.type === 'input_text' && typeof p.content[0].text === 'string') {
       const handoff = record.metadata?.realtime_handoff;
@@ -173,11 +182,14 @@ function receiptFrameLinks(session, raws) {
     }
     if (identity(receipt?.realtime_session_id) && Array.isArray(receipt.source_event_ids)) receipts.push({ receipt, raw });
   }
-  if (receipts.length !== 1) return [];
+  if (receipts.length !== 1) return null;
   const { receipt, raw } = receipts[0];
-  if (!raw.source?.file || rawForkSegment(session, raw.rawId) === 'inherited_context' || !historyOwner(session)) return [];
-  const ids = new Set(receipt.source_event_ids.slice(0, 32).filter(identity));
-  if (!ids.size) return [];
+  if (!raw.source?.file || raw.parsed?.metadata?.inherited_user_message === true
+      || rawForkSegment(session, raw.rawId) === 'inherited_context' || !historyOwner(session)) return null;
+  const prefix = receipt.source_event_ids.slice(0, RECEIPT_SOURCE_ID_LIMIT);
+  const unchecked = receipt.source_event_ids.length - prefix.length;
+  const ids = new Set(prefix.filter(identity));
+  if (!ids.size) return { items: [], unchecked };
   const matches = new Map();
   for (const event of session.logicalEvents) {
     const f = event.historyFacts;
@@ -186,7 +198,7 @@ function receiptFrameLinks(session, raws) {
     if (event.layer !== 'main' || ref?.file !== raw.source.file || rawForkSegment(session, ref.rawId) === 'inherited_context') continue;
     matches.set(f.itemId, matches.has(f.itemId) ? null : { id: event.id, label: f.itemId, kind: event.kind, status: '', layer: event.layer });
   }
-  return [...ids].map(id => matches.get(id)).filter(Boolean);
+  return { items: [...ids].map(id => matches.get(id)).filter(Boolean), unchecked };
 }
 
-module.exports = { factsFromRecord, historyFacts, validHistoryFacts, targetFromRecord, validHistoryTarget, resolveHistoryReference, realtimeIdentity, isTransientRealtimeRecord, historyOwner, receiptFrameLinks };
+module.exports = { factsFromRecord, historyFacts, validHistoryFacts, targetFromRecord, validHistoryTarget, resolveHistoryReference, realtimeIdentity, isTransientRealtimeRecord, historyOwner, receiptFrameLinks, standaloneFrameReceipt, RECEIPT_SOURCE_ID_LIMIT };

@@ -256,7 +256,7 @@ function createCodexDetailBuilder(deps) {
             ? extractConversationSections([{ ...raws[0], messageText: shortened
               ? frameText.slice(0, edgeChars).replace(/[\uD800-\uDBFF]$/u, '') + '\n…\n'
                 + frameText.slice(-edgeChars).replace(/^[\uDC00-\uDFFF]/u, '') : frameText }])
-            : extractConversationSections(raws);
+            : extractConversationSections(raws, { omitModeledAudio: event.kind === 'user_message' });
         if (facts?.role) {
           const notice = facts.type === 'frame' ? 'Voice transcript from a recorded realtime frame.'
             : 'Committed transcript segment; modality and agent-turn boundaries are not inferred.';
@@ -1257,16 +1257,21 @@ function createCodexDetailBuilder(deps) {
     appendAttachmentSections(detailSections, logical, raws, locale);
     if (logical.kind === 'user_message' || logical.kind === 'user_shell_command' || logical.layer === 'protocol') {
       const frameLinks = receiptFrameLinks(options.referenceSession || session, raws);
-      if (frameLinks.length) detailSections.inspectorSections.push({ purpose: 'traceability', type: 'event_refs', title: 'Referenced realtime frames', items: frameLinks });
+      const mediaSections = [];
+      if (frameLinks?.items.length) mediaSections.push({ purpose: 'traceability', type: 'event_refs', title: 'Referenced realtime frames', items: frameLinks.items });
+      if (frameLinks?.unchecked) maybePushKvSection(mediaSections, 'Realtime source lookup', [
+        { key: 'Unchecked source IDs (see Raw)', value: String(frameLinks.unchecked) },
+      ], 'traceability');
       for (const raw of raws) {
         const label = key => i18n.sectionTitle(key, locale);
         const audio = audioDetail(raw.parsed?.payload, raw.recordType, label);
         if (!audio.entries.length) continue;
         if (raws.length > 1) audio.entries.unshift({ key: 'Source line', value: String(raw.source.line) });
-        maybePushKvSection(detailSections.inspectorSections, 'Recorded audio attachments', audio.entries, 'content');
-        if (audio.orderUnknown) detailSections.inspectorSections.push(makeNoticeSection('Attachment order', 'The record does not establish the order of all audio attachments.', 'info', 'content'));
-        if (audio.omitted) detailSections.inspectorSections.push(makeNoticeSection('Recorded audio attachments', 'Additional attachments remain available through Raw refs.', 'info', 'content'));
+        maybePushKvSection(mediaSections, 'Recorded audio attachments', audio.entries, 'content');
+        if (audio.orderUnknown) mediaSections.push(makeNoticeSection('Attachment order', 'The record does not establish the order of all audio attachments.', 'info', 'content'));
+        if (audio.omitted) mediaSections.push(makeNoticeSection('Recorded audio attachments', 'Additional attachments remain available through Raw refs.', 'info', 'content'));
       }
+      detailSections.inspectorSections.unshift(...mediaSections);
     }
     if (logical.cacheObservation) {
       const cacheSections = cacheObservationPresentation.cacheObservationDetailSections(

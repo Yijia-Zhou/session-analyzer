@@ -949,6 +949,13 @@ function sanitizeTypedValue(value, state, key = '', sectionRoot = false, preserv
 function sanitizeStructuredLogicalDetailDto(dto, options = {}) {
   validateStructuredLogicalDetailDto(dto, options);
   const state = createSanitizerState(options);
+  // Reserve navigation before bulk message content or fallback JSON spends
+  // the shared string budget. Keep the original section display order.
+  const navigation = new Map();
+  for (const section of [...dto.timelineSections, ...dto.inspectorSections]) {
+    if (section.type === 'event_refs') navigation.set(section, sanitizeTypedValue(section, state, '', true));
+  }
+  const sanitizeSection = section => navigation.get(section) ?? sanitizeTypedValue(section, state, '', true);
   const sanitized = {
     id: dto.id,
     schemaVersion: dto.schemaVersion,
@@ -960,8 +967,8 @@ function sanitizeStructuredLogicalDetailDto(dto, options = {}) {
     sourceLocator: dto.sourceLocator,
     meta: sanitizeTypedValue(dto.meta, state),
     rawRefs: dto.rawRefs,
-    timelineSections: dto.timelineSections.map((section) => sanitizeTypedValue(section, state, '', true)),
-    inspectorSections: dto.inspectorSections.map((section) => sanitizeTypedValue(section, state, '', true)),
+    timelineSections: dto.timelineSections.map(sanitizeSection),
+    inspectorSections: dto.inspectorSections.map(sanitizeSection),
     ...(dto.presentation === undefined ? {} : { presentation: sanitizeTypedValue(dto.presentation, state) }),
   };
   validateStructuredLogicalDetailDto(sanitized, options);

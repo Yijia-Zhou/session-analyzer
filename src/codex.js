@@ -1615,8 +1615,14 @@ function makeRawJsonSection(title, value, expanded = false, purpose) {
   }, purpose);
 }
 
-function logicalFallbackPayload(raws) {
+function logicalFallbackPayload(raws, { omitModeledAudio = false } = {}) {
   const values = (raws || []).map((raw) => {
+    if (omitModeledAudio) {
+      const original = raw.originalRaw || raw;
+      const payload = original.parsed?.payload;
+      const residual = codexMessageEvidence.unmodeledAudioPayload(payload, original.recordType);
+      if (residual !== payload) return residual;
+    }
     if (raw?.parsed && Object.hasOwn(raw.parsed, 'payload')) return raw.parsed.payload;
     if (raw && Object.hasOwn(raw, 'payload')) return raw.payload;
     return raw?.parsed;
@@ -2658,11 +2664,11 @@ function logicalMeta(event) {
   };
 }
 
-function extractConversationSections(raws) {
+function extractConversationSections(raws, options) {
   const sections = [];
   maybePushMarkdownSection(sections, 'Message', uniqueNonEmpty(raws.map((raw) => raw.messageText)).join('\n\n'), 'content');
   hideSectionTitle(sections[0]);
-  if (!sections.length) sections.push(makeRawJsonSection('Unmodeled fields', logicalFallbackPayload(raws), false, 'fallback'));
+  if (!sections.length) sections.push(makeRawJsonSection('Unmodeled fields', logicalFallbackPayload(raws, options), false, 'fallback'));
   return sections;
 }
 
@@ -4434,7 +4440,11 @@ function extractProtocolDetailSections(event, raws, locale = 'en') {
   const inventory = metadata && executedToolCallInventorySections(raws)[0];
   if (inventory) inspectorSections.push(inventory);
   if (!timelineSections.length) {
-    let payload = logicalFallbackPayload(raws);
+    let payload = logicalFallbackPayload(raws, { omitModeledAudio: true });
+    if (primary.recordType === 'realtime_item' && codexMessageEvidence.standaloneFrameReceipt(payload)
+        && payload.source_event_ids.length > codexMessageEvidence.RECEIPT_SOURCE_ID_LIMIT) {
+      payload = { ...payload, source_event_ids: payload.source_event_ids.slice(0, codexMessageEvidence.RECEIPT_SOURCE_ID_LIMIT) };
+    }
     if (inventory) {
       const key = 'internal_chat_message_metadata_passthrough';
       const consumed = ['executed_tool_calls'];

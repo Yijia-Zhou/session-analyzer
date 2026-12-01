@@ -2359,6 +2359,8 @@
         'Harness provenance is unconfirmed; the recorded control remains available for inspection.': '框架来源尚未确认；仍可检查此控制记录。',
         'Backing-agent target': '后台代理目标',
         'Referenced realtime frames': '引用的实时帧',
+        'Realtime source lookup': '实时帧来源查找',
+        'Unchecked source IDs (see Raw)': '未检查的来源 ID 数（见原始记录）',
         'Recorded audio attachments': '已记录的音频附件',
         'Inline audio': '内嵌音频',
         'Audio file reference': '音频文件引用',
