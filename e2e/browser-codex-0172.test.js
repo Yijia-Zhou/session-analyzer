@@ -18,6 +18,8 @@ test('receipt Inspector opens its source frame and user Detail shows the recorde
     realtime({ type: 'frame', id: 'source-frame', channels: { voice_transcript: { role: 'assistant', text: 'spoken fixture' } } }),
     realtime({ type: 'session_input_saved', id: 'receipt', reason: 'session_end', input_item_id: 'saved', input: 'saved input', source_event_ids: ['source-frame'] }),
     { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'audio fixture' }, { type: 'input_audio', file_id: 'file-fixture' }] } },
+    ...[0, 1].map(withHint => ({ type: 'response_item', payload: { type: 'message', role: 'user',
+      content: ['A', 'B'].map((file_id, i) => ({ type: 'input_audio', file_id, ...(i === withHint ? { codec_hint: 'wav' } : {}) })) } })),
   ].map((row, i) => ({ ...row, timestamp: new Date(Date.UTC(2026, 10, 24, 0, 0, i)).toISOString() })));
   const index = await buildSourceBackedIndex({ repoRoot: home, codexHome: home });
   const session = await materializeIndexedSession(index, id);
@@ -31,6 +33,16 @@ test('receipt Inspector opens its source frame and user Detail shows the recorde
   await page.waitForFunction(id => document.querySelector('#timeline .event.selected')?.dataset.eventId === id, owner(2));
   await page.locator(`#timeline [data-event-id="${owner(4)}"] .eventKind`).click();
   await page.locator('#detail').getByText('音频文件引用 · file-fixture', { exact: true }).waitFor();
+  for (const [i, file] of ['A', 'B'].entries()) {
+    await page.locator(`#timeline [data-event-id="${owner(5 + i)}"] .eventKind`).click();
+    const position = `content[${i}]`;
+    const row = page.locator('#detail tr').filter({ has: page.getByText(`${i + 1} · ${position}`, { exact: true }) });
+    await row.getByText('音频文件引用 · ' + file, { exact: true }).waitFor();
+    const fallback = page.locator('#detail .rawJsonDetails').filter({ hasText: 'codec_hint' });
+    await fallback.locator('summary').click();
+    const content = JSON.parse(await fallback.locator('pre').innerText()).content;
+    assert.deepEqual(content, [{ [position]: { type: 'input_audio', codec_hint: 'wav' } }]);
+  }
 });
 
 test('Codex 0.172 persisted evidence has the same owners in Timeline and Trajectory', async (t) => {

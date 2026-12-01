@@ -214,9 +214,48 @@ test('remote audio is described as a URL and unmodeled split order remains inspe
   }
 });
 
+test('audio extras identify the same source position as their descriptor when the hint moves', async t => {
+  const records = [0, 1].map(withHint => ({ type: 'response_item', payload: { type: 'message', role: 'user',
+    content: ['A', 'B'].map((file_id, i) => ({ type: 'input_audio', file_id, ...(i === withHint ? { codec_hint: 'wav' } : {}) })) } }));
+  const { index, session, rows } = await fixture(t, records);
+  for (const i of [0, 1]) {
+    const owner = session.logicalEvents.find(e => e.rawRefs.some(ref => ref.line === i + 2));
+    const detail = await buildEventDetailForSession(index, session, owner.id, owner.layer);
+    const position = `content[${i}]`;
+    const descriptor = detail.inspectorSections.find(s => s.title === 'Recorded audio attachments').entries[i];
+    assert.deepEqual(descriptor, { key: `${i + 1} · ${position}`, value: `Audio file reference · ${i ? 'B' : 'A'}` });
+    const fallback = detail.inspectorSections.find(s => s.title === 'Unmodeled fields').value;
+    assert.deepEqual(fallback.content, [{ [position]: { type: 'input_audio', codec_hint: 'wav' } }]);
+    const raw = session.rawEvents.find(r => r.rawId === owner.rawRefs[0].rawId);
+    assert.deepEqual((await codex.readIndexedCodexRawRecord(index, session, raw)).parsed, rows[i + 1]);
+  }
+});
+
+test('typed and legacy audio extras keep payload positions across mixed and split arrays', async t => {
+  const url = 'data:audio/wav;base64,U0VDUkVU';
+  const typed = { type: 'event_msg', payload: { type: 'item_completed', thread_id: ID, turn_id: 't', item: {
+      type: 'UserMessage', id: 'typed', content: [{ type: 'audio', file_id: 'first' }, { type: 'audio', audio_url: url, codec_hint: 'wav' }],
+  } } };
+  const legacy = { type: 'event_msg', payload: { type: 'user_message', message: '', audio: [url],
+    audio_references: [{ file_id: 'file', codec_hint: 'wav' }], audio_order: ['inline', 'file'] } };
+  for (const [record, position, value] of [[typed, 'item.content[1]', 'Inline audio'], [legacy, 'audio_references[0]', 'Audio file reference · file']]) {
+    const { index, session } = await fixture(t, [record]);
+    const owner = session.logicalEvents.find(e => e.rawRefs.some(ref => ref.line === 2));
+    const detail = await buildEventDetailForSession(index, session, owner.id, owner.layer);
+    const fields = detail.inspectorSections;
+    const attachment = fields.find(s => s.title === 'Recorded audio attachments').entries[1];
+    assert.deepEqual(attachment, { key: '2 · ' + position, value });
+    const fallback = fields.find(s => s.title === 'Unmodeled fields').value;
+    const remaining = record === typed ? fallback.item.content : fallback.audio_references;
+    assert.equal(remaining[0][position].codec_hint, 'wav');
+    assert.doesNotMatch(JSON.stringify(fields), /U0VDUkVU/);
+  }
+});
+
 test('audio-only Detail budgets descriptors once while retaining unrelated fallback fields and exact Raw', async t => {
   const content = Array.from({ length: 2500 }, (_, i) => ({ type: 'input_audio', file_id: String(i).padEnd(200, 'x') }));
   content[0].codec_hint = 'retained-extra';
+  content[32].codec_hint = 'outside-descriptor-list';
   const { index, session, rows } = await fixture(t, [{ type: 'response_item',
     payload: { type: 'message', role: 'user', content, reader_note: 'retained-field' } }]);
   const owner = session.logicalEvents.find(e => e.rawRefs.some(ref => ref.line === 2));
@@ -226,7 +265,10 @@ test('audio-only Detail budgets descriptors once while retaining unrelated fallb
   assert.equal(audio.entries[31].value, 'Audio file reference · ' + content[31].file_id);
   const fallback = detail.inspectorSections.find(s => s.type === 'raw_json').value;
   assert.equal(fallback.reader_note, 'retained-field');
-  assert.deepEqual(fallback.content, [{ type: 'input_audio', codec_hint: 'retained-extra' }]);
+  assert.deepEqual(fallback.content, [
+    { 'content[0]': { type: 'input_audio', codec_hint: 'retained-extra' } },
+    { 'content[32]': { type: 'input_audio', codec_hint: 'outside-descriptor-list' } },
+  ]);
   const raw = session.rawEvents.find(r => r.rawId === owner.rawRefs[0].rawId);
   assert.deepEqual((await codex.readIndexedCodexRawRecord(index, session, raw)).parsed, rows[1]);
 });
@@ -263,7 +305,7 @@ test('mixed audio and image fallback keeps the attribution of each remaining con
   const owner = session.logicalEvents.find(event => event.rawRefs.some(ref => ref.line === 2));
   const detail = await buildEventDetailForSession(index, session, owner.id, owner.layer);
   const residual = detail.inspectorSections.find(section => section.type === 'raw_json').value;
-  assert.deepEqual(residual.content, [content[1], { type: 'input_audio', codec_hint: 'retained-extra' }]);
+  assert.deepEqual(residual.content, [content[1], { 'content[2]': { type: 'input_audio', codec_hint: 'retained-extra' } }]);
   assert.deepEqual(residual.internal_chat_message_metadata_passthrough, { turn_id: 'turn',
     content_item_kinds: metadata.content_item_kinds.slice(1), content_item_metadata: metadata.content_item_metadata.slice(1) });
   assert.deepEqual(detail.inspectorSections.find(s => s.title === 'Recorded audio attachments').entries.map(e => e.value),

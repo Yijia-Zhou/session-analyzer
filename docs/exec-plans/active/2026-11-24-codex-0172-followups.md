@@ -219,6 +219,8 @@ Independent review reproduced HTTP 431 when opening a target with a 25,000-chara
 
 Two synthetic regressions failed at `d7946bd`. Mixed audio/image input now retains the recorded kind and provenance of each part left in Detail. A receipt with one externalized ID still opens its other verified frame, while an externalized recording ID suppresses the link. Raw retains the original vectors and distinct identifiers. The 0.172 writer records positional media attribution. The image-shaped realtime IDs come from a synthetic import. / 两个合成用例在 `d7946bd` 上复现了问题。混合音频和图片的详情现可保留剩余各项的类型和来源归属。含一个外部化 ID 的回执仍可打开另一条已核实的帧，录制 ID 失真时则省略链接。Raw 保留原始归属数组与不同的标识。0.172 writer 按位置记录媒体归属；图片形态的实时 ID 来自合成导入。
 
+At `ab5087d`, moving a synthetic `codec_hint` between two audio files gave identical Inspector evidence. The textless fallback now identifies the source position of each partially modeled attachment, also shown beside its visible descriptor. With rendered text, per-part provenance remains available in Raw. The 128-ID pre-validation limit applies to Codex. Independent DeepSeek follow-up covers the reproduced 129- and 5,001-dispatch cases. / 在 `ab5087d` 上，将合成字段 `codec_hint` 从一个音频文件移到另一个时，检查器显示了相同的证据。无正文的回退详情现已标出含额外字段附件的原始位置，可与可见附件描述核对。有正文时，逐项来源可在 Raw 中查阅。校验前最多取 128 个 ID 的规则适用于 Codex。已复现的 129 和 5,001 个 dispatch 的 DeepSeek 案例另行跟踪。[Debt 34 / 技术债 34](../tech-debt-tracker.md#deepseek-code-mode-directory-capacity)
+
 ## Original sequencing and remaining evidence / 原定次序与待补证据
 
 **Deferred findings from merge review / 合并审阅的延期项**
