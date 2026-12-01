@@ -143,6 +143,31 @@ test('validated receipt Detail retains link identity and reports the unchecked s
   }
 });
 
+test('externalized frame or session IDs cannot establish receipt ownership', async t => {
+  const imageA = 'data:image/png;base64,AAAA';
+  const imageB = 'data:image/png;base64,BBBB';
+  const frame = (id, sessionId) => realtime(id, 'frame', { realtime_session_id: sessionId,
+    channels: { voice_transcript: { role: 'user', text: 'speech' } } });
+  const receipt = (id, sessionId, ids) => realtime(id, 'session_input_saved', { realtime_session_id: sessionId,
+    reason: 'chunk', input: 'saved', input_item_id: id + '-input', source_event_ids: ids });
+  const { session, index, rows } = await fixture(t, [
+    frame(imageA, 'local'), frame('exact', 'local'), receipt('partial', 'local', [imageB, 'exact']),
+    frame('other', 'prefix:' + imageA), receipt('foreign', 'prefix:' + imageB, ['other']),
+  ], true);
+  for (const [line, expected] of [[4, ['exact']], [6, []]]) {
+    const owner = session.logicalEvents.find(event => event.rawRefs.some(ref => ref.line === line));
+    const detail = await buildEventDetailForSession(index, session, owner.id, owner.layer);
+    const links = detail.inspectorSections.find(section => section.title === 'Referenced realtime frames')?.items || [];
+    assert.deepEqual(links.map(link => link.label), expected);
+    for (const link of links) {
+      const target = await buildEventDetailForSession(index, session, link.id, link.layer);
+      assert.equal(target.rawRefs[0].line, 3);
+    }
+    const raw = session.rawEvents.find(raw => raw.rawId === owner.rawRefs[0].rawId);
+    assert.deepEqual((await codex.readIndexedCodexRawRecord(index, session, raw)).parsed, rows[line - 1]);
+  }
+});
+
 test('receipt preview reports clipping even when the filename is the only thread identity', async t => {
   const ids = Array.from({ length: 36 }, (_, i) => 'frame-' + i);
   const { session, index } = await fixture(t, [
@@ -224,6 +249,29 @@ test('user shell Detail retains its frame link or recorded file audio on the ori
     ['Audio file reference · file-fixture']);
 });
 
+test('mixed audio and image fallback keeps the attribution of each remaining content part', async t => {
+  const content = [
+    { type: 'input_audio', file_id: 'modeled-audio' },
+    { type: 'input_image', image_url: 'https://example.invalid/photo.png' },
+    { type: 'input_audio', file_id: 'second-audio', codec_hint: 'retained-extra' },
+  ];
+  const metadata = { turn_id: 'turn', content_item_kinds: ['user.audio', 'user.image', 'user.audio'],
+    content_item_metadata: [{ provenance: { type: 'user' } }, { provenance: { type: 'harness', hook: false } }, { provenance: { type: 'user' } }] };
+  const { session, index, rows } = await fixture(t, [{ type: 'response_item', payload: {
+    type: 'message', role: 'user', content, internal_chat_message_metadata_passthrough: metadata,
+  } }]);
+  const owner = session.logicalEvents.find(event => event.rawRefs.some(ref => ref.line === 2));
+  const detail = await buildEventDetailForSession(index, session, owner.id, owner.layer);
+  const residual = detail.inspectorSections.find(section => section.type === 'raw_json').value;
+  assert.deepEqual(residual.content, [content[1], { type: 'input_audio', codec_hint: 'retained-extra' }]);
+  assert.deepEqual(residual.internal_chat_message_metadata_passthrough, { turn_id: 'turn',
+    content_item_kinds: metadata.content_item_kinds.slice(1), content_item_metadata: metadata.content_item_metadata.slice(1) });
+  assert.deepEqual(detail.inspectorSections.find(s => s.title === 'Recorded audio attachments').entries.map(e => e.value),
+    ['Audio file reference · modeled-audio', 'Audio file reference · second-audio']);
+  const raw = session.rawEvents.find(raw => raw.rawId === owner.rawRefs[0].rawId);
+  assert.deepEqual((await codex.readIndexedCodexRawRecord(index, session, raw)).parsed, rows[1]);
+});
+
 test('message Detail describes file and inline audio, legacy order and local paths without media bytes', async t => {
   const audio_url = 'data:audio/wav;base64,U0VDUkVU';
   const file = { file_id: 'file-example' };
@@ -270,10 +318,12 @@ test('paired user rows retain their separately recorded audio references', async
 test('resident, compact and reused Detail keep frame links and typed audio descriptors', async t => {
   const { index: cold, options } = await fixture(t, [
     realtime('origin', 'frame', { channels: { voice_transcript: { role: 'user', text: 'speech' } } }),
-    realtime('accepted', 'turn_input_accepted', { turn_id: 't', handoff_id: 'h', mode: 'start', input: 'text', input_item_id: 'm', source_event_ids: ['origin'] }),
+    realtime('accepted', 'turn_input_accepted', { turn_id: 't', handoff_id: 'h', mode: 'start', input: 'text', input_item_id: 'm',
+      source_event_ids: ['data:image/png;base64,BBBB', 'origin'] }),
     { type: 'event_msg', payload: { type: 'item_completed', thread_id: ID, turn_id: 't', item: {
       type: 'UserMessage', id: 'audio', content: [{ type: 'audio', file_id: 'ref' }, { type: 'local_audio', path: 'local.wav' }],
     } } },
+    realtime('data:image/png;base64,AAAA', 'frame', { channels: { voice_transcript: { role: 'user', text: 'other' } } }),
   ]);
   const warm = await codex.buildSourceBackedIndex({ ...options, previousIndex: cold });
   assert.equal(warm.totals.reusedFileCount, 1);
@@ -286,7 +336,7 @@ test('resident, compact and reused Detail keep frame links and typed audio descr
       return index === resident ? codex.buildEventDetail(session, e.id, e.layer) : codex.buildHydratedEventDetail(index, session, e.id, e.layer);
     };
     const link = (await detail(3)).inspectorSections.find(s => s.title === 'Referenced realtime frames');
-    assert.equal(link?.items[0].id, (await detail(2)).id);
+    assert.deepEqual(link?.items.map(item => item.id), [(await detail(2)).id]);
     const audio = (await detail(4)).inspectorSections.find(s => s.title === 'Recorded audio attachments');
     assert.deepEqual(audio?.entries.map(e => e.value), ['Audio file reference · ref', 'Local audio path · local.wav']);
   }

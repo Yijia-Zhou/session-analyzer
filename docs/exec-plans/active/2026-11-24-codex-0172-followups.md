@@ -217,6 +217,8 @@ Four synthetic navigation cases failed against `1d595f2`. Regression coverage ch
 
 Independent review reproduced HTTP 431 when opening a target with a 25,000-character call ID through the existing browser GET route. The Detail DTO preserves its exact ID. Browser tests exercise directory traversal with ordinary IDs. A transport change would affect event reads across sources. Revisit separately if a supported writer or historical import supplies IDs exceeding the HTTP limit. / 独立复审复现了既有传输边界：浏览器通过 GET 打开调用 ID 长达 25,000 字符的目标时，服务返回 HTTP 431。详情 DTO 保留了精确 ID；浏览器回归使用常规 ID 验证跨目录跳转。传输改动涉及各来源的事件读取。如受支持的 writer 或历史导入提供了超过 HTTP 限额的 ID，另行处理。
 
+Two synthetic regressions failed at `d7946bd`. Mixed audio/image input now retains the recorded kind and provenance of each part left in Detail. A receipt with one externalized ID still opens its other verified frame, while an externalized recording ID suppresses the link. Raw retains the original vectors and distinct identifiers. The 0.172 writer records positional media attribution. The image-shaped realtime IDs come from a synthetic import. / 两个合成用例在 `d7946bd` 上复现了问题。混合音频和图片的详情现可保留剩余各项的类型和来源归属。含一个外部化 ID 的回执仍可打开另一条已核实的帧，录制 ID 失真时则省略链接。Raw 保留原始归属数组与不同的标识。0.172 writer 按位置记录媒体归属；图片形态的实时 ID 来自合成导入。
+
 ## Original sequencing and remaining evidence / 原定次序与待补证据
 
 **Deferred findings from merge review / 合并审阅的延期项**

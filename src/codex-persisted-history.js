@@ -6,6 +6,7 @@
 // projections contain only bounded display facts, never effective settings.
 const { isDeepStrictEqual } = require('node:util');
 const { rawForkSegment } = require('./codex-forks');
+const { EXTERNALIZED_IMAGE_MARKER } = require('./codex-attachments');
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const identity = (value) => typeof value === 'string' && value.length > 0 && value.length <= 4096 ? value : '';
 const scalar = (value) => value === null
@@ -184,11 +185,12 @@ function receiptFrameLinks(session, raws) {
   }
   if (receipts.length !== 1) return null;
   const { receipt, raw } = receipts[0];
-  if (!raw.source?.file || raw.parsed?.metadata?.inherited_user_message === true
+  if (receipt.realtime_session_id.includes(EXTERNALIZED_IMAGE_MARKER)
+      || !raw.source?.file || raw.parsed?.metadata?.inherited_user_message === true
       || rawForkSegment(session, raw.rawId) === 'inherited_context' || !historyOwner(session)) return null;
   const prefix = receipt.source_event_ids.slice(0, RECEIPT_SOURCE_ID_LIMIT);
   const unchecked = receipt.source_event_ids.length - prefix.length;
-  const ids = new Set(prefix.filter(identity));
+  const ids = new Set(prefix.filter(id => identity(id) && !id.includes(EXTERNALIZED_IMAGE_MARKER)));
   if (!ids.size) return { items: [], unchecked };
   const matches = new Map();
   for (const event of session.logicalEvents) {

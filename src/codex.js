@@ -40,6 +40,7 @@ const i18n = require('./shared/i18n');
 const { asyncMessageMetadata } = require('./codex-async-message');
 const { resolvedSubAgentStartup, additionalToolsSummary } = require('./codex-turn-items');
 const rolloutHistory = require('./codex-rollout-history');
+const { EXTERNALIZED_IMAGE_MARKER } = require('./codex-attachments');
 const { readCurrentRolloutPaths } = require('./codex-current-rollout');
 const { historyFacts, validHistoryFacts, validHistoryTarget, resolveHistoryReference, historyOwner } = require('./codex-persisted-history');
 const codexMessageEvidence = {
@@ -146,7 +147,6 @@ const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/
 
 const SECTION_TYPES = new Set(['markdown', 'code', 'terminal', 'json', 'diff', 'patch', 'kv', 'tool_attempts', 'notice', 'raw_json', 'token_usage', 'usage_limits', 'user_input', 'plan_update', 'collaboration', 'image_preview', 'event_refs', 'code_mode_trace', 'code_mode_tool_projection', 'code_mode_source', 'web_request']);
 const TIMELINE_DATA_URL_MARKER = '[data URL omitted]';
-const EMBEDDED_IMAGE_EXTERNALIZED_MARKER = '[embedded image payload externalized; open raw refs for source]';
 const IMAGE_PREVIEW_LIMIT = 8;
 const IMAGE_PREVIEW_MAX_ENCODED_CHARS = 16 * 1024 * 1024;
 const IMAGE_PREVIEW_MAX_DECODED_BYTES = 12 * 1024 * 1024;
@@ -3385,13 +3385,13 @@ function externalizeEmbeddedImages(value, source, images = [], jsonPath = [], se
         estimatedBytes: inspected.estimatedBytes,
         dedupeKey: imagePresentationKey(value, inspected.mimeType),
       });
-      return EMBEDDED_IMAGE_EXTERNALIZED_MARKER;
+      return EXTERNALIZED_IMAGE_MARKER;
     }
     if (!/data:image\/(?:png|jpeg|gif|webp|avif);base64,/i.test(value)) return value;
     return redactEmbeddedBase64DataUrls(
       value,
       /data:image\/(?:png|jpeg|gif|webp|avif);base64,/gi,
-      EMBEDDED_IMAGE_EXTERNALIZED_MARKER,
+      EXTERNALIZED_IMAGE_MARKER,
     );
   }
   if (!value || typeof value !== 'object' || seen.has(value)) return value;
@@ -3418,7 +3418,7 @@ function externalizeKnownImageGenerationResult(record, source, images = []) {
   if (typedImage && codexMessageEvidence.hasGeneratedImageFile(payload)) {
     // GeneratedImageRef::File wins even when a migration left stale inline bytes.
     // The exact row remains available through its snapshot-bound Raw reference.
-    if (payload.result) payload.result = EMBEDDED_IMAGE_EXTERNALIZED_MARKER;
+    if (payload.result) payload.result = EXTERNALIZED_IMAGE_MARKER;
     return;
   }
   const inspected = inspectSupportedBareImageBase64(payload.result);
@@ -3436,7 +3436,7 @@ function externalizeKnownImageGenerationResult(record, source, images = []) {
     encoding: 'bare_base64',
     detail: 'generated image',
   });
-  payload.result = EMBEDDED_IMAGE_EXTERNALIZED_MARKER;
+  payload.result = EXTERNALIZED_IMAGE_MARKER;
 }
 
 function imagePreviewUrl(sessionId, eventId, previewId) {

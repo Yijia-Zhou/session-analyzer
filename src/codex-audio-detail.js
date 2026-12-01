@@ -36,11 +36,11 @@ function unmodeledAudioPayload(payload, recordType) {
   if (!typed && !response && !legacy) return payload;
   const body = typed ? payload.item : payload;
   let residual;
-  function removeModeled(field, keyFor) {
+  function removeModeled(field, keyFor, removedPositions) {
     if (!Array.isArray(body[field]) || !body[field].length) return;
     const remaining = [];
     let changed = false;
-    for (const part of body[field]) {
+    for (const [index, part] of body[field].entries()) {
       const key = keyFor(part);
       if (!key) {
         remaining.push(part);
@@ -50,8 +50,12 @@ function unmodeledAudioPayload(payload, recordType) {
       if (typeof part === 'object') {
         const extra = { ...part };
         delete extra[key];
-        if (Object.keys(extra).some(k => field !== 'content' || k !== 'type')) remaining.push(extra);
+        if (Object.keys(extra).some(k => field !== 'content' || k !== 'type')) {
+          remaining.push(extra);
+          continue;
+        }
       }
+      removedPositions?.add(index);
     }
     if (!changed) return;
     residual ??= { ...body };
@@ -63,7 +67,15 @@ function unmodeledAudioPayload(payload, recordType) {
     removeModeled('audio_references', audioReferenceKey);
     if (residual && hasCompleteAudioOrder(body)) delete residual.audio_order;
   } else {
-    removeModeled('content', part => audioContentKey(part, typed));
+    const metadata = body.internal_chat_message_metadata_passthrough;
+    const vectors = ['content_item_kinds', 'content_item_metadata'].filter(key => Array.isArray(metadata?.[key]));
+    const removed = vectors.length ? new Set() : null;
+    removeModeled('content', part => audioContentKey(part, typed), removed);
+    if (removed?.size) {
+      const projected = { ...metadata };
+      for (const key of vectors) projected[key] = metadata[key].filter((_, index) => !removed.has(index));
+      residual.internal_chat_message_metadata_passthrough = projected;
+    }
   }
   if (!residual) return payload;
   return typed ? { ...payload, item: residual } : residual;
