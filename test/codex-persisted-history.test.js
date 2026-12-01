@@ -14,12 +14,12 @@ const segment = (id, role = 'user', text = 'same text') => realtime(id, 'transcr
 const settings = (fields = {}, thread_id = ID) => ({ type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id, thread_settings: { model: 'saved-model', reasoning_effort: 'high', ...fields } } });
 const control = (marker = true) => ({ type: 'response_item', payload: { type: 'configuration_update', reasoning: { effort: 'high' } }, metadata: { harness_authored_configuration: marker } });
 
-async function fixture(t, records, compressed = false) {
+async function fixture(t, records, compressed = false, header = { id: ID }) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-history-'));
   t.after(() => fs.rm(home, { recursive: true, force: true }));
   const repoRoot = path.join(home, 'repo');
   await fs.mkdir(path.join(home, 'sessions'), { recursive: true });
-  const rows = [{ type: 'session_meta', payload: { id: ID, cwd: repoRoot } }, ...records];
+  const rows = [{ type: 'session_meta', payload: { ...header, cwd: repoRoot } }, ...records];
   const text = rows.map(JSON.stringify).join('\n') + '\n';
   const file = path.join(home, 'sessions', `rollout-${ID}.jsonl${compressed ? '.zst' : ''}`);
   await fs.writeFile(file, compressed ? zstdCompressSync(Buffer.from(text)) : text);
@@ -143,6 +143,23 @@ test('validated receipt Detail retains link identity and reports the unchecked s
   }
 });
 
+test('receipt preview reports clipping even when the filename is the only thread identity', async t => {
+  const ids = Array.from({ length: 36 }, (_, i) => 'frame-' + i);
+  const { session, index } = await fixture(t, [
+    realtime(ids[0], 'frame', { channels: { voice_transcript: { role: 'user', text: 'source' } } }),
+    realtime('saved', 'session_input_saved', { reason: 'session_end', input: 'saved', input_item_id: 'm', source_event_ids: ids }),
+  ], false, {});
+  const owner = session.logicalEvents.find(e => e.rawRefs.some(ref => ref.line === 3));
+  const detail = await buildEventDetailForSession(index, session, owner.id, owner.layer);
+  assert.ok(!detail.inspectorSections.some(s => ['Referenced realtime frames', 'Realtime source lookup'].includes(s.title)));
+  assert.deepEqual(detail.inspectorSections.find(s => s.title === 'Receipt preview').entries, [
+    { key: 'Source IDs shown (full list in Raw)', value: '32 / 36' },
+  ]);
+  assert.deepEqual(detail.inspectorSections.find(s => s.type === 'raw_json').value.source_event_ids, ids.slice(0, 32));
+  const raw = session.rawEvents.find(r => r.rawId === owner.rawRefs[0].rawId);
+  assert.deepEqual((await codex.readIndexedCodexRawRecord(index, session, raw)).parsed.payload.source_event_ids, ids);
+});
+
 test('audio-only Detail budgets descriptors once while retaining unrelated fallback fields and exact Raw', async t => {
   const content = Array.from({ length: 2500 }, (_, i) => ({ type: 'input_audio', file_id: String(i).padEnd(200, 'x') }));
   content[0].codec_hint = 'retained-extra';
@@ -187,15 +204,18 @@ test('message Detail describes file and inline audio, legacy order and local pat
     legacy('older', { audio: [audio_url], audio_references: [file, { audio_url }] }),
     legacy('incomplete', { audio: [audio_url], audio_references: [file], audio_order: ['file'] }),
     { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_audio', ...file }] } },
+    legacy('malformed', { audio: [audio_url], audio_references: [{ audio_url: '' }, file] }),
+    legacy('partial repeated recording', { audio: [audio_url, audio_url], audio_references: [file, { audio_url }] }),
   ]);
   for (const [line, expected] of [[2, ['Audio file reference · file-example', 'Inline audio', 'Local audio path · demo.wav']],
     [3, ['Audio file reference · file-example', 'Inline audio']], [4, ['Inline audio', 'Audio file reference · file-example']],
-    [5, ['Audio file reference · file-example']]]) {
+    [5, ['Audio file reference · file-example']], [6, ['Inline audio', 'Audio file reference · file-example']],
+    [7, ['Audio file reference · file-example', 'Inline audio', 'Inline audio']]]) {
     const owner = session.logicalEvents.find(e => e.rawRefs.some(ref => ref.line === line));
     const detail = await codex.buildHydratedEventDetail(index, session, owner.id, owner.layer);
     const section = detail.inspectorSections.find(s => s.title === 'Recorded audio attachments');
     assert.deepEqual(section?.entries.map(e => e.value), expected);
-    assert.equal(detail.inspectorSections.some(s => s.title === 'Attachment order'), line === 2 || line === 4);
+    assert.equal(detail.inspectorSections.some(s => s.title === 'Attachment order'), [2, 4, 6, 7].includes(line));
     assert.doesNotMatch(JSON.stringify(section), /U0VDUkVU/);
   }
 });

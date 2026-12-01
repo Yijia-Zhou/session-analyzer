@@ -4443,7 +4443,12 @@ function extractProtocolDetailSections(event, raws, locale = 'en') {
     let payload = logicalFallbackPayload(raws, { omitModeledAudio: true });
     if (primary.recordType === 'realtime_item' && codexMessageEvidence.standaloneFrameReceipt(payload)
         && payload.source_event_ids.length > codexMessageEvidence.RECEIPT_SOURCE_ID_LIMIT) {
-      payload = { ...payload, source_event_ids: payload.source_event_ids.slice(0, codexMessageEvidence.RECEIPT_SOURCE_ID_LIMIT) };
+      const ids = payload.source_event_ids;
+      const shown = ids.slice(0, codexMessageEvidence.RECEIPT_SOURCE_ID_LIMIT);
+      maybePushKvSection(inspectorSections, 'Receipt preview', [
+        { key: 'Source IDs shown (full list in Raw)', value: `${shown.length} / ${ids.length}` },
+      ], 'traceability');
+      payload = { ...payload, source_event_ids: shown };
     }
     if (inventory) {
       const key = 'internal_chat_message_metadata_passthrough';

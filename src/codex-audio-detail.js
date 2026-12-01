@@ -88,9 +88,23 @@ function audioDetail(payload, recordType, label) {
     if (splitOrder) {
       let i = 0, f = 0;
       for (const kind of order) reference(kind === 'inline' ? { audio_url: inline[i++] } : refs[f++]);
-    } else if (refs.length && refs.some(ref => typeof ref?.audio_url === 'string')) {
-      // Older writers stored the complete ordered list here, including inline entries.
-      for (const ref of refs) reference(ref);
+    } else if (refs.some(ref => audioReferenceKey(ref) === 'audio_url')) {
+      // Older writers mirrored inline recordings in the ordered reference list.
+      // Match occurrences so a partial list cannot hide a repeated recording.
+      const mirrored = new Map();
+      for (const ref of refs) {
+        reference(ref);
+        if (audioReferenceKey(ref) === 'audio_url') mirrored.set(ref.audio_url, (mirrored.get(ref.audio_url) || 0) + 1);
+      }
+      for (const url of inline) {
+        if (typeof url !== 'string' || !url) continue;
+        const count = mirrored.get(url) || 0;
+        if (count) mirrored.set(url, count - 1);
+        else {
+          add('Inline audio');
+          orderUnknown = true;
+        }
+      }
     } else {
       orderUnknown = inline.length > 0 && refs.length > 0;
       for (const audio_url of inline) reference({ audio_url });

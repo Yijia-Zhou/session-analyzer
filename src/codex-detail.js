@@ -1262,11 +1262,14 @@ function createCodexDetailBuilder(deps) {
       if (frameLinks?.unchecked) maybePushKvSection(mediaSections, 'Realtime source lookup', [
         { key: 'Unchecked source IDs (see Raw)', value: String(frameLinks.unchecked) },
       ], 'traceability');
+      const spansFiles = logical.rawRefs.some(ref => ref.file !== logical.rawRefs[0].file);
       for (const raw of raws) {
         const label = key => i18n.sectionTitle(key, locale);
         const audio = audioDetail(raw.parsed?.payload, raw.recordType, label);
         if (!audio.entries.length) continue;
-        if (raws.length > 1) audio.entries.unshift({ key: 'Source line', value: String(raw.source.line) });
+        if (raws.length > 1) audio.entries.unshift(spansFiles
+          ? { key: 'Source file and line', value: `${raw.source.file}:${raw.source.line}` }
+          : { key: 'Source line', value: String(raw.source.line) });
         maybePushKvSection(mediaSections, 'Recorded audio attachments', audio.entries, 'content');
         if (audio.orderUnknown) mediaSections.push(makeNoticeSection('Attachment order', 'The record does not establish the order of all audio attachments.', 'info', 'content'));
         if (audio.omitted) mediaSections.push(makeNoticeSection('Recorded audio attachments', 'Additional attachments remain available through Raw refs.', 'info', 'content'));

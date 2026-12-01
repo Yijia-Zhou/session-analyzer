@@ -118,6 +118,31 @@ async function historyFixture(t) {
   return { repoRoot, codexHome, sessionsRoot, firstRows, secondRows, options: { repoRoot, codexHome, currentRolloutPathsForTests: new Map([[ROOT, path.join(sessionsRoot, file(ONE))]]) } };
 }
 
+test('paired audio at the same line of two rollouts is labeled with its physical file', async t => {
+  const f = await historyFixture(t);
+  const text = 'same submitted text';
+  const response = { ...f.firstRows[1], payload: { type: 'message', role: 'user', id: 'msg',
+    content: [{ type: 'input_text', text }, { type: 'input_audio', file_id: 'prepared-file' }] } };
+  const prefix = [f.firstRows[0], response].map(JSON.stringify).join('\n') + '\n';
+  const header = { ...f.secondRows[0], payload: { ...f.secondRows[0].payload, history_base: base(ROOT, 2, Buffer.byteLength(prefix)) } };
+  const typed = { ...f.secondRows[1], type: 'event_msg', payload: { type: 'item_completed', thread_id: ROOT, turn_id: 'turn',
+    item: { type: 'UserMessage', id: 'msg', content: [{ type: 'text', text, text_elements: [] }, { type: 'audio', file_id: 'typed-file' }] } } };
+  await fs.writeFile(path.join(f.sessionsRoot, file(ROOT)), prefix);
+  await fs.writeFile(path.join(f.sessionsRoot, file(ONE)), [header, typed].map(JSON.stringify).join('\n') + '\n');
+  const index = await codex.buildSourceBackedIndex(f.options);
+  t.after(() => disposeIndexResources(index));
+  const session = await materializeSessionForIndex(index, index.sessionsById.get(ROOT));
+  const owner = session.logicalEvents.find(e => e.kind === 'user_message');
+  const files = [file(ROOT), file(ONE)].map(f => path.normalize(f));
+  assert.deepEqual(owner.rawRefs.map(ref => [ref.file, ref.line]), files.map(f => [f, 2]));
+  const detail = await codex.buildHydratedEventDetail(index, session, owner.id, owner.layer);
+  const audio = detail.inspectorSections.filter(s => s.title === 'Recorded audio attachments');
+  assert.deepEqual(audio.map(s => s.entries), files.map((sourceFile, i) => [
+    { key: 'Source file and line', value: sourceFile + ':2' },
+    { key: '1', value: 'Audio file reference · ' + ['prepared-file', 'typed-file'][i] },
+  ]));
+});
+
 test('an explicit frozen prefix can use a valid archive while leaving the active ancestor selectable', async (t) => {
   const f = await historyFixture(t);
   const active = path.join(f.sessionsRoot, file(ROOT));

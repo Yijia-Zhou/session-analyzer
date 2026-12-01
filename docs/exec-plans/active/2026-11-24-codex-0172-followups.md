@@ -209,6 +209,8 @@ Local regression passed 3,252 Node tests (24 skipped) and 465 Chromium tests (2 
 
 Receipt navigation now checks explicit inheritance as well as the inferred fork prefix. Synthetic Detail tests verify that a copied envelope with matching local IDs has no link, long receipts retain valid destinations and show the unchecked ID count, and large audio-only inputs retain readable descriptors and exact Raw access. Natural samples remain unavailable. / 回执导航现已同时核验显式继承标记和推断的分叉前缀。合成详情测试验证：复制的用户记录即使匹配本地 ID 也不会生成链接；长回执保留有效目标并标出未检查的 ID 数量；大型纯音频输入可阅读附件描述并查看完整 Raw。仍缺少自然样本。
 
+Synthetic Detail checks cover a partial legacy reference list with repeated inline recordings, a 32-of-36 receipt preview with only filename-based thread identity, and audio mirrors on line 2 of two physical rollouts. Unmatched recordings remain visible with unknown relative order. / 合成详情用例覆盖旧引用清单仅含部分重复录音、仅由文件名提供线程身份时预览 36 个 ID 中的 32 个，以及两个物理文件第 2 行分别记录的音频镜像。未匹配的录音仍可见，并提示相对顺序未知。
+
 ## Original sequencing and remaining evidence / 原定次序与待补证据
 
 **Deferred findings from merge review / 合并审阅的延期项**
