@@ -1409,6 +1409,8 @@ const MATERIALIZATION_PHASE_FIELDS = new Set([
   'adapter_source_stream', 'adapter_source_read_wait', 'adapter_source_record_parse',
   'adapter_source_verification_read', 'adapter_source_canonical_construction',
   'adapter_source_finalization', 'materialized_post_adapter_ownership',
+  'codex_cache_seed_capture_duration', 'codex_relationship_application',
+  'codex_base_session_finalization', 'codex_cache_finalization', 'codex_cache_owner_reduction',
   'materialized_canonical_validation', 'materialized_private_validation',
   'materialized_private_fingerprint_capture', 'materialized_private_callback',
   'materialized_private_fingerprint_recheck', 'materialized_fingerprint_reuse',
@@ -1449,7 +1451,10 @@ function validateMaterializedClass(value, label) {
   validateMemorySample(value.afterRetirement, `${label}.afterRetirement`);
   validateMemorySample(value.afterRetirementDelta, `${label}.afterRetirementDelta`);
   if (!value.materializationPhaseMs || typeof value.materializationPhaseMs !== 'object'
-      || Object.keys(value.materializationPhaseMs).some((field) => !MATERIALIZATION_PHASE_FIELDS.has(field))) {
+      || Array.isArray(value.materializationPhaseMs)
+      || Object.entries(value.materializationPhaseMs).some(([field, duration]) => (
+        !MATERIALIZATION_PHASE_FIELDS.has(field) || !Number.isFinite(duration) || duration < 0
+      ))) {
     throw new Error(`Private artifact ${label}.materializationPhaseMs violates its closed nested schema`);
   }
 }

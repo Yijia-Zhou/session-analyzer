@@ -437,6 +437,28 @@ function minimalPrivateArtifact() {
   };
 }
 
+test('private materialization timing accepts Codex duration phases and rejects unknown or invalid measurements', () => {
+  const artifact = minimalPrivateArtifact();
+  const phases = artifact.materialization.small.materializationPhaseMs;
+  Object.assign(phases, {
+    codex_cache_seed_capture_duration: 0,
+    codex_relationship_application: 1,
+    codex_base_session_finalization: 2,
+    codex_cache_finalization: 3,
+    codex_cache_owner_reduction: 4,
+  });
+  assert.equal(validatePrivateArtifact(artifact), true);
+  phases.codex_cache_finalization_summary = 1;
+  assert.throws(() => validatePrivateArtifact(artifact), /materializationPhaseMs violates/);
+  delete phases.codex_cache_finalization_summary;
+  for (const duration of ['synthetic text', -1, Infinity]) {
+    phases.codex_cache_finalization = duration;
+    assert.throws(() => validatePrivateArtifact(artifact), /materializationPhaseMs violates/);
+  }
+  artifact.materialization.small.materializationPhaseMs = [];
+  assert.throws(() => validatePrivateArtifact(artifact), /materializationPhaseMs violates/);
+});
+
 test('private artifact schema and leak audit allow only closed content-free output', () => {
   const artifact = minimalPrivateArtifact();
   assert.equal(validatePrivateArtifact(artifact), true);

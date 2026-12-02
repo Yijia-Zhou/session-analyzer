@@ -118,17 +118,37 @@ function nestedEventRefsByOperation(operations, logicalEvents, lifecycleTypes, r
   return eventRefs;
 }
 
-function phaseEventRefs(operation, logicalEvents) {
+function phaseOwnerPositions(operations, logicalEvents, callRawIds) {
+  if (!logicalEvents.length || !callRawIds.size
+      || (operations.length === 1 && operations[0].phases.length === 1)) return null;
+
+  const positions = new Map();
+  logicalEvents.forEach((event, position) => {
+    for (const ref of event?.rawRefs || []) {
+      const rawId = String(ref?.rawId || '');
+      if (!callRawIds.has(rawId)) continue;
+      const previous = positions.get(rawId);
+      if (previous === undefined) positions.set(rawId, position);
+      // Repeated refs within one event still have one owner. Separate array
+      // positions are ambiguous even if their event objects or IDs are equal.
+      else if (previous !== position && previous !== -1) positions.set(rawId, -1);
+    }
+  });
+  return positions;
+}
+
+function phaseEventRefs(operation, logicalEvents, positions) {
   return (operation?.phases || []).map((phase, phaseIndex) => {
     const callRawId = String(phase?.callRef?.rawId || '');
-    const matching = callRawId
-      ? logicalEvents.filter((event) => (event?.rawRefs || []).some((ref) => String(ref?.rawId || '') === callRawId))
-      : [];
-    return {
-      phaseIndex,
-      callRawId,
-      eventId: matching.length === 1 ? String(matching[0].id || '') : '',
-    };
+    let eventId = '';
+    if (positions) {
+      const position = positions.get(callRawId);
+      if (position >= 0) eventId = String(logicalEvents[position].id || '');
+    } else if (callRawId && logicalEvents.length) {
+      const matching = logicalEvents.filter((event) => (event?.rawRefs || []).some((ref) => String(ref?.rawId || '') === callRawId));
+      if (matching.length === 1) eventId = String(matching[0].id || '');
+    }
+    return { phaseIndex, callRawId, eventId };
   });
 }
 
@@ -182,13 +202,14 @@ function deriveCodeModeFacts({ projection, rawEvents, logicalEvents, lifecycleTy
   const raws = Array.isArray(rawEvents) ? rawEvents : [];
   const events = Array.isArray(logicalEvents) ? logicalEvents : [];
   const rawById = new Map(raws.map((raw) => [String(raw?.rawId || ''), raw]));
-  const phaseRefsByOperation = new Map(operations.map((operation) => [
-    operation.id,
-    phaseEventRefs(operation, events),
-  ]));
   const phaseCallRawIds = new Set(operations.flatMap((operation) => (operation.phases || [])
     .map((phase) => String(phase?.callRef?.rawId || ''))
     .filter(Boolean)));
+  const positions = phaseOwnerPositions(operations, events, phaseCallRawIds);
+  const phaseRefsByOperation = new Map(operations.map((operation) => [
+    operation.id,
+    phaseEventRefs(operation, events, positions),
+  ]));
   const phaseEventIds = new Set(events
     .filter((event) => (event?.rawRefs || []).some((ref) => phaseCallRawIds.has(String(ref?.rawId || ''))))
     .map((event) => String(event.id || ''))

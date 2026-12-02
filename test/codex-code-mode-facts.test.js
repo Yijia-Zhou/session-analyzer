@@ -244,6 +244,29 @@ test('claims ambiguous outer output without assigning it to duplicate call-only 
   assert.ok(facts.operationFacts.every((operation) => operation.phaseEventRefs[0].eventId !== 'fallback-output-owner'));
 });
 
+test('phase owners count event positions and preserve repeated, missing and cross-layer queries', () => {
+  const shared = { id: 'same-id', layer: 'protocol', rawRefs: [{ rawId: 'shared' }] };
+  const unique = { id: 'unique', layer: 'main', rawRefs: [{ rawId: 'only' }, { rawId: 'only' }] };
+  const noId = { rawRefs: [{ rawId: 'no-id' }] };
+  const keys = ['shared', 'only', 'missing', '', 'no-id', 'only'];
+  const operation = (id, rawIds) => ({
+    id,
+    phases: rawIds.map((rawId) => ({ callRef: { rawId } })),
+  });
+  const operations = [operation('first', keys), operation('second', [...keys].reverse())];
+  for (const events of [[], [unique, shared, noId], [shared, unique, shared, noId],
+    [unique, shared, { ...shared }, noId], [shared, unique, unique, noId]]) {
+    const facts = deriveCodeModeFacts({ projection: { operations }, logicalEvents: events, lifecycleTypes: new Set() });
+    for (const [index, item] of facts.operationFacts.entries()) {
+      const expected = operations[index].phases.map(({ callRef }, phaseIndex) => {
+        const owners = events.filter((event) => event.rawRefs.some((ref) => ref.rawId === callRef.rawId));
+        return { phaseIndex, callRawId: callRef.rawId, eventId: owners.length === 1 ? owners[0].id || '' : '' };
+      });
+      assert.deepEqual(item.phaseEventRefs, expected);
+    }
+  }
+});
+
 test('deduplicates accumulated searchable text without losing later content', () => {
   assert.equal(uniqueSearchableText([
     'outer script',
