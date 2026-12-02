@@ -1,6 +1,6 @@
 # Performance & Scalability Round — Master Plan / 新一轮性能与规模扩展性优化总计划
 
-**Status / 状态:** Active on the local campaign branch `perf/scalability-2026-12`. B0 is `9c00f866e8015652229512ed97ab91d18d704530`. / 专项已在本地分支 `perf/scalability-2026-12` 启动，B0 固定为上述提交。
+**Status / 状态:** `COMPLETE_WITH_ACCEPTED_IMPROVEMENTS`. The final independent gate accepted local integration `d846e02246537037063dac9c23aa099e795e77cc` on `perf/scalability-2026-12` against B0 `9c00f866e8015652229512ed97ab91d18d704530`. / 最终独立门禁已通过，本地专项分支、接受的产品提交及实际对照基线见上。
 
 **Repository / 仓库:** `Yijia-Zhou/session-analyzer`; target development line `v0.3.0-development`. Draft inspected at `9c00f866e8015652229512ed97ab91d18d704530` (2026-12-01). Resolve and record the actual approved starting HEAD at launch; do not silently switch to `main` or pin the implementation to this historical draft reference. / 目标开发线为 `v0.3.0-development`。起草时核对的是上述 SHA；正式启动须解析并记录获授权的实际起点，不得无意切回 `main` 或强行使用起草时的旧 SHA。
 
@@ -20,6 +20,24 @@ Success requires complete evidence and meaningful measured improvement in the ta
 - **Wave 1.** In five paired 80-Session trials, batching projection digests and avoiding unnecessary JSON parsing together reduced median build-through-validation from 20.142 s to 17.751 s. Maximum process-tree RSS rose from 474.61 to 536.52 MiB, exceeding the 10% limit. The candidate was deferred. Ordinal-triggered relationship replay calls directly accounted for 0.963 s on the medium sample and 9.551 s on the large sample. Both measured costs were below the practical thresholds. / 在五对 80 会话试验中，批量计算投影摘要与跳过无用 JSON 解析合用，使构建至校验完成的中位时间从 20.142 秒降到 17.751 秒。最高进程树 RSS 从 474.61 升至 536.52 MiB，超过 10% 上限，候选已延期。由 ordinal 触发的关系重放调用在中、大样本上分别直接占用 0.963 秒和 9.551 秒，两项实测成本均低于投入门槛。
 - **Wave 2 feasibility.** One private 80-Session trial skipped 79 final parses on unchanged reopen. Validated startup took 20.687 s without persistence, 22.297 s on first write and 13.968 s on reopen. It retained 378 MB on disk. First-write peak Node RSS reached 116.20% of control, exceeding the 110% ceiling. This prototype was rejected. Changed reopen, large-project performance and full failure recovery remain open. / 一次私有 80 会话试验在原样重开时跳过了 79 次最终解析。禁用持久化、首次写入和重开至校验完成分别耗时 20.687、22.297 和 13.968 秒，持久文件约 378 MB。首次写入的 Node 峰值 RSS 达到对照的 116.20%，超过 110% 上限，该原型已否决。变更重开、大项目性能和完整故障恢复仍待核验。
 
+- **Wave 2 follow-up and Wave 3.** The owner limited persistence to private experiments. The synthetic streaming trial did not reproduce the real writer's rejection after serialization. History search candidates R1 and R1b also stayed on their experimental branch. R1b reduced the 80-Session CLI miss from 7.61 s to 0.89 s, but two request-level RSS comparisons reached 115.51% and 114.68% of control, above the frozen 110% ceiling. / 持久化依所有者要求仅作私有试验。流式合成试验未能重现真实写入器序列化后才拒绝超限会话的情形。History 搜索候选 R1、R1b 均留在实验分支。R1b 的 80 会话 CLI 未命中耗时从 7.61 秒降至 0.89 秒，两项请求峰值内存却达到对照的 115.51% 和 114.68%，超过冻结的 110% 上限。
+- **Wave 4.1.** The accepted change indexes requested Raw IDs during Code Mode phase ownership lookup. The selected owner had 2,968 phases and 22,676 Logical Events. The original lookup made 67,302,368 event comparisons and 88,362,828 Raw reference comparisons. The Wave gate checked ordered facts, ownership ambiguity, registered Detail and Raw, navigation and warm reuse. / 已接受的改动在 Code Mode 阶段归属查找中按需索引 Raw ID。选中会话有 2,968 个阶段和 22,676 个逻辑事件，原查找进行了 67,302,368 次事件比较及 88,362,828 次 Raw 引用比较。Wave 门禁核验了有序事实、归属歧义、注册入口的 Detail 和 Raw、导航及暖复用。
+
+### Final cumulative comparison / 最终累计对照
+
+Three valid alternating pairs used the original B0 and the integrated product in separate fresh processes on the same sealed 1,410-Session Codex project. The service-to-card clock started after browser launch. Times below are medians of the paired differences. / 在同一份 1,410 会话密封 Codex 项目上，实际 B0 和集成产品按交错顺序完成三个有效配对；各臂独立启动。创建服务至首卡的计时从浏览器已启动时开始。下表为逐对差值的中位数。
+
+| Registered boundary / 实际边界 | Time saved / 节省时间 | Relative / 相对变化 |
+| --- | ---: | ---: |
+| Service creation to first visible card / 创建服务至首张可见卡片 | 41.657 s | 9.20% |
+| Active list to first visible card / 列表选中至首张可见卡片 | 10.129 s | 36.98% |
+| Selected foreground cold materialization / 选中会话前台冷物化 | 10.128 s | 37.22% |
+| Strict cold build / 严格冷构建 | 32.240 s | 7.58% |
+
+Cold build stayed below its separate 40 s materiality threshold. The first-reading and cold-materialization gains passed their 2 s and 15% thresholds. The paired median change in sampled process-tree peak RSS was +6.62 MB (+0.19%). Each large arm used 5,998,718,257 bytes of query storage. The single medium unchanged new-process reopen took 21.135 s on B0 and 21.133 s on the candidate. Cross-process durable reuse remains open. / 单项冷构建改善低于独立的 40 秒声明门槛。首读和冷物化的收益均通过 2 秒且 15% 的门槛。采样得到的进程树峰值 RSS 的配对中位变化为 +6.62 MB（+0.19%）。每个大样本臂的查询存储均为 5,998,718,257 字节。中样本单次原样新进程重开为 21.135 秒与 21.133 秒，跨进程持久复用仍是待办。
+
+Final Windows checks passed for the locked builds, phase coverage, installed package and seven-source CLI smoke. Node reported 3,303 passed and 24 skipped, browser 476 passed and 2 skipped. The final independent review covered 13 criteria, including source identity, same-target registered responses, invalid-window handling and cleanup. Remote CI and publication were outside this local campaign. / 最终 Windows 锁定构建、阶段覆盖、安装包及七来源 CLI smoke 通过。Node 测试通过 3,303 项、跳过 24 项，浏览器通过 476 项、跳过 2 项。最终独立审查通过 13 项标准，包括来源身份、同目标注册响应、无效窗口处置和清理。本地专项未运行远程 CI 或发布。
+
 ## 2. Repository authority and starting evidence / 仓库权威与起点依据
 
 Read the actual checkout's [README](../../../README.md), [AGENTS](../../../AGENTS.md), and [development guide](../../development.md) first. Apply the current repository rules, including independent fresh pre-commit review, finding disposition, toolchain, validation, documentation and generated-asset policy. If a later checkout changes those rules, reconcile explicitly before proceeding; the master plan cannot relax them. / 先读取实际 checkout 的 README、AGENTS 和开发指南，遵守当前仓库独立 fresh 提交前审查、发现处置、工具链、验证、文档与生成资产规则。如果后续 checkout 改变规则，须明确协调；本总计划不能削弱仓库规范。
@@ -32,8 +50,8 @@ Use the following documents as conditional authorities, not a mandatory context 
 | [Indexed/Materialized lifecycle](../../design-docs/indexed-materialized-session-lifecycle.md) | Revision, identity, ownership, query-store and cache invariants / revision、identity、ownership、查询存储及缓存不变量 |
 | [Timeline performance](../../design-docs/timeline-loading-and-rendering-performance.md) | Prior optimization decisions and remaining cost domains / 历史优化决策与残留成本域 |
 | [Source adapters](../../design-docs/transcript-source-adapters.md) | Source-neutral seam and source-specific obligations / 来源中立边界与各来源职责 |
-| [2026-08-24 Wave 0](../completed/2026-08-24-performance-wave-0-baseline.md) | Existing strict runner, sealed private corpus, identity, independent-process evidence packet / 既有严格量测工具、密封语料、identity、独立进程证据包 |
-| [2026-11-13 History Retrieval next rounds](2026-11-13-history-retrieval-next-rounds.md) | Round 2 persistence, reference and echo boundaries, independent search proposal / Round 2 持久化、引用、回声边界与独立搜索方案 |
+| [2026-08-24 Wave 0](2026-08-24-performance-wave-0-baseline.md) | Existing strict runner, sealed private corpus, identity, independent-process evidence packet / 既有严格量测工具、密封语料、identity、独立进程证据包 |
+| [2026-11-13 History Retrieval next rounds](../active/2026-11-13-history-retrieval-next-rounds.md) | Round 2 persistence, reference and echo boundaries, independent search proposal / Round 2 持久化、引用、回声边界与独立搜索方案 |
 | [Debt tracker](../tech-debt-tracker.md) | Reassess #4, #15, #17, #20, #28 by title and current evidence, not by number alone / 按标题与当前证据复核相关技术债，不仅凭编号 |
 | [Browser asset workflow](../../design-docs/browser-asset-workflow.md) | Build locally; ordinary development commits exclude designated generated assets / 本地构建；普通开发提交排除指定生成资产 |
 
@@ -200,7 +218,7 @@ L1 proposal of `ACCEPTED` is a recommendation only. Independent reviewer returns
 
 Keep all work in a dedicated local campaign branch such as `perf/scalability-2026-12` and isolated per-Wave worktrees, based on a pinned clean approved development commit. Do not switch/reset a dirty user checkout or auto-merge newly arriving upstream changes. Keep B0 available for the final comparison. If the remote development line advances, record drift; integration/rebase against a new base requires explicit scoped revalidation and independent review, not quiet mixing of evidence. No remote write. / 全部工作放入专用本地专项分支（如 `perf/scalability-2026-12`）与隔离 Wave worktree，基于已固定的干净获授权开发提交。不得切换／reset 用户脏 checkout 或自动合并后来上游更新。保留 B0 用于最终比较。远程开发线推进时记录 drift；在新基线集成／rebase 需要明确范围复验与独立审查，不静默混证。不远程写入。
 
-Tracked docs: this master plan at `docs/exec-plans/active/2026-12-01-performance-scalability-master.md`; create focused bilingual Wave plans there only as needed (prefer existing conventions); document durable findings, cross-Wave design and debt in the relevant existing authority. Mark completed only after accepted work is done; archive completed plans consistently. Coordinate History Retrieval active plan changes; do not silently mark its whole Round 2 complete when only persistence is delivered. / 跟踪文档：本总计划放上述 active 路径；按需建立聚焦双语 Wave 计划，优先既有惯例；长效发现、跨 Wave 设计与技术债更新到既有权威文档。工作验收后才标完成并一致归档。协调 History Retrieval active 计划更新，不因仅交付持久化就把整轮 Round 2 标完成。
+Tracked docs: this master plan was maintained in `active/` and is archived in `completed/`. During execution, create focused bilingual Wave plans there only as needed (prefer existing conventions); document durable findings, cross-Wave design and debt in the relevant existing authority. Mark completed only after accepted work is done; archive completed plans consistently. Coordinate History Retrieval active plan changes; do not silently mark its whole Round 2 complete when only persistence is delivered. / 跟踪文档：本总计划执行期间位于 active，验收后归档到 completed；按需建立聚焦双语 Wave 计划，优先既有惯例；长效发现、跨 Wave 设计与技术债更新到既有权威文档。工作验收后才标完成并一致归档。协调 History Retrieval active 计划更新，不因仅交付持久化就把整轮 Round 2 标完成。
 
 Private local run root: create a dedicated ACL-protected repository-external directory on a drive with space. Record its location only in a verified Git-ignored local pointer (e.g. `tmp/performance-scalability/run-location.json`) or equivalent private bootstrap note; never commit absolute paths or raw results. Separate sealed source copy, evidence outputs, disposable work and cache directories; no source/output overlap. / 私有运行根：在空间充足磁盘创建专用 ACL 保护的仓库外目录。路径仅记录在确认 Git-ignored 的本地指针（示例 `tmp/performance-scalability/run-location.json`）或等价私有启动记录；绝不提交绝对路径和原始结果。隔离密封源副本、证据输出、一次性工作区与缓存目录，来源／输出不得重叠。
 
