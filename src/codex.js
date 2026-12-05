@@ -5440,7 +5440,7 @@ function hasExpectedSourceIdentityShape(value) {
     && typeof value.inode === 'string';
 }
 
-async function parseSessionFile(filePath, relFile, repoRoot, signal, options = {}) {
+async function readCodexRolloutPrefix(filePath, relFile, repoRoot, signal, options) {
   throwIfAborted(signal);
   const acceptedSnapshot = options.acceptedSourceSnapshot || null;
   const descriptor = options.sourceDescriptor
@@ -5629,39 +5629,49 @@ async function parseSessionFile(filePath, relFile, repoRoot, signal, options = {
       codexLeadingSessionProjection(relationshipPlanningFacts),
     );
   }
-  observeMaterializationPhase('adapter_source_canonical_construction', () => {
-    session.sourceFingerprint = sourceFingerprint;
-    const attachment = ownedAttachedThread(session.rawEvents[0], session.id);
-    if (attachment) session.attachedThread = attachment;
-    session._parsedAncestry = {
-      forkedFromSessionId: String(session.forkedFromSessionId || '').trim(),
-    };
-    const subagentBoundary = codexSubagentHistoryBoundary(session.rawEvents);
-    if (subagentBoundary) {
-      for (let index = 1; index <= subagentBoundary.inheritedRawCount; index += 1) {
-        session.rawEvents[index].subagentInherited = true;
-      }
-      restoreCodexSubagentRawSegments(session);
+  session.sourceFingerprint = sourceFingerprint;
+  const attachment = ownedAttachedThread(session.rawEvents[0], session.id);
+  if (attachment) session.attachedThread = attachment;
+  session._parsedAncestry = {
+    forkedFromSessionId: String(session.forkedFromSessionId || '').trim(),
+  };
+  const subagentBoundary = codexSubagentHistoryBoundary(session.rawEvents);
+  if (subagentBoundary) {
+    for (let index = 1; index <= subagentBoundary.inheritedRawCount; index += 1) {
+      session.rawEvents[index].subagentInherited = true;
     }
+    restoreCodexSubagentRawSegments(session);
+  }
+  return session;
+}
+
+async function parseSessionFile(filePath, relFile, repoRoot, signal, options = {}) {
+  const session = await readCodexRolloutPrefix(filePath, relFile, repoRoot, signal, options);
+  throwIfAborted(signal);
+  return observeMaterializationPhase('adapter_source_canonical_construction', () => {
     session._logicalEvents = codexLogicalBuilder.buildLogicalEvents(session.rawEvents.filter((raw) => raw.subagentInherited !== true));
     session.shell = recordedSessionShell(session);
     session.logicalEvents = session._logicalEvents;
-    if (includeCanonicalRawDigests) {
+    if (options.canonicalRawDigests === true) {
       session._canonicalRawDigests = session.rawEvents.map((raw) => raw._canonicalRawDigest);
     }
-    if (typeof options.onTransientMemorySample === 'function') {
-      options.onTransientMemorySample({
-        phase: 'pre_raw_compaction',
-        sessionId: session.id,
-        rawEventCount: session.rawEvents.length,
-        logicalEventCount: session.logicalEvents.length,
-      });
-    }
-    if (options.retainFullSourceRecordsForTests !== true) {
-      session.rawEvents = session.rawEvents.map(compactCodexRawEvent);
-      session.residentRepresentation = CODEX_COMPACT_SESSION_REPRESENTATION;
-    }
+    return finishParsedCodexSession(session, options);
   });
+}
+
+function finishParsedCodexSession(session, options) {
+  if (typeof options.onTransientMemorySample === 'function') {
+    options.onTransientMemorySample({
+      phase: 'pre_raw_compaction',
+      sessionId: session.id,
+      rawEventCount: session.rawEvents.length,
+      logicalEventCount: session.logicalEvents.length,
+    });
+  }
+  if (options.retainFullSourceRecordsForTests !== true) {
+    session.rawEvents = session.rawEvents.map(compactCodexRawEvent);
+    session.residentRepresentation = CODEX_COMPACT_SESSION_REPRESENTATION;
+  }
   return session;
 }
 
@@ -5684,7 +5694,7 @@ async function parseSessionHistory(plan, sessionsRoot, repoRoot, signal, options
       throw error;
     }
     if (!codexRolloutStorage.isHistoryRelativePath(sessionsRoot, segment.sourceFile)) throw indexedSourceStaleError();
-    const part = await parseSessionFile(descriptor.physicalPath, segment.sourceFile, repoRoot, signal, {
+    const part = await readCodexRolloutPrefix(descriptor.physicalPath, segment.sourceFile, repoRoot, signal, {
       ...options,
       onAcceptedRelationshipPlanningProjection: undefined,
       acceptedSourceSnapshot: expected ? { acceptedBytes: expected.acceptedBytes, digest: expected.digest,
@@ -5692,9 +5702,9 @@ async function parseSessionHistory(plan, sessionsRoot, repoRoot, signal, options
       acceptedLogicalBytes: segment.acceptedBytes,
       sourceDescriptor: descriptor,
       requireCompleteHistoryRows: true,
-      retainFullSourceRecordsForTests: true,
       canonicalRawDigests: true,
     });
+    throwIfAborted(signal);
     if (selectedPrefix && (selectedPrefix.digest !== part.sourceFingerprint
         || !codexRolloutIdentityMatches(selectedPrefix.fileIdentity, part._sourceIdentity))) throw sourceSnapshotChangedError();
     rolloutHistory.validateHistorySegmentBoundary(segment, part.rawEvents.length, part.bytes);
@@ -5719,6 +5729,11 @@ async function parseSessionHistory(plan, sessionsRoot, repoRoot, signal, options
       digest: part.sourceFingerprint, fileIdentity: structuredClone(part._sourceIdentity), compression: descriptor.compression });
     parts.push(part);
   }
+  return observeMaterializationPhase('adapter_source_canonical_construction',
+    () => assembleCodexHistorySession(plan, parts, snapshots, options));
+}
+
+function assembleCodexHistorySession(plan, parts, snapshots, options) {
   const head = parts.at(-1);
   const session = { ...head, id: plan.sessionId, sourceSessionId: plan.sessionId, rawEvents: [],
     cwdSet: new Set(), startedAt: '', updatedAt: '', bytes: 0, lineCount: 0,
@@ -5786,11 +5801,7 @@ async function parseSessionHistory(plan, sessionsRoot, repoRoot, signal, options
   }
   options.onAcceptedRelationshipPlanningProjection?.({ leadingSessionId: session.id,
     leadingForkedFromSessionId: session.forkedFromSessionId || '' });
-  if (!options.retainFullSourceRecordsForTests) {
-    session.rawEvents = session.rawEvents.map(compactCodexRawEvent);
-    session.residentRepresentation = CODEX_COMPACT_SESSION_REPRESENTATION;
-  }
-  return session;
+  return finishParsedCodexSession(session, options);
 }
 
 function compactCodexForkRawFact(raw) {

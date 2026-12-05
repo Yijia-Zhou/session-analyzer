@@ -10,6 +10,7 @@ const codex = require('../src/codex');
 const { CODEX_ROLLOUT_RECORD_TOO_LARGE, MAX_CODEX_RECORD_BYTES } = require('../src/codex-rollout-storage');
 const { disposeIndexResources } = require('../src/index-resources');
 const { hashPlainValue } = require('../src/plain-value-stream');
+const { runWithMaterializationObserver } = require('../src/materialization-observer');
 const { materializeSessionForIndex, validateIndexOwnershipForCommit } = require('../src/source-adapters');
 const { createHistoryService } = require('./helpers/full-history-service');
 const { parseRolloutArtifactIdentity, parseHistoryBase, resolveRolloutHistoryPlans, validateHistorySegmentBoundary } = require('../src/codex-rollout-history');
@@ -578,6 +579,55 @@ test('source-backed history materializes the same chain with strict source depen
     const detail = await codex.buildHydratedEventDetail(index, session, owner.id, 'main', { locale: 'en' });
     assert.match(JSON.stringify(detail), new RegExp(q));
   }
+});
+
+test('a history parse verifies each segment before constructing and sampling the logical Session', async (t) => {
+  const f = await historyFixture(t);
+  const phases = [];
+  const samples = [];
+  function observe({ phase, state }) {
+    if (phase === 'adapter_source_verification_read' && state === 'end') phases.push('verified');
+    if (phase === 'adapter_source_canonical_construction' && state === 'start') phases.push('construct');
+  }
+  const index = await runWithMaterializationObserver(observe, () => codex.buildSourceBackedIndex({
+    ...f.options,
+    onTransientMemorySample(sample) {
+      if (sample.phase === 'pre_raw_compaction') {
+        phases.push('sample');
+        samples.push(sample);
+      }
+    },
+  }));
+  t.after(() => disposeIndexResources(index));
+  const perParse = ['verified', 'verified', 'construct', 'sample'];
+  assert.deepEqual(phases, [...perParse, ...perParse]); // Relationship evidence, then final index contribution.
+  const indexed = index.sessionsById.get(ROOT);
+  for (const sample of samples) {
+    assert.equal(sample.sessionId, indexed.id);
+    assert.equal(sample.rawEventCount, indexed.rawEventCount);
+    assert.equal(sample.logicalEventCount, indexed.logicalEventCount);
+  }
+  phases.length = 0;
+  await runWithMaterializationObserver(observe, () => materializeSessionForIndex(index, indexed));
+  assert.deepEqual(phases, ['verified', 'verified', 'construct']);
+});
+
+test('cancelling a history prefix read stops construction before the next segment', async (t) => {
+  const f = await historyFixture(t);
+  const controller = new AbortController();
+  const reads = [];
+  let constructions = 0;
+  await assert.rejects(runWithMaterializationObserver(({ phase, state }) => {
+    if (phase === 'adapter_source_canonical_construction' && state === 'start') constructions++;
+  }, () => codex.buildSourceBackedIndex({
+    ...f.options, signal: controller.signal,
+    beforeSourceSnapshotVerificationForTests({ filePath }) {
+      reads.push(path.relative(f.sessionsRoot, filePath));
+      controller.abort();
+    },
+  })), { name: 'AbortError' });
+  assert.deepEqual(reads, [path.normalize(file(ROOT))]);
+  assert.equal(constructions, 0);
 });
 
 test('a leading array counts as the first decoded record for single-file indexing', async (t) => {
