@@ -9,6 +9,7 @@ const { constants: zstdConstants, zstdCompressSync } = require('node:zlib');
 const codex = require('../src/codex');
 const { CODEX_ROLLOUT_RECORD_TOO_LARGE, MAX_CODEX_RECORD_BYTES } = require('../src/codex-rollout-storage');
 const { disposeIndexResources } = require('../src/index-resources');
+const { hashPlainValue } = require('../src/plain-value-stream');
 const { materializeSessionForIndex, validateIndexOwnershipForCommit } = require('../src/source-adapters');
 const { createHistoryService } = require('./helpers/full-history-service');
 const { parseRolloutArtifactIdentity, parseHistoryBase, resolveRolloutHistoryPlans, validateHistorySegmentBoundary } = require('../src/codex-rollout-history');
@@ -691,6 +692,75 @@ test('multiple reverts, append, warm reuse and pointer cutovers retain stable ac
   assert.equal(rewound.sessions[0].sourceFile.replace(/\\/gu, '/'), file(ROOT));
 });
 
+test('history descriptor validation binds rehashed evidence to its head and whole Session', async (t) => {
+  const f = await historyFixture(t);
+  const index = await codex.buildSourceBackedIndex({ ...f.options, currentRolloutPathsForTests: new Map() });
+  t.after(() => disposeIndexResources(index));
+  const original = index.sessionsById.get(ROOT);
+  const dependencies = index.materializationDependencies.get(original.materializationDescriptor.dependencySetId);
+  const head = original.materializationDescriptor.payload.historySnapshots.at(-1);
+  assert.ok(head.acceptedBytes < original.bytes && head.recordCount < original.rawEventCount);
+
+  function validateChange(edit) {
+    const indexedSession = structuredClone(original);
+    const descriptor = indexedSession.materializationDescriptor;
+    const dependencySet = structuredClone(dependencies);
+    edit(indexedSession, descriptor.payload, dependencySet.entries);
+    dependencySet.id = 'codex-dependency:' + hashPlainValue(dependencySet.entries);
+    descriptor.dependencySetId = dependencySet.id;
+    descriptor.sourceSnapshotId = 'codex-snapshot:' + hashPlainValue({ dependencySet, payload: descriptor.payload });
+    const args = { materializationContext: index, indexedSession, descriptor, dependencySet };
+    codex.validateCodexMaterializationDescriptor(args);
+    return args;
+  }
+
+  assert.throws(() => validateChange((session, payload, entries) => {
+    const archived = path.join('..', 'archived_sessions', path.basename(session.sourceFile));
+    session.sourceFile = archived;
+    payload.sourceFile = archived;
+    payload.historyPlan.headSourceFile = archived;
+    payload.historyPlan.segments.at(-1).sourceFile = archived;
+    payload.historySnapshots.at(-1).sourceFile = archived;
+    entries.at(-2).pathIdentity = archived;
+  }), /materialization sourceFile/);
+  assert.throws(() => validateChange((session, payload, entries) => {
+    entries.at(-2).lineCount = session.lineCount;
+  }), /history dependency/);
+  assert.throws(() => validateChange((session, payload, entries) => {
+    entries.at(-1).evidence.title += ' changed';
+  }), /copied Session metadata dependency/);
+  assert.throws(() => validateChange((session, payload) => {
+    payload.relationship.parentSessionId = OTHER;
+  }), /relationship snapshot/);
+
+  // Exercise the descriptor contract independently of fork inference.
+  function setForkProjection(session, payload) {
+    session.forkStorageMode = 'materialized';
+    session.forkEvidence = { matchedParentRawCount: 1 };
+    payload.relationship.forkStorageMode = session.forkStorageMode;
+    payload.relationship.forkEvidence = structuredClone(session.forkEvidence);
+    payload.copiedPrefixCount = 1;
+    payload.copiedPrefixDigest = 'a'.repeat(43);
+    payload.rawSegments = [
+      { segment: 'fork_metadata', start: 0, end: 1 },
+      { segment: 'inherited_context', start: 1, end: 2 },
+      { segment: 'continuation', start: 2, end: session.rawEventCount },
+    ];
+  }
+  assert.doesNotThrow(() => validateChange(setForkProjection));
+  assert.throws(() => validateChange((session, payload) => {
+    setForkProjection(session, payload);
+    payload.rawSegments.at(-1).end = head.recordCount;
+  }), /fork segment projection/);
+
+  // Consistent descriptor IDs do not establish that the source still matches.
+  const changedPrefix = validateChange((session, payload, entries) => {
+    payload.historySnapshots[0].digest = 'b'.repeat(43);
+    entries[0].digest = payload.historySnapshots[0].digest;
+  });
+  await assert.rejects(codex.materializeCodexSession(changedPrefix), { code: 'INDEXED_SOURCE_STALE' });
+});
+
 test('copied history snapshot tampering and ancestor rewrite reject stale or invalid reads', async (t) => {
   const f = await historyFixture(t);
   const index = await codex.buildSourceBackedIndex(f.options);
@@ -1085,7 +1155,6 @@ test('committed active heads admit bounded archived unselected evidence without 
   assert.equal(session.rawEvents.some((raw) => raw.source.file.includes('archived_sessions')), false);
   for (const layer of ['main', 'protocol', 'raw']) assert.equal(codex.query.getTimeline(index, session, { layer, q: 'unselected-replacement-only' }).searchEventCount, 0);
   const dependencies = index.materializationDependencies.get(indexed.materializationDescriptor.dependencySetId);
-  const { hashPlainValue } = require('../src/plain-value-stream');
   for (const invalid of ['../escape.jsonl', '../archived_sessions/../escape.jsonl', '../archived_sessions/nested/../../escape.jsonl', path.join(f.codexHome, 'absolute.jsonl'), '']) {
     const descriptor = structuredClone(indexed.materializationDescriptor);
     descriptor.payload.historyPlan.unselectedSourceFiles = [invalid];

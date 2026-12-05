@@ -8091,35 +8091,13 @@ function validateCodexHistoryMaterializationDescriptor(index, indexedSession, de
   const expectedSnapshotId = `codex-snapshot:${hashCodexMaterializationValue({ dependencySet, payload })}`;
   if (dependencySet.id !== expectedDependencyId || descriptor.dependencySetId !== expectedDependencyId
       || descriptor.sourceSnapshotId !== expectedSnapshotId) throw new Error('Codex history snapshot identity is invalid');
-  // Retain the existing closed metadata/relationship/file-identity checks by
-  // applying the ordinary validator to the head's single-file projection.
-  const ordinaryPayload = Object.fromEntries(['sourceFile', 'rawSegments', 'copiedPrefixCount', 'copiedPrefixDigest', 'relationship'].map((key) => [key, payload[key]]));
-  const ordinaryEntries = [dependencySet.entries[snapshots.length - 1], dependencySet.entries.at(-1)];
-  const ordinarySet = { ...dependencySet, entries: ordinaryEntries, id: `codex-dependency:${hashCodexMaterializationValue(ordinaryEntries)}` };
-  const ordinaryDescriptor = { ...descriptor, payload: ordinaryPayload, dependencySetId: ordinarySet.id,
-    sourceSnapshotId: `codex-snapshot:${hashCodexMaterializationValue({ dependencySet: ordinarySet, payload: ordinaryPayload })}` };
-  validateCodexMaterializationDescriptor({ materializationContext: index,
-    indexedSession: { ...indexedSession, bytes: head.acceptedBytes, lineCount: head.recordCount },
-    descriptor: ordinaryDescriptor, dependencySet: ordinarySet });
+  validateCodexSessionBinding(index, indexedSession, payload);
+  validateCodexCopiedSessionMetadata(indexedSession, dependencySet.entries.at(-1));
+  validateCodexForkProjection(indexedSession, payload);
 }
 
-function validateCodexMaterializationDescriptor({
-  materializationContext,
-  indexedSession,
-  descriptor,
-  dependencySet,
-}) {
-  const index = materializationContext;
-  if (descriptor.payload?.kind === 'rollout-history-v1') {
-    validateCodexHistoryMaterializationDescriptor(index, indexedSession, descriptor, dependencySet);
-    return;
-  }
-  requireExactCodexKeys(
-    descriptor.payload,
-    ['sourceFile', 'rawSegments', 'copiedPrefixCount', 'copiedPrefixDigest', 'relationship'],
-    'Codex materialization payload',
-  );
-  const sourceFile = descriptor.payload.sourceFile;
+function validateCodexSessionBinding(index, indexedSession, payload) {
+  const sourceFile = payload.sourceFile;
   if (typeof sourceFile !== 'string'
       || !sourceFile
       || path.isAbsolute(sourceFile)
@@ -8128,17 +8106,36 @@ function validateCodexMaterializationDescriptor({
     throw new Error('Codex materialization sourceFile is invalid');
   }
   if (!isDeepStrictEqual(
-    descriptor.payload.relationship,
+    payload.relationship,
     codexRelationshipSnapshot(indexedSession),
   )) {
     throw new Error('Codex materialization relationship snapshot is invalid');
   }
+}
+
+function validateCodexMaterializationDescriptor({
+  materializationContext,
+  indexedSession,
+  descriptor,
+  dependencySet,
+}) {
+  const payload = descriptor.payload;
+  if (payload?.kind === 'rollout-history-v1') {
+    validateCodexHistoryMaterializationDescriptor(materializationContext, indexedSession, descriptor, dependencySet);
+    return;
+  }
+  requireExactCodexKeys(
+    payload,
+    ['sourceFile', 'rawSegments', 'copiedPrefixCount', 'copiedPrefixDigest', 'relationship'],
+    'Codex materialization payload',
+  );
+  validateCodexSessionBinding(materializationContext, indexedSession, payload);
   if (!Array.isArray(dependencySet.entries) || dependencySet.entries.length !== 2) {
     throw new Error('Codex materialization requires transcript and copied metadata dependencies');
   }
   const [entry, copiedMetadataEntry] = dependencySet.entries;
   if (entry.role !== 'primary_transcript'
-      || entry.pathIdentity !== sourceFile
+      || entry.pathIdentity !== payload.sourceFile
       || entry.existence !== 'present'
       || entry.kind !== 'file'
       || entry.policy !== 'accepted_prefix'
@@ -8164,6 +8161,22 @@ function validateCodexMaterializationDescriptor({
         && entry.evidence.fileIdentity.compression !== 'zstd')) {
     throw new Error('Codex file identity is invalid');
   }
+  validateCodexCopiedSessionMetadata(indexedSession, copiedMetadataEntry);
+  const expectedDependencySetId = `codex-dependency:${hashCodexMaterializationValue(
+    dependencySet.entries,
+  )}`;
+  if (dependencySet.id !== expectedDependencySetId
+      || descriptor.dependencySetId !== expectedDependencySetId) {
+    throw new Error('Codex dependency identity is invalid');
+  }
+  validateCodexForkProjection(indexedSession, payload);
+  const expectedSnapshotId = `codex-snapshot:${hashCodexMaterializationValue({ dependencySet, payload })}`;
+  if (descriptor.sourceSnapshotId !== expectedSnapshotId) {
+    throw new Error('Codex materialization snapshot identity is invalid');
+  }
+}
+
+function validateCodexCopiedSessionMetadata(indexedSession, copiedMetadataEntry) {
   requireExactCodexKeys(
     copiedMetadataEntry.evidence,
     ['title', 'updatedAt', 'sourceEntry'],
@@ -8196,18 +8209,13 @@ function validateCodexMaterializationDescriptor({
       })) {
     throw new Error('Codex copied Session metadata dependency is invalid');
   }
-  const expectedDependencySetId = `codex-dependency:${hashCodexMaterializationValue(
-    dependencySet.entries,
-  )}`;
-  if (dependencySet.id !== expectedDependencySetId
-      || descriptor.dependencySetId !== expectedDependencySetId) {
-    throw new Error('Codex dependency identity is invalid');
-  }
+}
 
+function validateCodexForkProjection(indexedSession, payload) {
   const expectedCopiedCount = indexedSession.forkStorageMode === 'materialized'
     ? indexedSession.forkEvidence?.matchedParentRawCount
     : 0;
-  if (descriptor.payload.copiedPrefixCount !== expectedCopiedCount) {
+  if (payload.copiedPrefixCount !== expectedCopiedCount) {
     throw new Error('Codex copied-prefix count is invalid');
   }
   const expectedRanges = indexedSession.forkStorageMode === 'materialized'
@@ -8217,18 +8225,11 @@ function validateCodexMaterializationDescriptor({
       { segment: 'continuation', start: expectedCopiedCount + 1, end: indexedSession.rawEventCount },
     ]
     : [];
-  if (!isDeepStrictEqual(descriptor.payload.rawSegments, expectedRanges)
+  if (!isDeepStrictEqual(payload.rawSegments, expectedRanges)
       || (expectedCopiedCount > 0
-        ? !/^[A-Za-z0-9_-]{43}$/.test(descriptor.payload.copiedPrefixDigest)
-        : descriptor.payload.copiedPrefixDigest !== '')) {
+        ? !/^[A-Za-z0-9_-]{43}$/.test(payload.copiedPrefixDigest)
+        : payload.copiedPrefixDigest !== '')) {
     throw new Error('Codex fork segment projection is invalid');
-  }
-  const expectedSnapshotId = `codex-snapshot:${hashCodexMaterializationValue({
-    dependencySet,
-    payload: descriptor.payload,
-  })}`;
-  if (descriptor.sourceSnapshotId !== expectedSnapshotId) {
-    throw new Error('Codex materialization snapshot identity is invalid');
   }
 }
 
