@@ -11,7 +11,8 @@ const {
   projectQueryProjectionDigest, projectQueryProjectionDigestForSession,
   scanProjectQueryShard, validateProjectQueryStoreForCommit,
 } = require('../src/project-query-store');
-const { withQueryStoreBuildScope } = require('../src/project-query-disk');
+const { withQueryStoreBuildScope, readSingleDiskText, TEXT_BYTES } = require('../src/project-query-disk');
+const { matchText } = require('../src/history-search-text');
 const { createSessionQuery } = require('../src/session-query');
 const { searchTextParts } = require('../src/search-text-stream');
 const { capacitySession, capacityIndex } = require('../scripts/query-capacity-fixture');
@@ -21,6 +22,51 @@ function tempRoot(t) {
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   return directory;
 }
+
+test('only an offered single physical search-text range lends its exact decoded part', async (t) => {
+  const boundary = 'x'.repeat(TEXT_BYTES - 4) + '😀';
+  const values = ['', 'a', '😀K\t\u2003BETA', boundary, boundary + 'z'];
+  const sessions = values.map((text, i) => capacitySession('single-' + i, 1, text, ['main']));
+  const store = buildProjectQueryStore(sessions, { memoryRows: 0, tempRoot: tempRoot(t) });
+  t.after(() => disposeProjectQueryStore(store));
+  for (const [i, session] of sessions.entries()) {
+    await scanProjectQueryShard(store, session.id, 'main', { includeText: true, singlePartSearchText: true }, (row) => {
+      assert.equal(readSingleDiskText(row.searchText), i + 1 === values.length ? undefined : values[i]);
+      assert.equal(readSingleDiskText(row.preview), undefined);
+      const copy = Object.create(Object.getPrototypeOf(row.searchText), Object.getOwnPropertyDescriptors(row.searchText));
+      assert.equal(readSingleDiskText(copy), undefined);
+      assert.deepEqual(matchText(row.searchText, ['k beta'], [], readSingleDiskText), matchText(values[i], ['k beta']));
+      row.searchText.parts = function* () { yield 'substitute'; };
+      assert.equal(readSingleDiskText(row.searchText), undefined);
+    });
+  }
+  await scanProjectQueryShard(store, sessions[1].id, 'main', { includeText: true }, (row) => {
+    assert.equal(readSingleDiskText(row.searchText), undefined);
+  });
+  assert.equal(readSingleDiskText({ byteLength: 1, parts() { throw Error('unexpected read'); } }), undefined);
+});
+
+test('a decoder tail declines the single-part path and read failures still propagate', async (t) => {
+  const session = capacitySession('tail', 1, 'a', ['main']);
+  const store = buildProjectQueryStore([session], { memoryRows: 0, tempRoot: tempRoot(t) });
+  t.after(() => disposeProjectQueryStore(store));
+  let source;
+  await scanProjectQueryShard(store, session.id, 'main', { includeText: true, singlePartSearchText: true },
+    (row) => { source = row.searchText; });
+  const original = fs.readSync;
+  const read = t.mock.method(fs, 'readSync', function (...args) {
+    const count = original.apply(this, args);
+    if (count) args[1][args[2]] = 0xe2; // An incomplete UTF-8 sequence leaves a decoder.end() tail.
+    return count;
+  });
+  assert.equal(readSingleDiskText(source), undefined);
+  assert.deepEqual([...source.parts()], ['', '�']);
+  read.mock.mockImplementation(() => 0);
+  assert.throws(() => readSingleDiskText(source), /truncated/);
+  read.mock.restore();
+  disposeProjectQueryStore(store);
+  assert.throws(() => readSingleDiskText(source), { code: 'EBADF' });
+});
 
 test('UTF-8 frame byte boundary selects storage representation without rejecting an event', async (t) => {
   const directory = tempRoot(t);

@@ -46,6 +46,29 @@ test('Raw hints are case-sensitive and survive every part boundary', () => {
   }
 });
 
+test('a single ASCII phrase preserves the authoritative hit terms and original offsets', () => {
+  const inputs = [
+    ['😀K\t\u2003\nBETA', ' K  beta '],
+    ['\u0130STANBUL', 'i'],
+    ['\ud800x\udc00short', 'x'],
+    ['Ο' + 'Σ\u0301'.repeat(20) + ' abc', ' abc'],
+    ['x'.repeat(16383) + '😀\r\n  Target', 'target'],
+    ['x'.repeat(16382) + 'A' + '\t'.repeat(32000) + 'B', 'a b'],
+    ['x'.repeat(20000) + '\ud800', 'absent'],
+    ['pre' + 'x'.repeat(4095) + 'Y', 'x'.repeat(4095) + 'y'],
+  ];
+  for (const [text, query] of inputs) {
+    // An absent exclusion keeps the complete offset matcher as the oracle.
+    const expected = matchText(text, [query], ['\u{10ffff}']);
+    for (const source of [text, chunked(text, 127), chunked(text, 65536)]) {
+      assert.deepEqual(matchText(source, [query]), expected);
+    }
+  }
+  const pieces = { *parts() { yield '\ud83d'; yield ''; yield '\ude00A'; yield '\u2003'; yield ''; yield '  B'; } };
+  assert.deepEqual(matchText(pieces, ['A B']), { matched: true, terms: ['A B'], hitOffset: 2 });
+  assert.throws(() => matchText({ *parts() { yield 'none'; yield 2; } }, ['target']), TypeError);
+});
+
 test('bounded excerpts preserve line coordinates, CRLF, UTF-16 hit offset and truncation', () => {
   const lines = ['zero', 'one', 'two', 'three', 'four', '😀' + 'x'.repeat(300000) + 'NEEDLE' + 'y'.repeat(900), 'six', 'seven', 'eight', 'nine'];
   const text = lines.join('\r\n');

@@ -1,10 +1,12 @@
 'use strict';
 
+const WINDOW_UNITS = 16384;
+
 // Query storage supplies either a string or a replayable, decoded parts source.
 // Never coerce a lazy source to String or concatenate all of its parts.
 function* textParts(text) {
   if (typeof text === 'string') {
-    for (let i = 0; i < text.length; i += 16384) yield text.slice(i, i + 16384);
+    for (let i = 0; i < text.length; i += WINDOW_UNITS) yield text.slice(i, i + WINDOW_UNITS);
   } else if (text && typeof text.parts === 'function') {
     yield* text.parts();
   } else if (text != null) throw new TypeError('Expected search text or decoded text parts');
@@ -57,14 +59,51 @@ function* normalizedChunks(text) {
     value += lower;
     for (let i = 0; i < lower.length; i += 1) offsets.push(offset);
     hasContent = true;
-    if (value.length >= 16384) { yield { value, offsets }; value = ''; offsets = []; }
+    if (value.length >= WINDOW_UNITS) { yield { value, offsets }; value = ''; offsets = []; }
   }
   if (value) yield { value, offsets };
 }
 
-function matchText(text, queries = [], exclude = []) {
+// A trimmed ASCII phrase can be ruled out without allocating source offsets.
+// Native lowercase also handles non-ASCII input (e.g. Kelvin sign and dotted I).
+// The canonical matcher resolves possible hits and contextual final sigma.
+function mayContainAsciiPhrase(text, needle) {
+  const overlap = needle.length - 1;
+  let tail = '';
+  let high = '';
+  let endedInSpace = false;
+  for (const part of textParts(text)) {
+    if (typeof part !== 'string') throw new TypeError('Search text parts must be decoded strings');
+    for (let start = 0; start < part.length; start += WINDOW_UNITS) {
+      let input = high + part.slice(start, start + WINDOW_UNITS);
+      high = '';
+      if (/[\uD800-\uDBFF]$/u.test(input)) {
+        high = input.slice(-1);
+        input = input.slice(0, -1);
+      }
+      if (!input) continue;
+      if (input.includes('Σ')) return true;
+      let value = input.toLowerCase().replace(/\s+/gu, ' ');
+      if (endedInSpace && value.startsWith(' ')) value = value.slice(1);
+      if (!value) continue;
+      endedInSpace = value.endsWith(' ');
+      const window = tail + value;
+      if (window.includes(needle)) return true;
+      tail = overlap ? window.slice(-overlap) : '';
+    }
+  }
+  return Boolean(high);
+}
+
+function matchText(text, queries = [], exclude = [], readSinglePart) {
   if (!queries.length && !exclude.length) return { matched: true, terms: [], hitOffset: 0 };
   const patterns = [...queries, ...exclude].map(normalize);
+  if (queries.length === 1 && !exclude.length && patterns[0] && queries[0].length <= 4096
+      && !/[^\x00-\x7f]/u.test(queries[0])) {
+    // A store-owned single part can serve both passes within this call.
+    text = readSinglePart?.(text) ?? text;
+    if (!mayContainAsciiPhrase(text, patterns[0])) return { matched: false, terms: [], hitOffset: 0 };
+  }
   const found = patterns.map((pattern) => pattern ? -1 : 0);
   const overlap = Math.max(0, ...patterns.map((pattern) => pattern.length - 1));
   let tail = '';
