@@ -68,8 +68,37 @@ function* textParts(state, reference) {
   const tail = decoder.end();
   if (tail) yield tail;
 }
-function textValue(state, reference) {
-  return { byteLength: reference.bytes, parts: () => textParts(state, reference) };
+
+const singleChunkKey = Symbol();
+class SingleChunkText {
+  #parts;
+
+  constructor(key, byteLength, parts) {
+    if (key !== singleChunkKey) throw new TypeError('Expected a query-store text range');
+    this.byteLength = byteLength;
+    this.parts = parts;
+    this.#parts = parts;
+  }
+
+  static read(value) {
+    if (!value || typeof value !== 'object' || !(#parts in value) || value.parts !== value.#parts) return undefined;
+    const chunks = value.#parts();
+    try {
+      const first = chunks.next();
+      if (first.done) return '';
+      // A final decoder tail can yield a second string even after one read.
+      return chunks.next().done ? first.value : undefined;
+    } finally {
+      chunks.return();
+    }
+  }
+}
+
+function textValue(state, reference, offerSinglePart = false) {
+  const parts = () => textParts(state, reference);
+  return offerSinglePart && reference.bytes <= TEXT_BYTES
+    ? new SingleChunkText(singleChunkKey, reference.bytes, parts)
+    : { byteLength: reference.bytes, parts };
 }
 function readPage(state, page) {
   const buffer = read(state, page.start, page.bytes);
@@ -387,7 +416,7 @@ async function scanDiskShard(store, sessionId, layer, options, visit) {
         } else {
           // Internal compatibility scan: text remains lazy, never one giant join.
           row.preview = textValue(state, stored.preview);
-          row.searchText = textValue(state, stored.searchText);
+          row.searchText = textValue(state, stored.searchText, options.singlePartSearchText);
         }
       }
       visit(row, page.rowStart + i);
@@ -418,7 +447,7 @@ function disposeDiskStore(store) {
   if (state) { registry.unregister(store); close(state); }
 }
 module.exports = { createDiskBuilder, isDiskStore: (store) => states.has(store), validateDiskStore,
-  requireDiskStore,
+  requireDiskStore, readSingleDiskText: SingleChunkText.read,
   validateDiskStoreForCommit, scanDiskShard, readDiskPreview, disposeDiskStore, TEXT_BYTES, PAGE_ROWS,
   async withQueryStoreBuildScope(operation) {
     const owned = new Set();

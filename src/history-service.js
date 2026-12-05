@@ -7,7 +7,7 @@ const fs = require('node:fs/promises');
 const { requireSourceAdapter, materializeSessionForIndex, buildEventDetailForSession,
   readIndexedRawRecord, validateIndexOwnershipForCommit } = require('./source-adapters');
 const { scanProjectQueryShard, disposeProjectQueryStore } = require('./project-query-store');
-const { withQueryStoreBuildScope } = require('./project-query-disk');
+const { withQueryStoreBuildScope, readSingleDiskText } = require('./project-query-disk');
 const { hasIndexResources, retainIndexResources, withIndexResourceBuildScope,
   withIndexResources, disposeIndexResources } = require('./index-resources');
 const { createSourceDiagnostics } = require('./source-diagnostics');
@@ -460,6 +460,7 @@ async function createHistoryService(options = {}) {
       const { queries, excluded, layer, policy, order, scopedSessions, key, after } = prepareSearch(input, groupId);
       if (queries.some((query) => /\sOR\s/u.test(query))) response.queryWarnings = ['Search is literal; OR is not an operator. The original query is unchanged.'];
       const candidates = [];
+      const matchScan = { includeText: true, singlePartSearchText: true };
       let total = 0;
       let remaining = 0;
       let matchedSessions = 0;
@@ -473,7 +474,7 @@ async function createHistoryService(options = {}) {
         if ((input.from || input.to) && !Number.isFinite(timestamp)) return false;
         if (input.from && timestamp < Date.parse(input.from)) return false;
         if (input.to && timestamp > Date.parse(input.to)) return false;
-        const match = matchText(row.searchText, queries, excluded);
+        const match = matchText(row.searchText, queries, excluded, readSingleDiskText);
         return match.matched ? match : false;
       };
       for (let sessionRank = 0; sessionRank < scopedSessions.length; sessionRank += 1) {
@@ -481,7 +482,7 @@ async function createHistoryService(options = {}) {
         let sessionMatches = 0;
         let hasMatches = false;
         let hasArtifactCandidate = false;
-        await scanProjectQueryShard(index.projectQueryStore, session.id, layer, { includeText: true }, (row) => {
+        await scanProjectQueryShard(index.projectQueryStore, session.id, layer, matchScan, (row) => {
           scannedEvents += 1;
           if (!matches(row)) return;
           hasMatches = true;
@@ -500,7 +501,7 @@ async function createHistoryService(options = {}) {
           if (suspect && hasSupportedCall) hydrated = await materialize(session);
         }
         const byId = hydrated ? new Map(events(hydrated, layer).map((event) => [eventId(event), event])) : null;
-        await scanProjectQueryShard(index.projectQueryStore, session.id, layer, { includeText: true }, (row) => {
+        await scanProjectQueryShard(index.projectQueryStore, session.id, layer, matchScan, (row) => {
           const match = matches(row);
           if (!match) return;
           const artifact = byId ? classifyRetrievalArtifact(hydrated, byId.get(row.eventId), layer).recognized : false;
