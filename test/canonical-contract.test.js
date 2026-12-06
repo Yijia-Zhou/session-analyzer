@@ -768,33 +768,6 @@ test('strict synthetic adapter traverses Indexed to Materialized dispatch withou
     { code: 'MATERIALIZATION_CONTRACT_VIOLATION' },
   );
 
-  const mutatingPrivateValidatorIndex = {
-    ...index,
-    sessions: [indexedSession],
-    sessionsById: new Map([[indexedSession.id, indexedSession]]),
-    materializationDependencies: new Map([['dependencies-1', dependencySet]]),
-    legacyRawOwners: { ...index.legacyRawOwners },
-  };
-  const privateMutationResult = makeStrictMaterializedSession(indexedSession);
-  const mutatingPrivateValidatorAdapter = makeLifecycleAdapter({
-    kind: indexedSession.sourceKind,
-    sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
-    materializeSession: async () => privateMutationResult,
-    strictOverrides: {
-      validateMaterializedPrivateState({ session }) {
-        session.title = 'mutated by private validator';
-      },
-    },
-  });
-  await assert.rejects(
-    materializeSessionWithAdapter(
-      mutatingPrivateValidatorIndex,
-      indexedSession,
-      mutatingPrivateValidatorAdapter,
-    ),
-    { code: 'MATERIALIZATION_CONTRACT_VIOLATION' },
-  );
-
   const freshStrictIndex = () => ({
     ...index,
     sessions: [indexedSession],
@@ -825,20 +798,6 @@ test('strict synthetic adapter traverses Indexed to Materialized dispatch withou
         materializeSession: async ({ materializationContext }) => {
           materializationContext.repoRoot = '/materializer-mutated-before-throw';
           throw new Error('materializer rejected');
-        },
-      }),
-    },
-    {
-      name: 'private validator',
-      adapter: makeLifecycleAdapter({
-        kind: indexedSession.sourceKind,
-        sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
-        materializeSession: async () => makeStrictMaterializedSession(indexedSession),
-        strictOverrides: {
-          validateMaterializedPrivateState({ session }) {
-            session.title = 'private state mutated before throw';
-            throw new Error('private state rejected');
-          },
         },
       }),
     },
@@ -1165,91 +1124,6 @@ test('strict materialization fails closed when query projection facts drift at e
     );
   }
 
-  const projectionMutationError = new Error('query presentation rejected');
-  const mutatingProjectionQuery = queryContract();
-  mutatingProjectionQuery.projectQueryPresentation = (session) => {
-    session.title = 'mutated before query rejection';
-    throw projectionMutationError;
-  };
-  const mutatingProjectionAdapter = makeLifecycleAdapter({
-    kind: indexedSession.sourceKind,
-    sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
-    materializeSession: async () => structuredClone(materializedSession),
-    strictOverrides: { query: mutatingProjectionQuery },
-  });
-  await assert.rejects(
-    materializeSessionWithAdapter(index, indexedSession, mutatingProjectionAdapter),
-    (error) => error.code === 'MATERIALIZATION_CONTRACT_VIOLATION'
-      && /must not mutate/.test(error.message)
-      && error.cause === projectionMutationError,
-  );
-});
-
-test('query projection normalizes an unverifiable post-hook mutation to the stable materialization code', async () => {
-  const { index, indexedSession, materializedSession } = makeStrictMaterializationBoundaryFixture();
-  const projectionQuery = queryContract();
-  projectionQuery.projectQueryPresentation = (session) => {
-    const revocable = Proxy.revocable({}, {});
-    session.analysis.tokenStats = revocable.proxy;
-    revocable.revoke();
-    return null;
-  };
-  const adapter = makeLifecycleAdapter({
-    kind: indexedSession.sourceKind,
-    sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
-    materializeSession: async () => structuredClone(materializedSession),
-    strictOverrides: { query: projectionQuery },
-  });
-  await assert.rejects(
-    materializeSessionWithAdapter(index, indexedSession, adapter),
-    (error) => error.code === 'MATERIALIZATION_CONTRACT_VIOLATION'
-      && /left the Materialized Session unverifiable/.test(error.message)
-      && error.cause instanceof TypeError,
-  );
-});
-
-test('query projection keeps hook rejection precedence when mutation makes fingerprinting impossible', async () => {
-  const { index, indexedSession, materializedSession } = makeStrictMaterializationBoundaryFixture();
-  const projectionRejection = new Error('projection rejected after mutation');
-  const projectionQuery = queryContract();
-  projectionQuery.projectQueryPresentation = (session) => {
-    const revocable = Proxy.revocable({}, {});
-    session.analysis.tokenStats = revocable.proxy;
-    revocable.revoke();
-    throw projectionRejection;
-  };
-  const adapter = makeLifecycleAdapter({
-    kind: indexedSession.sourceKind,
-    sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
-    materializeSession: async () => structuredClone(materializedSession),
-    strictOverrides: { query: projectionQuery },
-  });
-  await assert.rejects(
-    materializeSessionWithAdapter(index, indexedSession, adapter),
-    (error) => error.code === 'MATERIALIZATION_CONTRACT_VIOLATION'
-      && /left the Materialized Session unverifiable/.test(error.message)
-      && error.cause === projectionRejection,
-  );
-});
-
-test('adapter-private state that cannot be fingerprinted fails with the stable materialization code', async () => {
-  const { index, indexedSession, materializedSession } = makeStrictMaterializationBoundaryFixture();
-  const revocable = Proxy.revocable({}, {});
-  const returned = structuredClone(materializedSession);
-  returned._fixturePrivate = revocable.proxy;
-  revocable.revoke();
-  const adapter = makeLifecycleAdapter({
-    kind: indexedSession.sourceKind,
-    sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
-    materializeSession: async () => returned,
-    strictOverrides: { materializedPrivateFields: ['_fixturePrivate'] },
-  });
-  await assert.rejects(
-    materializeSessionWithAdapter(index, indexedSession, adapter),
-    (error) => error.code === 'MATERIALIZATION_CONTRACT_VIOLATION'
-      && /inputs could not be fingerprinted/.test(error.message)
-      && error.cause instanceof TypeError,
-  );
 });
 
 test('materialization phase observation is content-free and preserves strict admission', async () => {
@@ -1281,111 +1155,112 @@ test('materialization phase observation is content-free and preserves strict adm
     'materialized_canonical_validation:start',
     'materialized_canonical_validation:end',
     'materialized_private_validation:start',
-    'materialized_private_fingerprint_capture:start',
-    'materialized_private_fingerprint_capture:end',
-    'materialized_private_callback:start',
-    'materialized_private_callback:end',
-    'materialized_private_fingerprint_recheck:start',
-    'materialized_private_fingerprint_recheck:end',
     'materialized_private_validation:end',
-    'materialized_fingerprint_reuse:start',
-    'materialized_fingerprint_reuse:end',
     'materialized_projection:start',
     'materialized_projection:end',
-    'materialized_fingerprint_recheck:start',
-    'materialized_fingerprint_recheck:end',
     'materialized_final_admission_check:start',
     'materialized_final_admission_check:end',
   ]);
 });
 
-test('strict materialization reuses the verified private fingerprint for query guarding', async () => {
+test('strict materialization preserves private validator and projection error contracts', async () => {
   const { index, indexedSession, materializedSession } = makeStrictMaterializationBoundaryFixture();
-  const adapter = makeLifecycleAdapter({
-    kind: indexedSession.sourceKind,
-    sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
-    materializeSession: async () => structuredClone(materializedSession),
-  });
-  const phaseEvents = [];
-  const operationTotals = new Map();
-  await materializeSessionWithAdapter(index, indexedSession, adapter, {
-    onMaterializationPhase({ phase, state }) {
-      phaseEvents.push(`${phase}:${state}`);
-    },
-    onProjectionChunk({ phase, operations }) {
-      operationTotals.set(phase, (operationTotals.get(phase) || 0) + operations);
-    },
-  });
-
-  assert.equal(operationTotals.has('materialized_fingerprint_capture'), false);
-  assert.ok(operationTotals.get('materialized_private_validator_capture') > 0);
-  assert.equal(
-    operationTotals.get('materialized_private_validator_recheck'),
-    operationTotals.get('materialized_private_validator_capture'),
-  );
-  assert.ok(operationTotals.get('materialized_fingerprint_recheck') > 0);
-  assert.ok(
-    operationTotals.get('materialized_private_validator_capture')
-      > operationTotals.get('materialized_fingerprint_recheck'),
-  );
-  assert.deepEqual(
-    phaseEvents.filter((event) => event.startsWith('materialized_fingerprint_')),
-    [
-      'materialized_fingerprint_reuse:start',
-      'materialized_fingerprint_reuse:end',
-      'materialized_fingerprint_recheck:start',
-      'materialized_fingerprint_recheck:end',
-    ],
-  );
+  const rejection = new Error('original adapter failure');
+  const cancelled = new DOMException('projection aborted', 'AbortError');
+  for (const [override, check] of [
+    [{ validateMaterializedPrivateState() { throw rejection; } },
+      (error) => error.code === 'MATERIALIZATION_CONTRACT_VIOLATION'
+        && /private-state validation rejected/.test(error.message) && error.cause === rejection],
+    [{ validateMaterializedPrivateState() { return Promise.reject(rejection); } },
+      (error) => error.code === 'MATERIALIZATION_CONTRACT_VIOLATION'
+        && /return undefined synchronously/.test(error.cause?.message)],
+    [{ query: { ...queryContract(), projectQueryPresentation() { throw rejection; } } },
+      (error) => error.code === 'MATERIALIZATION_CONTRACT_VIOLATION'
+        && /query projection could not be reconstructed/.test(error.message) && error.cause === rejection],
+    [{ query: { ...queryContract(), projectQueryPresentation() { throw cancelled; } } },
+      (error) => error === cancelled],
+  ]) {
+    const adapter = makeLifecycleAdapter({
+      kind: indexedSession.sourceKind,
+      sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
+      materializeSession: async () => structuredClone(materializedSession),
+      strictOverrides: override,
+    });
+    await assert.rejects(materializeSessionWithAdapter(index, indexedSession, adapter, {
+      onMaterializationPhase() { throw new Error('observer failure'); },
+    }), check);
+  }
 });
 
-test('last-waiter cancellation throughout final verification never admits the Session to cache', async () => {
-  const verificationPhases = [
-    'materialized_private_validator_capture',
-    'materialized_private_validator_recheck',
-    'materialized_fingerprint_reuse',
-    'materialized_projection',
-    'materialized_fingerprint_recheck',
-  ];
-  for (const targetPhase of verificationPhases) {
+test('last-waiter cancellation at private validation, projection and final admission discards cold results', async () => {
+  for (const boundary of ['private', 'projection', 'admission', 'owner']) {
     const { index, indexedSession, materializedSession } = makeStrictMaterializationBoundaryFixture();
     const adapter = makeLifecycleAdapter({
       kind: indexedSession.sourceKind,
       sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
       materializeSession: async () => structuredClone(materializedSession),
     });
-    const scheduler = createMaterializationScheduler({ warn() {} });
     const owner = createMaterializedSessionOwner({
       index,
       indexRevision: 1,
       retirementController: new AbortController(),
-      scheduler,
+      scheduler: createMaterializationScheduler({ warn() {} }),
     });
-    const waiterController = new AbortController();
-    let notifyVerification;
-    const verificationStarted = new Promise((resolve) => { notifyVerification = resolve; });
-    const pending = owner.get(indexedSession, waiterController.signal, ({ signal }) => (
+    const waiter = new AbortController();
+    const reason = new DOMException('cancel sentinel', 'AbortError');
+    const cancel = () => waiter.abort(reason);
+    let projectionReached = false;
+    await assert.rejects(owner.get(indexedSession, waiter.signal, ({ signal }) => (
       materializeSessionWithAdapter(index, indexedSession, adapter, {
         signal,
-        onProjectionChunk(chunk) {
-          if (chunk.phase === targetPhase) notifyVerification();
+        onProjectionChunk() {
+          if (boundary === 'projection' && !projectionReached) setImmediate(cancel);
+          projectionReached = true;
         },
         onMaterializationPhase({ phase, state }) {
-          if (targetPhase === 'materialized_fingerprint_reuse'
-              && phase === targetPhase
-              && state === 'start') {
-            notifyVerification();
-            waiterController.abort();
-          }
+          if (boundary === 'private' && phase === 'materialized_private_validation' && state === 'end') cancel();
+          if (boundary === 'admission' && phase === 'materialized_final_admission_check' && state === 'start') cancel();
+          if (boundary === 'owner' && phase === 'materialized_final_admission_check' && state === 'end') cancel();
         },
       })
-    ));
-    await verificationStarted;
-    if (targetPhase !== 'materialized_fingerprint_reuse') waiterController.abort();
-    await assert.rejects(pending, { name: 'AbortError' }, targetPhase);
+    )), (error) => error === reason, boundary);
+    assert.equal(projectionReached, boundary !== 'private', boundary);
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(owner.cache.has(indexedSession.id), false, targetPhase);
-    assert.equal(owner.stats().completed, 0, targetPhase);
+    assert.equal(owner.cache.has(indexedSession.id), false, boundary);
+    assert.equal(owner.stats().completed, 0, boundary);
+    const retry = await owner.get(indexedSession, undefined, ({ signal }) => (
+      materializeSessionWithAdapter(index, indexedSession, adapter, { signal })
+    ));
+    assert.equal(owner.cache.get(indexedSession.id)?.value, retry, boundary);
+  }
+});
+
+test('strict materialization surfaces cancellation already observed at validation or projection failure', async () => {
+  const { index, indexedSession, materializedSession } = makeStrictMaterializationBoundaryFixture();
+  const rejection = new Error('rejected during cancellation');
+  for (const failure of ['private validator', 'projection']) {
+    const controller = new AbortController();
+    const reason = new DOMException('cancel sentinel', 'AbortError');
+    const strictOverrides = failure === 'private validator' ? {
+      validateMaterializedPrivateState() {
+        controller.abort(reason);
+        throw rejection;
+      },
+    } : {
+      query: { ...queryContract(), projectQueryPresentation() { throw rejection; } },
+    };
+    const adapter = makeLifecycleAdapter({
+      kind: indexedSession.sourceKind,
+      sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
+      materializeSession: async () => structuredClone(materializedSession),
+      strictOverrides,
+    });
+    await assert.rejects(materializeSessionWithAdapter(index, indexedSession, adapter, {
+      signal: controller.signal,
+      onMaterializationPhase(event) {
+        if (event.phase === 'materialized_projection' && event.state === 'end') controller.abort(reason);
+      },
+    }), (error) => error === reason, failure);
   }
 });
 
@@ -1917,147 +1792,6 @@ test('canonical cache-link indexes reject missing, extra, custom, and non-invers
         && !/must not run/u.test(error.message),
       name,
     );
-  }
-});
-
-
-const FINGERPRINT_ROLES = [
-  'private_capture/materialization_context', 'private_capture/indexed_session',
-  'private_capture/materialized_session', 'private_recheck/materialization_context',
-  'private_recheck/indexed_session', 'private_recheck/materialized_session',
-  'projection_recheck/materialized_session',
-];
-const FINGERPRINT_COUNTERS = [
-  'yieldCount', 'chunkCount', 'operationCount', 'visitTaskCount', 'writeTaskCount',
-  'byteTaskCount', 'iteratorTaskCount', 'firstObjectVisitCount', 'repeatedReferenceCount', 'ownPropertyCount',
-  'mapEntryCount', 'setEntryCount', 'writeTokenCount', 'textValueUtf8Bytes',
-  'textPrefixBytes', 'binaryHashBytes', 'hashInputBytes', 'hashUpdateCallCount', 'textHashUpdateCallCount',
-];
-
-test('fingerprint profiles preserve strict success and expose stable content-free accounting', async () => {
-  const { index, indexedSession, materializedSession } = makeStrictMaterializationBoundaryFixture();
-  const adapter = makeLifecycleAdapter({
-    kind: indexedSession.sourceKind,
-    sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
-    materializeSession: async () => structuredClone(materializedSession),
-  });
-  const baseline = await materializeSessionWithAdapter(index, indexedSession, adapter);
-  const runs = [];
-  for (let run = 0; run < 2; run += 1) {
-    const summaries = [];
-    const chunks = [];
-    const result = await materializeSessionWithAdapter(index, indexedSession, adapter, {
-      onFingerprintProfile: (summary) => summaries.push(summary),
-      onProjectionChunk: (chunk) => chunks.push(chunk),
-    });
-    assert.deepEqual(result, baseline);
-    assert.deepEqual(summaries.map((summary) => summary.role), FINGERPRINT_ROLES);
-    for (const summary of summaries) {
-      assert.deepEqual(Object.keys(summary).sort(), [
-        'role', 'elapsedMs', 'yieldWaitMs', 'activeComputeMs', ...FINGERPRINT_COUNTERS,
-      ].sort());
-      for (const [key, value] of Object.entries(summary)) {
-        if (key === 'role') continue;
-        assert.ok(Number.isFinite(value) && value >= 0, key);
-        if (FINGERPRINT_COUNTERS.includes(key)) assert.ok(Number.isSafeInteger(value), key);
-      }
-      assert.equal(summary.activeComputeMs, summary.elapsedMs - summary.yieldWaitMs);
-      assert.equal(summary.operationCount, summary.visitTaskCount + summary.writeTaskCount
-        + summary.byteTaskCount + summary.iteratorTaskCount);
-      assert.equal(summary.yieldCount, Math.floor(summary.operationCount / 4096) + 1);
-      assert.equal(summary.chunkCount, summary.yieldCount);
-      assert.equal(summary.hashInputBytes, summary.textPrefixBytes + summary.textValueUtf8Bytes + summary.binaryHashBytes);
-      assert.equal(summary.hashUpdateCallCount, summary.textHashUpdateCallCount + summary.byteTaskCount);
-      assert.ok(summary.writeTokenCount >= summary.writeTaskCount);
-    }
-    for (const [prefix, phase] of [
-      ['private_capture/', 'materialized_private_validator_capture'],
-      ['private_recheck/', 'materialized_private_validator_recheck'],
-      ['projection_recheck/', 'materialized_fingerprint_recheck'],
-    ]) {
-      const selected = summaries.filter((s) => s.role.startsWith(prefix));
-      const observed = chunks.filter((c) => c.phase === phase);
-      assert.equal(selected.reduce((n, s) => n + s.chunkCount, 0), observed.length);
-      assert.equal(selected.reduce((n, s) => n + s.operationCount, 0), observed.reduce((n, c) => n + c.operations, 0));
-    }
-    runs.push(summaries.map((s) => Object.fromEntries(FINGERPRINT_COUNTERS.map((key) => [key, s[key]]))));
-  }
-  assert.deepEqual(runs[0], runs[1]);
-  assert.deepEqual(await materializeSessionWithAdapter(index, indexedSession, adapter, {
-    onFingerprintProfile() { throw new Error('diagnostic callback failed'); },
-  }), baseline);
-  assert.deepEqual(await materializeSessionWithAdapter(index, indexedSession, adapter, {
-    async onFingerprintProfile() { throw new Error('async diagnostic callback failed'); },
-  }), baseline);
-  await new Promise((resolve) => setImmediate(resolve));
-});
-
-test('throwing fingerprint profiles cannot mask private or projection mutation and rejection', async () => {
-  for (const phase of ['private', 'projection', 'admission']) {
-    for (const mutate of [false, true]) {
-      const { index, indexedSession, materializedSession } = makeStrictMaterializationBoundaryFixture();
-      const rejection = new Error('original adapter failure');
-      const query = queryContract();
-      const strictOverrides = {};
-      const hook = (session) => {
-        if (mutate) session.title = 'mutation sentinel';
-        throw rejection;
-      };
-      if (phase === 'private') strictOverrides.validateMaterializedPrivateState = ({ session }) => hook(session);
-      if (phase === 'projection') {
-        query.projectQueryPresentation = (session) => hook(session);
-        strictOverrides.query = query;
-      }
-      const adapter = makeLifecycleAdapter({
-        kind: indexedSession.sourceKind,
-        sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
-        materializeSession: async () => {
-          const returned = structuredClone(materializedSession);
-          if (phase === 'admission') returned.logicalEvents[0].kind = 'different_query_fact';
-          return returned;
-        },
-        strictOverrides,
-      });
-      const errors = [];
-      for (const enabled of [false, 'sync', 'async']) {
-        let caught;
-        try {
-          await materializeSessionWithAdapter(index, indexedSession, adapter, enabled ? {
-            onFingerprintProfile: enabled === 'async'
-              ? async () => { throw new Error('async diagnostic callback failed'); }
-              : () => { throw new Error('diagnostic callback failed'); },
-          } : {});
-        } catch (error) { caught = error; }
-        assert.equal(caught?.code, 'MATERIALIZATION_CONTRACT_VIOLATION');
-        errors.push(caught);
-      }
-      for (const observed of errors.slice(1)) {
-        assert.equal(observed.message, errors[0].message);
-        assert.equal(observed.cause, errors[0].cause);
-      }
-      if (phase !== 'admission') assert.equal(errors[1].cause, rejection);
-      if (mutate && phase !== 'admission') assert.match(errors[1].message, /must not mutate/);
-    }
-  }
-});
-
-test('fingerprint profiling preserves cancellation at existing capture and recheck yields', async () => {
-  for (const phase of ['materialized_private_validator_capture', 'materialized_private_validator_recheck', 'materialized_fingerprint_recheck']) {
-    for (const enabled of [false, true]) {
-      const { index, indexedSession, materializedSession } = makeStrictMaterializationBoundaryFixture();
-      const adapter = makeLifecycleAdapter({
-        kind: indexedSession.sourceKind,
-        sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
-        materializeSession: async () => structuredClone(materializedSession),
-      });
-      const controller = new AbortController();
-      const reason = new DOMException('cancel sentinel', 'AbortError');
-      await assert.rejects(materializeSessionWithAdapter(index, indexedSession, adapter, {
-        signal: controller.signal,
-        onProjectionChunk(chunk) { if (chunk.phase === phase) controller.abort(reason); },
-        ...(enabled ? { onFingerprintProfile() { throw new Error('diagnostic callback failed'); } } : {}),
-      }), (error) => error === reason);
-    }
   }
 });
 

@@ -1,5 +1,7 @@
 'use strict';
 
+const { materializeCheckingReadOnlyCallbacks } = require('./helpers/materialization-read-only');
+
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -294,7 +296,7 @@ test('strict Codex materialized fork contexts match resident nested and cyclic r
       const indexed = strict.sessionsById.get(id);
       assert.equal(indexed.forkStorageMode, expected.forkStorageMode);
       assert.deepEqual(indexed.inheritedContext, expected.inheritedContext);
-      const materialized = await materializeSessionForIndex(strict, indexed);
+      const materialized = await materializeCheckingReadOnlyCallbacks(strict, indexed);
       assert.deepEqual(materialized.rawEvents, expected.rawEvents);
       assert.deepEqual(materialized.logicalEvents, expected.logicalEvents);
       assert.deepEqual(materialized.analysis, expected.analysis);

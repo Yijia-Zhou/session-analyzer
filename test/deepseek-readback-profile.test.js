@@ -5,16 +5,13 @@ const test = require('node:test');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
-const { createPhaseCollector, coldAttribution, TOP_LEVEL, DEEPSEEK, PRIVATE } = require('../scripts/deepseek-phase-accounting');
+const { createPhaseCollector, coldAttribution, TOP_LEVEL, DEEPSEEK } = require('../scripts/deepseek-phase-accounting');
 const { assertMaterializationCoverage } = require('../scripts/deepseek-phase-accounting');
 const { assertRepeatedMaterializationCoverage } = require('../scripts/deepseek-profile-coverage');
 const {
   writeFixture,
   eventTarget,
   worker,
-  fingerprintProfileFrom,
-  fingerprintAttributionFrom,
-  FINGERPRINT_PROFILE_INVOCATIONS,
 } = require('../scripts/deepseek-readback-profile');
 const { parseSessionArtifact } = require('../src/deepseek-harness');
 
@@ -52,7 +49,7 @@ test('cold accounting sums siblings and reports explicit residuals', () => {
   const collector = createPhaseCollector(() => time);
   for (const phase of TOP_LEVEL) {
     collector.onPhase({ phase, state: 'start' });
-    const children = phase === 'adapter_materialization' ? DEEPSEEK : phase === 'materialized_private_validation' ? PRIVATE : [];
+    const children = phase === 'adapter_materialization' ? DEEPSEEK : [];
     for (const child of children) {
       collector.onPhase({ phase: child, state: 'start' });
       time += 1;
@@ -65,13 +62,13 @@ test('cold accounting sums siblings and reports explicit residuals', () => {
   assert.equal(result.httpOuterResidualMs, 3);
   assert.equal(result.materializationResidualMs, 0);
   assert.equal(result.adapterMaterializationMs.residual, 1);
-  assert.equal(result.materializationTopLevelMs.materialized_private_validation, 4);
+  assert.equal(result.materializationTopLevelMs.materialized_private_validation, 1);
   assert.throws(() => coldAttribution(collector, 0, time, 2, time), /negative accounting/);
   const delayed = coldAttribution(collector, 0, time + 100, 2, time + 105);
   assert.equal(delayed.materializationResidualMs, 100);
   assert.equal(delayed.materializationAccountedMs, time);
   assert.equal(delayed.materializationCoverageLimitMs, 5);
-  assert.throws(() => assertMaterializationCoverage(delayed), /coverage gap: residual=100.00ms limit=5.00ms materialization=114.00ms accounted=14.00ms/);
+  assert.throws(() => assertMaterializationCoverage(delayed), /coverage gap: residual=100.00ms limit=5.00ms materialization=109.00ms accounted=9.00ms/);
   assert.throws(() => coldAttribution(createPhaseCollector(), 0, 1, 0, 1), /major phases/);
 });
 
@@ -93,40 +90,6 @@ test('serial coverage minimum tolerates one-sided noise but rejects stable uncov
   assert.throws(() => assertRepeatedMaterializationCoverage([sample(1)]), /exactly three/);
 });
 
-test('fingerprint profiling reports the seven ordered invocations and complete accounting after materialization', async () => {
-  const result = await worker(100, 'plain', 'tool-dense', { fingerprintProfile: true });
-  assert.equal(result.materializationCalls, 1);
-  assert.ok(result.fingerprintAttribution);
-  const { invocations, totals } = result.fingerprintAttribution;
-  assert.deepEqual(invocations.map((invocation) => invocation.role), FINGERPRINT_PROFILE_INVOCATIONS);
-  assert.equal(invocations.length, 7);
-  for (const invocation of invocations) {
-    assert.ok(invocation.elapsedMs >= 0);
-    assert.ok(invocation.yieldWaitMs >= 0);
-    assert.ok(invocation.activeComputeMs >= 0);
-    assert.ok(invocation.textPrefixBytes > 0);
-    assert.equal(
-      invocation.operationCount,
-      invocation.visitTaskCount + invocation.writeTaskCount + invocation.byteTaskCount
-        + invocation.iteratorTaskCount,
-    );
-    assert.equal(invocation.hashInputBytes, invocation.textPrefixBytes + invocation.textValueUtf8Bytes + invocation.binaryHashBytes);
-    assert.equal(invocation.hashUpdateCallCount, invocation.textHashUpdateCallCount + invocation.byteTaskCount);
-  }
-  for (const metric of ['elapsedMs', 'yieldWaitMs', 'activeComputeMs', 'textPrefixBytes', 'operationCount']) {
-    assert.equal(totals[metric], invocations.reduce((sum, invocation) => sum + invocation[metric], 0));
-  }
-  const malformed = invocations.map((invocation) => ({ ...invocation }));
-  malformed[0].hashInputBytes += 1;
-  assert.throws(() => fingerprintAttributionFrom(malformed), /hash-input accounting/);
-});
-
-test('fingerprint profiling option accepts only on or off', () => {
-  assert.equal(fingerprintProfileFrom('on'), true);
-  assert.equal(fingerprintProfileFrom('off'), false);
-  assert.throws(() => fingerprintProfileFrom('enabled'), /fingerprint-profile must be on or off/);
-});
-
 for (const shape of ['tool-dense', 'message-dense']) {
   for (const compression of ['plain', 'zstd']) {
     test(`small real HTTP profile ${shape}/${compression} preserves cold ownership and attribution`, async () => {
@@ -139,7 +102,10 @@ for (const shape of ['tool-dense', 'message-dense']) {
       assert.equal(result.rawEventCount, 101);
       assert.equal(result.logicalEventCount, shape === 'tool-dense' ? 50 : 100);
       assert.deepEqual(Object.keys(result.coldAttribution.materializationTopLevelMs), TOP_LEVEL);
-      assert.equal(result.fingerprintAttribution, undefined);
+      assert.equal(result.projectionRows, result.rawEventCount + result.logicalEventCount);
+      assert.ok(result.projectionCheckpoints >= 3);
+      assert.ok(Number.isFinite(result.materializationCpuMs) && result.materializationCpuMs >= 0);
+      assert.ok(result.memory.find((sample) => sample.stage === 'afterColdDetailIdle')?.rss > 0);
     });
     test(`profile fixture ${shape}/${compression} has deterministic counts and first Detail target`, async (t) => {
       const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'deepseek-profile-test-'));

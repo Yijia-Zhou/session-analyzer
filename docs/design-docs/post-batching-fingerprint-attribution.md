@@ -1,5 +1,7 @@
 # Post-batching fingerprint attribution / 批量写入后的 fingerprint 归因
 
+These captures use the historical implementation. For the current cold-materialization topology and profiler, see [phase coverage](deepseek-readback-measurement.md#current-coverage-policy). / 本文量测使用历史实现。当前冷物化拓扑与 profiler 见[阶段覆盖策略](deepseek-readback-measurement.md#current-coverage-policy)。
+
 ## Scope and provenance / 范围与来源
 
 This is a measurement-only follow-up to #57, dated 2026-09-11. It changes no production code, hash algorithm, traversal, guard pass/window, cancellation, error precedence or #20 reader. The preceding experiment is [equivalent textual hash batching](deepseek-readback-measurement.md#equivalent-textual-hash-batching-experiment--等价文本-hash-批量写入实验). / 本文为 2026-09-11 对 #57 的纯测量跟进；不修改生产代码、hash 算法、遍历、guard pass／窗口、取消、错误优先级或 #20 reader。前序实验见上述链接。

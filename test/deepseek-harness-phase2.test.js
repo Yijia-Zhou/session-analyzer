@@ -1,5 +1,7 @@
 'use strict';
 
+const { materializeCheckingReadOnlyCallbacks } = require('./helpers/materialization-read-only');
+
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fsp = require('node:fs/promises');
@@ -46,7 +48,7 @@ async function buildFor(repoRoot) {
 async function materializeFor(index, sourceSessionId) {
   const indexed = index.sessions.find((session) => session.sourceSessionId === sourceSessionId);
   assert.ok(indexed, `missing indexed session ${sourceSessionId}`);
-  const materialized = await materializeSessionForIndex(index, indexed);
+  const materialized = await materializeCheckingReadOnlyCallbacks(index, indexed);
   return { indexed, materialized };
 }
 

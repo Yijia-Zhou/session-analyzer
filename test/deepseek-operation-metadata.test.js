@@ -1,5 +1,7 @@
 'use strict';
 
+const { materializeCheckingReadOnlyCallbacks } = require('./helpers/materialization-read-only');
+
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fsp = require('node:fs/promises');
@@ -7,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { zstdCompressSync } = require('node:zlib');
 const { buildDeepSeekIndex, deepSeekAdapter, readDeepSeekRawRecord } = require('../src/deepseek-harness');
-const { buildEventDetailForSession, materializeSessionForIndex } = require('../src/source-adapters');
+const { buildEventDetailForSession } = require('../src/source-adapters');
 const { projectQueryProjectionDigestAsync } = require('../src/project-query-store');
 const { validateStructuredLogicalDetailDto } = require('../src/shared/logical-detail-contract');
 
@@ -50,7 +52,7 @@ async function fixture(t, records, compressed = false) {
   assert.equal(index.sourceDiagnostics.totalCount, 0, JSON.stringify(index.sourceDiagnostics));
   assert.equal(index.sessions.length, 1);
   const indexed = index.sessions[0];
-  const session = await materializeSessionForIndex(index, indexed);
+  const session = await materializeCheckingReadOnlyCallbacks(index, indexed);
   assert.deepEqual(indexed.counts, session.counts);
   assert.equal(await projectQueryProjectionDigestAsync(session, deepSeekAdapter.query.projectQueryPresentation), indexed.queryProjectionDigest);
   const detail = async (id, locale = 'en') => {
@@ -90,6 +92,9 @@ for (const compressed of [false, true]) {
     records.push(result('outer'));
     const data = await fixture(t, records, compressed);
     const beforeEvents = JSON.stringify(data.session.logicalEvents);
+    assert.ok(data.session.logicalEvents.some((event) => (
+      deepSeekAdapter.query.projectQueryPresentation(data.session, event).scriptOperation === true
+    )));
     for (const [id, , , meta, key, value] of cases) for (const prefix of ['direct-', 'nested-']) {
       for (const locale of ['en', 'zh-CN']) {
         const detail = await data.detail(prefix + id, locale);
