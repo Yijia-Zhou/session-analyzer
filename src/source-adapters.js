@@ -234,64 +234,12 @@ function requireUndefinedValidatorResult(result, label) {
   throw new Error(`${label} must return undefined synchronously`);
 }
 
-function invokeIndexValidator(callback, args, label) {
+function invokeSynchronousAdapterValidator(callback, args, label) {
   try {
     requireUndefinedValidatorResult(callback(args), label);
   } catch (error) {
     throw materializationContractViolation(
       `${label} rejected: ${callbackErrorText(error)}`, error, true,
-    );
-  }
-}
-
-function invokeReadOnlyMaterializationValidator({
-  callback,
-  args,
-  guardedValues,
-  label,
-}) {
-  let fingerprints;
-  try {
-    fingerprints = guardedValues.map((value) => captureGraphFingerprint(value));
-  } catch (error) {
-    throw materializationContractViolation(
-      `${label} inputs could not be fingerprinted`,
-      error,
-      true,
-    );
-  }
-  let callbackRejected = false;
-  let callbackError;
-  try {
-    requireUndefinedValidatorResult(callback(args), label);
-  } catch (error) {
-    callbackRejected = true;
-    callbackError = error;
-  }
-  let inputsUnchanged = false;
-  try {
-    inputsUnchanged = guardedValues.every((value, index) => (
-      graphFingerprintMatches(value, fingerprints[index])
-    ));
-  } catch (error) {
-    throw materializationContractViolation(
-      `${label} left inputs unverifiable`,
-      callbackRejected ? callbackError : error,
-      true,
-    );
-  }
-  if (!inputsUnchanged) {
-    throw materializationContractViolation(
-      `${label} must not mutate inputs`,
-      callbackRejected ? callbackError : undefined,
-      callbackRejected,
-    );
-  }
-  if (callbackRejected) {
-    throw materializationContractViolation(
-      `${label} rejected: ${callbackErrorText(callbackError)}`,
-      callbackError,
-      true,
     );
   }
 }
@@ -387,61 +335,63 @@ function createStrictMaterializationContext(index, adapter) {
   return context;
 }
 
-function captureStrictOwnership(index, indexedSession, dependencySet, materializationContext, adapter) {
-  const owner = `${adapter.kind} Index`;
+function captureStrictOwnership(index, indexedSession, dependencySet, materializationContext) {
+  const owner = `${materializationContext.sourceKind} Index`;
   const sessionsById = captureOwnDataProperty(index, 'sessionsById', owner);
   const materializationDependencies = captureOwnDataProperty(
     index,
     'materializationDependencies',
     owner,
   );
+  const sessionId = indexedSession.id;
+  const descriptor = indexedSession.materializationDescriptor;
+  const { dependencySetId, sourceSnapshotId } = descriptor;
   if (!(sessionsById instanceof Map)
-      || sessionsById.get(indexedSession.id) !== indexedSession
+      || sessionsById.get(sessionId) !== indexedSession
       || !(materializationDependencies instanceof Map)
-      || materializationDependencies.get(dependencySet.id) !== dependencySet) {
-    throw strictBoundaryError(`${adapter.kind} Index does not own the selected materialization inputs`);
+      || dependencySet.id !== dependencySetId
+      || materializationDependencies.get(dependencySetId) !== dependencySet) {
+    throw strictBoundaryError(`${owner} does not own the selected materialization inputs`);
   }
   return {
-    materializationContext,
-    adapter,
+    scope: { ...materializationContext },
     sessionsById,
     materializationDependencies,
-    materializationContextFingerprint: captureGraphFingerprint(materializationContext),
-    indexedSessionFingerprint: captureGraphFingerprint(indexedSession),
-    dependencySetFingerprint: captureGraphFingerprint(dependencySet),
+    sessionId,
+    descriptor,
+    dependencySetId,
+    sourceSnapshotId,
   };
 }
 
-function strictOwnershipMatches(index, indexedSession, dependencySet, captured) {
+function strictOwnershipMatches(index, indexedSession, dependencySet, materializationContext, captured) {
   try {
-    const owner = `${captured.adapter.kind} Index`;
-    return captureOwnDataProperty(index, 'sourceKind', owner)
-        === captured.materializationContext.sourceKind
-      && captureOwnDataProperty(index, 'repoRoot', owner)
-        === captured.materializationContext.repoRoot
-      && Object.hasOwn(index, 'projectPathContext') === Object.hasOwn(captured.materializationContext, 'projectPathContext')
-      && (!Object.hasOwn(captured.materializationContext, 'projectPathContext')
-        || captureOwnDataProperty(index, 'projectPathContext', owner) === captured.materializationContext.projectPathContext)
-      && Object.hasOwn(index, 'projectPathScopeRoot') === Object.hasOwn(captured.materializationContext, 'projectPathScopeRoot')
-      && (!Object.hasOwn(captured.materializationContext, 'projectPathScopeRoot')
-        || captureOwnDataProperty(index, 'projectPathScopeRoot', owner) === captured.materializationContext.projectPathScopeRoot)
-      && captured.adapter.materializationContextFields.every((field) => (
-        captureOwnDataProperty(index, field, owner) === captured.materializationContext[field]
+    const { scope, sessionId, descriptor, dependencySetId, sourceSnapshotId } = captured;
+    const owner = `${scope.sourceKind} Index`;
+    const scopeEntries = Object.entries(scope);
+    return ['projectPathContext', 'projectPathScopeRoot'].every((field) => (
+      Object.hasOwn(index, field) === Object.hasOwn(scope, field)
+    ))
+      && Object.keys(materializationContext).length === scopeEntries.length
+      && scopeEntries.every(([field, value]) => (
+        captureOwnDataProperty(index, field, owner) === value
+        && captureOwnDataProperty(materializationContext, field, 'Materialization context') === value
       ))
       && captureOwnDataProperty(index, 'sessionsById', owner) === captured.sessionsById
-      && captured.sessionsById.get(indexedSession.id) === indexedSession
+      && captured.sessionsById.get(sessionId) === indexedSession
+      && indexedSession.id === sessionId
+      && indexedSession.sourceKind === scope.sourceKind
+      && indexedSession.materializationDescriptor === descriptor
+      && descriptor.dependencySetId === dependencySetId
+      && descriptor.sourceSnapshotId === sourceSnapshotId
       && captureOwnDataProperty(
         index,
         'materializationDependencies',
         owner,
       ) === captured.materializationDependencies
-      && captured.materializationDependencies.get(dependencySet.id) === dependencySet
-      && graphFingerprintMatches(
-        captured.materializationContext,
-        captured.materializationContextFingerprint,
-      )
-      && graphFingerprintMatches(indexedSession, captured.indexedSessionFingerprint)
-      && graphFingerprintMatches(dependencySet, captured.dependencySetFingerprint);
+      && captured.materializationDependencies.get(dependencySetId) === dependencySet
+      && dependencySet.id === dependencySetId
+      && dependencySet.sourceKind === scope.sourceKind;
   } catch {
     return false;
   }
@@ -869,7 +819,7 @@ function validateIndexOwnershipCore(index, {
         error.code = 'CANONICAL_CONTRACT_VIOLATION';
         throw error;
       }
-      invokeIndexValidator(adapter.validateMaterializationDescriptor, {
+      invokeSynchronousAdapterValidator(adapter.validateMaterializationDescriptor, {
         materializationContext, indexedSession: session, descriptor, dependencySet,
       }, 'Adapter materialization descriptor validation');
       if (projectQueryProjectionDigestForSession(
@@ -886,7 +836,7 @@ function validateIndexOwnershipCore(index, {
       const sessionIds = new Set(index.sessionsById.keys());
       const sessionFacts = createLegacySessionFacts(index,
         legacyRawOwnerPolicyForTests || LEGACY_RAW_PROFILE, adapter);
-      invokeIndexValidator(adapter.validateLegacyRawOwnerIndex, {
+      invokeSynchronousAdapterValidator(adapter.validateLegacyRawOwnerIndex, {
         materializationContext, sessionIds, sessionFacts,
         legacyRawOwners: index.legacyRawOwners, policy: legacyRawOwnerPolicyForTests,
       }, 'Adapter legacy Raw owner validation');
@@ -1003,9 +953,12 @@ async function materializeSessionWithAdapterOwned(index, indexedSession, adapter
   }
 
   if (!allowResidentComplete) {
+    // Conformance checks that the descriptor validator and materializer leave
+    // their inputs untouched, including on rejection.
     let dependencySet;
     let materializationContext;
     let capturedOwnership;
+    let storedProjectionDigest;
     notifyProjectionPhase(options, 'materialized_pre_adapter_validation', 'start');
     try {
       dependencySet = index.materializationDependencies?.get(
@@ -1022,18 +975,13 @@ async function materializeSessionWithAdapterOwned(index, indexedSession, adapter
         indexedSession.materializationDescriptor.dependencySetId,
       );
       materializationContext = createStrictMaterializationContext(index, adapter);
-      invokeReadOnlyMaterializationValidator({
-        callback: adapter.validateMaterializationDescriptor,
-        args: {
-          materializationContext,
-          indexedSession,
-          descriptor: indexedSession.materializationDescriptor,
-          dependencySet,
-        },
-        guardedValues: [materializationContext, indexedSession, dependencySet],
-        label: 'Adapter materialization descriptor validation',
-      });
-      let storedProjectionDigest;
+      capturedOwnership = captureStrictOwnership(index, indexedSession, dependencySet, materializationContext);
+      invokeSynchronousAdapterValidator(adapter.validateMaterializationDescriptor, {
+        materializationContext,
+        indexedSession,
+        descriptor: capturedOwnership.descriptor,
+        dependencySet,
+      }, 'Adapter materialization descriptor validation');
       try {
         storedProjectionDigest = projectQueryProjectionDigestForSession(
           index.projectQueryStore,
@@ -1051,13 +999,6 @@ async function materializeSessionWithAdapterOwned(index, indexedSession, adapter
           'Indexed Session query projection digest does not match its committed shard',
         );
       }
-      capturedOwnership = captureStrictOwnership(
-        index,
-        indexedSession,
-        dependencySet,
-        materializationContext,
-        adapter,
-      );
     } finally {
       notifyProjectionPhase(options, 'materialized_pre_adapter_validation', 'end');
     }
@@ -1088,6 +1029,7 @@ async function materializeSessionWithAdapterOwned(index, indexedSession, adapter
         index,
         indexedSession,
         dependencySet,
+        materializationContext,
         capturedOwnership,
       )) {
         throw materializationContractViolation(
@@ -1161,7 +1103,8 @@ async function materializeSessionWithAdapterOwned(index, indexedSession, adapter
     notifyProjectionPhase(options, 'materialized_final_admission_check', 'start');
     try {
       throwIfAborted(options.signal);
-      if (materializedProjectionDigest !== indexedSession.queryProjectionDigest) {
+      if (materializedProjectionDigest !== storedProjectionDigest
+          || indexedSession.queryProjectionDigest !== storedProjectionDigest) {
         throw materializationContractViolation(
           'Materialized Session query projection does not match the committed Indexed projection',
         );

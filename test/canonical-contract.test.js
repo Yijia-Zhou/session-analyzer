@@ -969,6 +969,72 @@ test('strict synthetic adapter traverses Indexed to Materialized dispatch withou
   );
 });
 
+test('strict materialization rejects changes to captured scope and selected membership across await', async (t) => {
+  const changes = {
+    'scope root': ({ index }) => { index.projectPathScopeRoot = process.cwd(); },
+    'repository root on both inputs': ({ index, materializationContext }) => {
+      index.repoRoot = materializationContext.repoRoot = '/changed/repository';
+    },
+    'Session Map instance': ({ index }) => { index.sessionsById = new Map(index.sessionsById); },
+    'Dependency Map instance': ({ index }) => {
+      index.materializationDependencies = new Map(index.materializationDependencies);
+    },
+    'Session membership': ({ index, indexedSession }) => {
+      index.sessionsById.set(indexedSession.id, { ...indexedSession });
+    },
+    'Session rekeyed in the same Map': ({ index, indexedSession }) => {
+      index.sessionsById.delete(indexedSession.id);
+      indexedSession.id = 'rekeyed-session';
+      index.sessionsById.set(indexedSession.id, indexedSession);
+    },
+    'descriptor replacement': ({ indexedSession }) => {
+      indexedSession.materializationDescriptor = { ...indexedSession.materializationDescriptor };
+    },
+    'snapshot identity': ({ indexedSession }) => {
+      indexedSession.materializationDescriptor.sourceSnapshotId = 'changed-snapshot';
+    },
+    'Dependency membership': ({ index, dependencySet }) => {
+      index.materializationDependencies.set(dependencySet.id, { ...dependencySet });
+    },
+    'Dependency rekeyed in the same Map': ({ index, indexedSession, dependencySet }) => {
+      index.materializationDependencies.delete(dependencySet.id);
+      dependencySet.id = 'rekeyed-dependency';
+      indexedSession.materializationDescriptor.dependencySetId = dependencySet.id;
+      index.materializationDependencies.set(dependencySet.id, dependencySet);
+    },
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    await t.test(name, async () => {
+      const indexedSession = makeStrictIndexedSession();
+      const materializedSession = makeStrictMaterializedSession(indexedSession);
+      const dependencySet = {
+        schemaVersion: 1, id: 'dependencies-1', sourceKind: indexedSession.sourceKind, entries: [],
+      };
+      const index = {
+        sourceKind: indexedSession.sourceKind,
+        repoRoot: '/synthetic/repository',
+        sessions: [indexedSession],
+        sessionsById: new Map([[indexedSession.id, indexedSession]]),
+        projectQueryStore: buildProjectQueryStore([materializedSession]),
+        materializationDependencies: new Map([[dependencySet.id, dependencySet]]),
+      };
+      const adapter = makeLifecycleAdapter({
+        kind: indexedSession.sourceKind,
+        sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
+        async materializeSession(args) {
+          await Promise.resolve();
+          change({ index, ...args });
+          return materializedSession;
+        },
+      });
+      await assert.rejects(materializeSessionWithAdapter(index, indexedSession, adapter), {
+        code: 'MATERIALIZATION_CONTRACT_VIOLATION',
+        message: 'Materialization mutated the selected repository ownership boundary',
+      });
+    });
+  }
+});
+
 test('future strict adapters receive only bounded declared context and selected materialization inputs', async () => {
   const indexedSession = makeStrictIndexedSession('future-source');
   const materializedSession = makeStrictMaterializedSession(indexedSession);
@@ -1213,6 +1279,27 @@ test('strict materialization preserves private validator and projection error co
       onMaterializationPhase() { throw new Error('observer failure'); },
     }), check);
   }
+});
+
+test('strict materialization compares the reconstructed projection to the original shard digest', async () => {
+  const { index, indexedSession, materializedSession } = makeStrictMaterializationBoundaryFixture();
+  materializedSession.logicalEvents[0].searchText = 'different projected text';
+  const driftedDigest = projectQueryProjectionDigest(
+    materializedSession, queryContract().projectQueryPresentation,
+  );
+  assert.notEqual(driftedDigest, indexedSession.queryProjectionDigest);
+  const adapter = makeLifecycleAdapter({
+    kind: indexedSession.sourceKind,
+    sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
+    async materializeSession() {
+      indexedSession.queryProjectionDigest = driftedDigest;
+      return materializedSession;
+    },
+  });
+  await assert.rejects(materializeSessionWithAdapter(index, indexedSession, adapter), {
+    code: 'MATERIALIZATION_CONTRACT_VIOLATION',
+    message: 'Materialized Session query projection does not match the committed Indexed projection',
+  });
 });
 
 test('last-waiter cancellation at private validation, projection and final admission discards cold results', async () => {

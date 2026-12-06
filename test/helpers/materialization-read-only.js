@@ -8,7 +8,7 @@ const {
   getSourceAdapter, materializeSessionWithAdapter, validateIndexOwnershipForCommit,
 } = require('../../src/source-adapters');
 
-// Reuse the sync graph comparison used by the remaining ownership checks
+// Reuse the graph comparison used by resident compatibility dispatch
 // without exposing testing APIs on the runtime adapter module.
 const source = readFileSync(require.resolve('../../src/source-adapters'), 'utf8');
 const start = source.indexOf('function graphFingerprint(');
@@ -72,12 +72,24 @@ function validateIndexCheckingReadOnlyCallbacks(index, options = {}) {
   return validateIndexOwnershipForCommit(index, { ...options, adapter: checked });
 }
 
-async function materializeCheckingReadOnlyCallbacks(index, indexedSession) {
+async function materializeCheckingReadOnlyCallbacks(index, indexedSession, options) {
   const adapter = getSourceAdapter(index.sourceKind);
   let checkProjection;
   try {
     return await materializeSessionWithAdapter(index, indexedSession, {
       ...adapter,
+      validateMaterializationDescriptor(args) {
+        return callCheckingReadOnly(adapter.validateMaterializationDescriptor, args, 'Cold descriptor validation');
+      },
+      async materializeSession(args) {
+        const { materializationContext, indexedSession, dependencySet } = args;
+        const check = checkUnchanged({ materializationContext, indexedSession, dependencySet }, 'Materializer');
+        try {
+          return await adapter.materializeSession(args);
+        } finally {
+          check();
+        }
+      },
       validateMaterializedPrivateState(args) {
         const checkPrivateValidator = checkUnchanged(args, 'Private-state validation');
         try {
@@ -87,7 +99,7 @@ async function materializeCheckingReadOnlyCallbacks(index, indexedSession) {
           checkProjection = checkUnchanged(args.session, 'Query projection');
         }
       },
-    });
+    }, options);
   } finally {
     checkProjection?.();
   }

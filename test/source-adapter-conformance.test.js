@@ -246,6 +246,14 @@ async function assertAdapterIndexConforms(index, expectedPurposes) {
   }
   const purposes = new Set();
   const adapter = getSourceAdapter(index.sourceKind);
+  const controller = new AbortController();
+  const cancellation = new Error('conformance materializer cancellation');
+  await assert.rejects(materializeCheckingReadOnlyCallbacks(index, index.sessions[0], {
+    signal: controller.signal,
+    onMaterializationPhase({ phase, state }) {
+      if (phase === 'adapter_materialization' && state === 'start') controller.abort(cancellation);
+    },
+  }), (error) => error === cancellation || error.name === 'AbortError');
   let checkedPrivateRejection = false;
   let checkedQueries = false;
   let detailCount = 0;
