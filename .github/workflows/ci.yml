@@ -157,7 +157,7 @@ jobs:
     if: ${{ needs.scope.outputs.browser_required != 'false' }}
     # Playwright 1.60 supports Ubuntu 24.04; ubuntu-latest may advance first.
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: ${{ github.event.number == 132 && github.event.pull_request.draft && matrix.group == 'search-loading' && 45 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -204,6 +204,15 @@ jobs:
           path: output/playwright/browser-failures/
           if-no-files-found: warn
           retention-days: 7
+      - name: Measure the scale static export for this draft
+        if: github.event.number == 132 && github.event.pull_request.draft && matrix.group == 'search-loading'
+        run: |
+          node scripts/static-export-fixture.js --profile scale --base-directory "$RUNNER_TEMP" > "$RUNNER_TEMP/static-fixture.json"
+          codex_home=$(jq -er '.codexHome' "$RUNNER_TEMP/static-fixture.json")
+          recorded_root=$(jq -er '.repo' "$RUNNER_TEMP/static-fixture.json")
+          site="$RUNNER_TEMP/static-export-scale"
+          node server.js export-static --source codex --codex-home "$codex_home" --repo "$recorded_root" --project-path-semantics posix --out "$site"
+          node scripts/static-export-browser-profile.js --site "$site" --common common-term --rare rare-static-needle --max-first-screen-bytes 5242880
 
   ci:
     name: ci
