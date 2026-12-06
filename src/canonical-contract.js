@@ -635,7 +635,7 @@ function validateCanonicalDependencySet(dependencySet, expectedSourceKind, expec
 
 function validateCanonicalLegacyRawOwnerIndex(legacyRawOwners, expectedSourceKind, options = {}) {
   requirePlainObject(legacyRawOwners, 'legacy Raw owner index');
-  if (legacyRawOwners.schemaVersion === 2) {
+  if (!options.requireEmpty && legacyRawOwners.schemaVersion === 2) {
     const policy = options.policy || LEGACY_RAW_V2_PROFILE;
     const owner = 'legacy Raw owner index';
     const sourceKind = requireCanonicalSourceKind(legacyRawOwners.sourceKind, owner);
@@ -718,6 +718,15 @@ function validateCanonicalLegacyRawOwnerIndex(legacyRawOwners, expectedSourceKin
   );
   if (expectedSourceKind && sourceKind !== expectedSourceKind) {
     throw ownershipMismatch('legacy Raw owner index', expectedSourceKind, sourceKind);
+  }
+  if (options.requireEmpty) {
+    const owner = 'legacy Raw owner index';
+    requirePlainObject(legacyRawOwners.payload, owner, 'payload');
+    requireExactOwnKeys(legacyRawOwners.payload, [], `${owner}.payload`);
+    if (legacyRawOwners.entryCount !== 0 || legacyRawOwners.accountedBytes !== 2) {
+      throw contractError(owner, '<value>', 'must describe an empty payload');
+    }
+    return legacyRawOwners;
   }
   requireNonNegativeSafeInteger(legacyRawOwners.entryCount, 'legacy Raw owner index', 'entryCount');
   requireNonNegativeSafeInteger(

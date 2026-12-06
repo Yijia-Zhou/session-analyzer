@@ -1,7 +1,6 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
-const { performance } = require('node:perf_hooks');
 const { setImmediate: yieldImmediate } = require('node:timers/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -208,271 +207,6 @@ function graphFingerprintMatches(value, captured) {
   return graphFingerprint(value, captured.identityState) === captured.digest;
 }
 
-async function graphFingerprintAsync(value, identityState = {
-  objectIds: new WeakMap(),
-  symbolIds: new Map(),
-  nextObjectId: 0,
-  nextSymbolId: 0,
-}, options = {}) {
-  const { signal, onChunk, phase = 'materialized_fingerprint' } = options;
-  // Internal diagnostics emit one content-free summary per completed invocation.
-  const profile = typeof options.onFingerprintProfile === 'function' ? {
-    role: options.profileRole,
-    yieldWaitMs: 0, visitTaskCount: 0, writeTaskCount: 0, byteTaskCount: 0,
-    iteratorTaskCount: 0,
-    firstObjectVisitCount: 0, repeatedReferenceCount: 0, ownPropertyCount: 0,
-    mapEntryCount: 0, setEntryCount: 0, writeTokenCount: 0,
-    textValueUtf8Bytes: 0, textPrefixBytes: 0, binaryHashBytes: 0,
-    textHashUpdateCallCount: 0,
-  } : null;
-  const started = profile ? performance.now() : 0;
-  const hash = createHash('sha256');
-  const seen = new WeakSet();
-  const objectId = (current) => {
-    if (!identityState.objectIds.has(current)) {
-      identityState.objectIds.set(current, identityState.nextObjectId);
-      identityState.nextObjectId += 1;
-    }
-    return identityState.objectIds.get(current);
-  };
-  const symbolId = (current) => {
-    if (!identityState.symbolIds.has(current)) {
-      identityState.symbolIds.set(current, identityState.nextSymbolId);
-      identityState.nextSymbolId += 1;
-    }
-    return identityState.symbolIds.get(current);
-  };
-  const textBatchLimit = 64 * 1024;
-  let pendingText = '';
-  let pendingTextBytes = 0;
-  const flushText = () => {
-    if (pendingTextBytes === 0) return;
-    hash.update(pendingText, 'utf8');
-    if (profile) profile.textHashUpdateCallCount += 1;
-    pendingText = '';
-    pendingTextBytes = 0;
-  };
-  const write = (text) => {
-    const valueText = String(text);
-    const valueBytes = Buffer.byteLength(valueText, 'utf8');
-    const prefix = `${valueBytes}:`;
-    if (profile) {
-      profile.writeTokenCount += 1;
-      profile.textValueUtf8Bytes += valueBytes;
-      profile.textPrefixBytes += prefix.length;
-    }
-    const tokenBytes = prefix.length + valueBytes;
-    if (tokenBytes > textBatchLimit) {
-      flushText();
-      hash.update(prefix);
-      hash.update(valueText, 'utf8');
-      if (profile) profile.textHashUpdateCallCount += 2;
-      return;
-    }
-    if (pendingTextBytes + tokenBytes > textBatchLimit) flushText();
-    // Keep complete values separated by ASCII length prefixes: even lone
-    // surrogates cannot form a new pair across textual token boundaries.
-    pendingText += prefix + valueText;
-    pendingTextBytes += tokenBytes;
-  };
-  const appendWriteKey = (sequence, key) => {
-    if (typeof key === 'symbol') {
-      sequence.push({ type: 'write', value: 'symbol-key' });
-      sequence.push({ type: 'write', value: symbolId(key) });
-      sequence.push({ type: 'write', value: Symbol.keyFor(key) || '' });
-      sequence.push({ type: 'write', value: key.description || '' });
-      return;
-    }
-    sequence.push({ type: 'write', value: 'string-key' });
-    sequence.push({ type: 'write', value: key });
-  };
-  const pushSequence = (stack, sequence) => {
-    for (let index = sequence.length - 1; index >= 0; index -= 1) stack.push(sequence[index]);
-  };
-  const stack = [{ type: 'visit', value }];
-  let operations = 0;
-  let chunkIndex = 0;
-  throwIfAborted(signal);
-  while (stack.length > 0) {
-    const task = stack.pop();
-    if (task.type === 'write') {
-      if (profile) profile.writeTaskCount += 1;
-      write(task.value);
-    } else if (task.type === 'bytes') {
-      const end = Math.min(task.buffer.length, task.offset + 256 * 1024);
-      if (profile) {
-        profile.byteTaskCount += 1;
-        profile.binaryHashBytes += end - task.offset;
-      }
-      flushText();
-      hash.update(task.buffer.subarray(task.offset, end));
-      if (end < task.buffer.length) {
-        stack.push({ ...task, offset: end });
-      }
-    } else if (task.type === 'mapEntries' || task.type === 'setEntries') {
-      if (profile) profile.iteratorTaskCount += 1;
-      const next = task.iterator.next();
-      if (!next.done) {
-        stack.push(task);
-        if (task.type === 'mapEntries') {
-          if (profile) profile.mapEntryCount += 1;
-          stack.push({ type: 'visit', value: next.value[1] });
-          stack.push({ type: 'visit', value: next.value[0] });
-        } else {
-          if (profile) profile.setEntryCount += 1;
-          stack.push({ type: 'visit', value: next.value });
-        }
-      }
-    } else if (task.type === 'ownKeys') {
-      if (profile) profile.iteratorTaskCount += 1;
-      if (task.index < task.keys.length) {
-        const key = task.keys[task.index];
-        const descriptor = Object.getOwnPropertyDescriptor(task.value, key);
-        stack.push({ ...task, index: task.index + 1 });
-        const sequence = [];
-        appendWriteKey(sequence, key);
-        sequence.push({ type: 'write', value: descriptor.enumerable });
-        sequence.push({ type: 'write', value: descriptor.configurable });
-        if (Object.hasOwn(descriptor, 'value')) {
-          sequence.push({ type: 'write', value: 'data' });
-          sequence.push({ type: 'write', value: descriptor.writable });
-          sequence.push({ type: 'visit', value: descriptor.value });
-        } else {
-          sequence.push({ type: 'write', value: 'accessor' });
-          sequence.push({ type: 'visit', value: descriptor.get });
-          sequence.push({ type: 'visit', value: descriptor.set });
-        }
-        pushSequence(stack, sequence);
-      }
-    } else {
-      if (profile) profile.visitTaskCount += 1;
-      const current = task.value;
-      if (current === null) {
-        write('null');
-      } else {
-        const type = typeof current;
-        write(type);
-        if (type === 'string') {
-          write(current);
-        } else if (type === 'number') {
-          write(Number.isNaN(current) ? 'NaN' : (Object.is(current, -0) ? '-0' : current));
-        } else if (type === 'bigint' || type === 'boolean') {
-          write(current);
-        } else if (type === 'symbol') {
-          write(symbolId(current));
-          write(Symbol.keyFor(current) || '');
-          write(current.description || '');
-        } else if (type !== 'undefined') {
-          if (type === 'function') write(Function.prototype.toString.call(current));
-          const referenceId = objectId(current);
-          if (seen.has(current)) {
-            if (profile) profile.repeatedReferenceCount += 1;
-            write('reference');
-            write(referenceId);
-          } else {
-            seen.add(current);
-            if (profile) profile.firstObjectVisitCount += 1;
-            write('object');
-            write(referenceId);
-            const prototype = Object.getPrototypeOf(current);
-            if (prototype === null) {
-              write('null-prototype');
-            } else {
-              write(objectId(prototype));
-              const constructorDescriptor = Object.getOwnPropertyDescriptor(prototype, 'constructor');
-              write(constructorDescriptor?.value?.name || 'anonymous-prototype');
-            }
-            const sequence = [];
-            if (current instanceof Date) sequence.push({ type: 'write', value: current.getTime() });
-            if (current instanceof RegExp) {
-              sequence.push({ type: 'write', value: current.source });
-              sequence.push({ type: 'write', value: current.flags });
-              sequence.push({ type: 'write', value: current.lastIndex });
-            }
-            if (current instanceof Map) {
-              sequence.push({ type: 'write', value: 'map' });
-              sequence.push({ type: 'write', value: current.size });
-              sequence.push({ type: 'mapEntries', iterator: current.entries() });
-            } else if (current instanceof Set) {
-              sequence.push({ type: 'write', value: 'set' });
-              sequence.push({ type: 'write', value: current.size });
-              sequence.push({ type: 'setEntries', iterator: current.values() });
-            } else if (ArrayBuffer.isView(current)) {
-              sequence.push({ type: 'write', value: 'array-buffer-view' });
-              sequence.push({
-                type: 'bytes',
-                buffer: Buffer.from(current.buffer, current.byteOffset, current.byteLength),
-                offset: 0,
-              });
-            } else if (current instanceof ArrayBuffer) {
-              sequence.push({ type: 'write', value: 'array-buffer' });
-              sequence.push({ type: 'bytes', buffer: Buffer.from(current), offset: 0 });
-            }
-            const keys = Reflect.ownKeys(current);
-            if (profile) profile.ownPropertyCount += keys.length;
-            sequence.push({ type: 'write', value: keys.length });
-            sequence.push({ type: 'ownKeys', value: current, keys, index: 0 });
-            pushSequence(stack, sequence);
-          }
-        }
-      }
-    }
-    operations += 1;
-    if (operations >= 4_096) {
-      flushText();
-      throwIfAborted(signal);
-      onChunk?.({ phase, chunkIndex, operations });
-      chunkIndex += 1;
-      operations = 0;
-      const yieldStarted = profile ? performance.now() : 0;
-      await new Promise((resolve) => setImmediate(resolve));
-      if (profile) profile.yieldWaitMs += performance.now() - yieldStarted;
-      throwIfAborted(signal);
-    }
-  }
-  flushText();
-  onChunk?.({ phase, chunkIndex, operations });
-  const yieldStarted = profile ? performance.now() : 0;
-  await new Promise((resolve) => setImmediate(resolve));
-  if (profile) profile.yieldWaitMs += performance.now() - yieldStarted;
-  throwIfAborted(signal);
-  const digest = hash.digest('hex');
-  if (profile) {
-    profile.elapsedMs = performance.now() - started;
-    profile.activeComputeMs = profile.elapsedMs - profile.yieldWaitMs;
-    profile.operationCount = chunkIndex * 4_096 + operations;
-    // Notifications include the final remainder, even when it is zero.
-    profile.chunkCount = chunkIndex + 1;
-    profile.yieldCount = chunkIndex + 1;
-    profile.hashInputBytes = profile.textPrefixBytes + profile.textValueUtf8Bytes + profile.binaryHashBytes;
-    profile.hashUpdateCallCount = profile.textHashUpdateCallCount + profile.byteTaskCount;
-    try {
-      const result = options.onFingerprintProfile(profile);
-      if (result instanceof Promise) result.catch(() => {});
-    } catch {
-      // Diagnostics must not affect mutation checks, admission or error precedence.
-    }
-  }
-  return digest;
-}
-
-async function captureGraphFingerprintAsync(value, options = {}) {
-  const identityState = {
-    objectIds: new WeakMap(),
-    symbolIds: new Map(),
-    nextObjectId: 0,
-    nextSymbolId: 0,
-  };
-  return {
-    digest: await graphFingerprintAsync(value, identityState, options),
-    identityState,
-  };
-}
-
-async function graphFingerprintMatchesAsync(value, captured, options = {}) {
-  return await graphFingerprintAsync(value, captured.identityState, options) === captured.digest;
-}
-
 function materializationContractViolation(message, cause, retainCause = cause !== undefined) {
   const error = new Error(message);
   error.code = 'MATERIALIZATION_CONTRACT_VIOLATION';
@@ -487,6 +221,26 @@ function callbackErrorText(error) {
     return String(error);
   } catch {
     return 'unprintable adapter rejection';
+  }
+}
+
+function requireUndefinedValidatorResult(result, label) {
+  if (result === undefined) return;
+  try {
+    if (result instanceof Promise) result.catch(() => {});
+  } catch {
+    // The return value is already invalid; suppressing is best-effort only.
+  }
+  throw new Error(`${label} must return undefined synchronously`);
+}
+
+function invokeIndexValidator(callback, args, label) {
+  try {
+    requireUndefinedValidatorResult(callback(args), label);
+  } catch (error) {
+    throw materializationContractViolation(
+      `${label} rejected: ${callbackErrorText(error)}`, error, true,
+    );
   }
 }
 
@@ -508,21 +262,11 @@ function invokeReadOnlyMaterializationValidator({
   }
   let callbackRejected = false;
   let callbackError;
-  let callbackResult;
   try {
-    callbackResult = callback(args);
+    requireUndefinedValidatorResult(callback(args), label);
   } catch (error) {
     callbackRejected = true;
     callbackError = error;
-  }
-  if (!callbackRejected && callbackResult !== undefined) {
-    try {
-      if (callbackResult instanceof Promise) callbackResult.catch(() => {});
-    } catch {
-      // The return value is already a contract violation; suppressing is best-effort only.
-    }
-    callbackRejected = true;
-    callbackError = new Error(`${label} must return undefined synchronously`);
   }
   let inputsUnchanged = false;
   try {
@@ -803,7 +547,6 @@ const claudeAdapter = {
     },
     materializeSession: claude.materializeClaudeSession,
     validateMaterializationDescriptor: claude.validateClaudeMaterializationDescriptor,
-    validateLegacyRawOwnerIndex: claude.validateClaudeLegacyRawOwnerIndex,
     validateMaterializedPrivateState: claude.validateClaudeMaterializedPrivateState,
     materializationContextFields: ['sourceRoot'],
     materializedPrivateFields: claude.materializedPrivateFields,
@@ -861,37 +604,39 @@ function requireExplicitSourceKind(value, owner = 'source') {
 
 function appendLegacySourceBounds(fact, session, adapter, budget, policy) {
   if (!adapter.legacyRawSessionFacts) return;
-  invokeReadOnlyMaterializationValidator({
-    callback: () => {
-      const extra = adapter.legacyRawSessionFacts(session);
-      if (!extra || typeof extra !== 'object' || Array.isArray(extra)
-          || Object.keys(extra).some((key) => key !== 'sourceFileBounds')) {
-        throw new Error('Legacy Raw Session facts must contain only sourceFileBounds');
+  const label = 'Adapter legacy Raw Session facts';
+  try {
+    const extra = adapter.legacyRawSessionFacts(session);
+    if (extra instanceof Promise) requireUndefinedValidatorResult(extra, label);
+    if (!extra || typeof extra !== 'object'
+        || ![Object.prototype, null].includes(Object.getPrototypeOf(extra))
+        || Object.keys(extra).some((key) => key !== 'sourceFileBounds')) {
+      throw new Error('Legacy Raw Session facts must contain only sourceFileBounds');
+    }
+    if (extra.sourceFileBounds === undefined) return;
+    const entries = extra.sourceFileBounds;
+    if (!Array.isArray(entries) || !entries.length || entries.length > 4096) {
+      throw new Error('Legacy Raw sourceFileBounds must be a bounded nonempty array');
+    }
+    const bounds = [];
+    for (const entry of entries) {
+      if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string'
+          || !entry[0] || !Number.isSafeInteger(entry[1]) || entry[1] < 0) {
+        throw new Error('Legacy Raw sourceFileBounds entry is invalid');
       }
-      if (extra.sourceFileBounds === undefined) return;
-      const entries = extra.sourceFileBounds;
-      if (!Array.isArray(entries) || !entries.length || entries.length > 4096) {
-        throw new Error('Legacy Raw sourceFileBounds must be a bounded nonempty array');
+      const bytes = Buffer.byteLength(entry[0], 'utf8');
+      if (bytes > policy.dictionaryStringBytes
+          || budget.reserve('dictionaryEntry', 1, bytes, 'finalizing')) {
+        throw new Error('Legacy Raw per-file Session facts exceed trusted workspace budget');
       }
-      const bounds = [];
-      for (const entry of entries) {
-        if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string'
-            || !entry[0] || !Number.isSafeInteger(entry[1]) || entry[1] < 0) {
-          throw new Error('Legacy Raw sourceFileBounds entry is invalid');
-        }
-        const bytes = Buffer.byteLength(entry[0], 'utf8');
-        if (bytes > policy.dictionaryStringBytes
-            || budget.reserve('dictionaryEntry', 1, bytes, 'finalizing')) {
-          throw new Error('Legacy Raw per-file Session facts exceed trusted workspace budget');
-        }
-        bounds.push([entry[0], entry[1]]);
-      }
-      fact.sourceFileBounds = bounds;
-    },
-    args: undefined,
-    guardedValues: [session],
-    label: 'Adapter legacy Raw Session facts',
-  });
+      bounds.push([entry[0], entry[1]]);
+    }
+    fact.sourceFileBounds = bounds;
+  } catch (error) {
+    throw materializationContractViolation(
+      `${label} rejected: ${callbackErrorText(error)}`, error, true,
+    );
+  }
 }
 
 function createLegacySessionFacts(index, policy = LEGACY_RAW_PROFILE, adapter = requireSourceAdapter(index.sourceKind)) {
@@ -977,56 +722,6 @@ async function createLegacySessionFactsForCommit(index, { signal, onChunk, polic
   }
   throwIfAborted(signal);
   return facts;
-}
-
-async function invokeReadOnlyLegacyRawValidatorForCommit({
-  callback, args, guardedValues, signal, onChunk,
-}) {
-  const label = 'Adapter legacy Raw owner commit validation';
-  const fingerprints = [];
-  try {
-    for (const [index, value] of guardedValues.entries()) {
-      fingerprints.push(await captureGraphFingerprintAsync(value, {
-        signal, onChunk,
-        phase: 'legacy_raw_fingerprint_capture',
-        profileRole: `legacy_raw_capture/${index}`,
-      }));
-    }
-  } catch (error) {
-    if (error?.name === 'AbortError') throw error;
-    throw materializationContractViolation(`${label} inputs could not be fingerprinted`, error, true);
-  }
-  let callbackRejected = false;
-  let callbackError;
-  let callbackResult;
-  try {
-    callbackResult = await callback(args);
-  } catch (error) {
-    callbackRejected = true;
-    callbackError = error;
-  }
-  if (!callbackRejected && callbackResult !== undefined) {
-    callbackRejected = true;
-    callbackError = new Error(`${label} must resolve to undefined`);
-  }
-  try {
-    for (let index = 0; index < guardedValues.length; index += 1) {
-      if (!await graphFingerprintMatchesAsync(guardedValues[index], fingerprints[index], {
-        signal, onChunk,
-        phase: 'legacy_raw_fingerprint_recheck',
-        profileRole: `legacy_raw_recheck/${index}`,
-      })) {
-        throw materializationContractViolation(`${label} must not mutate inputs`, callbackError, callbackRejected);
-      }
-    }
-  } catch (error) {
-    if (error?.name === 'AbortError' || error?.code === 'MATERIALIZATION_CONTRACT_VIOLATION') throw error;
-    throw materializationContractViolation(`${label} left inputs unverifiable`, error, true);
-  }
-  if (callbackRejected) {
-    if (callbackError?.name === 'AbortError') throw callbackError;
-    throw materializationContractViolation(`${label} rejected: ${callbackErrorText(callbackError)}`, callbackError, true);
-  }
 }
 
 function legacyRawLookupCapabilityForIndex(index) {
@@ -1138,10 +833,14 @@ function validateIndexOwnershipCore(index, {
     error.code = 'CANONICAL_CONTRACT_VIOLATION';
     throw error;
   }
-  if ((!allowResidentComplete || index.legacyRawOwners !== undefined)
-      && !(deferCodexV2Legacy && index.legacyRawOwners?.schemaVersion === 2)) {
-    validateCanonicalLegacyRawOwnerIndex(index.legacyRawOwners, indexKind,
-      { policy: legacyRawOwnerPolicyForTests });
+  const supportsLegacyLookup = adapter.legacyRawLookup === 'indexed';
+  const deferLegacyOwners = supportsLegacyLookup && deferCodexV2Legacy
+    && index.legacyRawOwners?.schemaVersion === 2;
+  if ((!allowResidentComplete || index.legacyRawOwners !== undefined) && !deferLegacyOwners) {
+    validateCanonicalLegacyRawOwnerIndex(index.legacyRawOwners, indexKind, {
+      policy: legacyRawOwnerPolicyForTests,
+      requireEmpty: !allowResidentComplete && !supportsLegacyLookup,
+    });
   }
   if (!allowResidentComplete) {
     if (!(index.materializationDependencies instanceof Map)) {
@@ -1170,17 +869,9 @@ function validateIndexOwnershipCore(index, {
         error.code = 'CANONICAL_CONTRACT_VIOLATION';
         throw error;
       }
-      invokeReadOnlyMaterializationValidator({
-        callback: adapter.validateMaterializationDescriptor,
-        args: {
-          materializationContext,
-          indexedSession: session,
-          descriptor,
-          dependencySet,
-        },
-        guardedValues: [materializationContext, session, dependencySet],
-        label: 'Adapter materialization descriptor validation',
-      });
+      invokeIndexValidator(adapter.validateMaterializationDescriptor, {
+        materializationContext, indexedSession: session, descriptor, dependencySet,
+      }, 'Adapter materialization descriptor validation');
       if (projectQueryProjectionDigestForSession(
         index.projectQueryStore,
         session.queryShardId,
@@ -1191,22 +882,14 @@ function validateIndexOwnershipCore(index, {
         throw error;
       }
     }
-    if (!(deferCodexV2Legacy && index.legacyRawOwners?.schemaVersion === 2)) {
+    if (supportsLegacyLookup && !deferLegacyOwners) {
       const sessionIds = new Set(index.sessionsById.keys());
       const sessionFacts = createLegacySessionFacts(index,
         legacyRawOwnerPolicyForTests || LEGACY_RAW_PROFILE, adapter);
-      invokeReadOnlyMaterializationValidator({
-        callback: adapter.validateLegacyRawOwnerIndex,
-        args: {
-          materializationContext,
-          sessionIds,
-          sessionFacts,
-          policy: legacyRawOwnerPolicyForTests,
-          legacyRawOwners: index.legacyRawOwners,
-        },
-        guardedValues: [materializationContext, sessionIds, sessionFacts, index.legacyRawOwners],
-        label: 'Adapter legacy Raw owner validation',
-      });
+      invokeIndexValidator(adapter.validateLegacyRawOwnerIndex, {
+        materializationContext, sessionIds, sessionFacts,
+        legacyRawOwners: index.legacyRawOwners, policy: legacyRawOwnerPolicyForTests,
+      }, 'Adapter legacy Raw owner validation');
     }
   }
   return indexKind;
@@ -1236,16 +919,22 @@ async function validateIndexOwnershipForCommit(index, options = {}) {
       { signal, onChunk, policy });
     const sessionFacts = await createLegacySessionFactsForCommit(index,
       { signal, onChunk, policy, adapter });
-    await invokeReadOnlyLegacyRawValidatorForCommit({
-      callback: adapter.validateLegacyRawOwnerIndexForCommit || adapter.validateLegacyRawOwnerIndex,
-      args: {
+    const validateOwners = adapter.validateLegacyRawOwnerIndexForCommit || adapter.validateLegacyRawOwnerIndex;
+    const label = 'Adapter legacy Raw owner commit validation';
+    try {
+      const result = await validateOwners({
         materializationContext, sessionIds, sessionFacts,
         legacyRawOwners: index.legacyRawOwners, signal, onChunk,
         policy: options.legacyRawOwnerPolicyForTests,
-      },
-      guardedValues: [materializationContext, sessionIds, sessionFacts, index.legacyRawOwners],
-      signal, onChunk,
-    });
+      });
+      if (result !== undefined) throw new Error(`${label} must resolve to undefined`);
+    } catch (error) {
+      throwIfAborted(signal);
+      if (error?.name === 'AbortError') throw error;
+      throw materializationContractViolation(
+        `${label} rejected: ${callbackErrorText(error)}`, error, true,
+      );
+    }
   }
   throwIfAborted(signal);
   if (index.projectQueryStore) {
@@ -1434,19 +1123,9 @@ async function materializeSessionWithAdapterOwned(index, indexedSession, adapter
     notifyProjectionPhase(options, 'materialized_private_validation', 'start');
     try {
       const { validateMaterializedPrivateState } = adapter;
-      const result = validateMaterializedPrivateState({
-        materializationContext,
-        indexedSession,
-        session: materializedSession,
-      });
-      if (result !== undefined) {
-        try {
-          if (result instanceof Promise) result.catch(() => {});
-        } catch {
-          // The return value is already invalid; suppressing is best-effort only.
-        }
-        throw new Error(`${privateValidationLabel} must return undefined synchronously`);
-      }
+      requireUndefinedValidatorResult(validateMaterializedPrivateState({
+        materializationContext, indexedSession, session: materializedSession,
+      }), privateValidationLabel);
     } catch (error) {
       throwIfAborted(options.signal);
       throw materializationContractViolation(

@@ -249,7 +249,6 @@ function defineSourceAdapter(descriptor) {
   if (sessionLifecycle === SESSION_LIFECYCLE.INDEXED_MATERIALIZED) {
     for (const operation of [
       'validateMaterializationDescriptor',
-      'validateLegacyRawOwnerIndex',
       'validateMaterializedPrivateState',
     ]) {
       validateSynchronousValidator(
@@ -265,12 +264,19 @@ function defineSourceAdapter(descriptor) {
       descriptor.materializationContextFields,
       kind,
     );
-    if (descriptor.validateLegacyRawOwnerIndexForCommit !== undefined
-        && typeof descriptor.validateLegacyRawOwnerIndexForCommit !== 'function') {
-      throw adapterContractError(`adapter ${kind}.validateLegacyRawOwnerIndexForCommit must be a function`);
-    }
-    if (descriptor.legacyRawSessionFacts !== undefined) {
-      validateSynchronousValidator(descriptor.legacyRawSessionFacts, `adapter ${kind}.legacyRawSessionFacts`);
+    if (legacyRawLookup === 'indexed') {
+      validateSynchronousValidator(descriptor.validateLegacyRawOwnerIndex, `adapter ${kind}.validateLegacyRawOwnerIndex`);
+      if (descriptor.validateLegacyRawOwnerIndexForCommit !== undefined
+          && typeof descriptor.validateLegacyRawOwnerIndexForCommit !== 'function') {
+        throw adapterContractError(`adapter ${kind}.validateLegacyRawOwnerIndexForCommit must be a function`);
+      }
+      if (descriptor.legacyRawSessionFacts !== undefined) {
+        validateSynchronousValidator(descriptor.legacyRawSessionFacts, `adapter ${kind}.legacyRawSessionFacts`);
+      }
+    } else if (descriptor.validateLegacyRawOwnerIndex !== undefined
+        || descriptor.validateLegacyRawOwnerIndexForCommit !== undefined
+        || descriptor.legacyRawSessionFacts !== undefined) {
+      throw adapterContractError(`adapter ${kind} legacy Raw validation hooks require indexed lookup`);
     }
   } else {
     for (const operation of [

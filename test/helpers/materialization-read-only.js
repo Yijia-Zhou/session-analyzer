@@ -5,14 +5,14 @@ const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { compileFunction } = require('node:vm');
 const {
-  getSourceAdapter, materializeSessionWithAdapter,
+  getSourceAdapter, materializeSessionWithAdapter, validateIndexOwnershipForCommit,
 } = require('../../src/source-adapters');
 
 // Reuse the sync graph comparison used by the remaining ownership checks
 // without exposing testing APIs on the runtime adapter module.
 const source = readFileSync(require.resolve('../../src/source-adapters'), 'utf8');
 const start = source.indexOf('function graphFingerprint(');
-const end = source.indexOf('async function graphFingerprintAsync(', start);
+const end = source.indexOf('function materializationContractViolation(', start);
 assert.ok(start >= 0 && end > start);
 const { captureGraphFingerprint, graphFingerprintMatches } = compileFunction(
   source.slice(start, end) + '\nreturn { captureGraphFingerprint, graphFingerprintMatches };',
@@ -22,6 +22,54 @@ const { captureGraphFingerprint, graphFingerprintMatches } = compileFunction(
 function checkUnchanged(value, label) {
   const captured = captureGraphFingerprint(value);
   return () => assert.equal(graphFingerprintMatches(value, captured), true, `${label} mutated its inputs`);
+}
+
+function callCheckingReadOnly(callback, args, label) {
+  const check = checkUnchanged(args, label);
+  try {
+    return callback(args);
+  } finally {
+    check();
+  }
+}
+
+function validateIndexCheckingReadOnlyCallbacks(index, options = {}) {
+  const adapter = getSourceAdapter(index.sourceKind);
+  const checked = {
+    ...adapter,
+    validateMaterializationDescriptor(args) {
+      const descriptor = { ...args.descriptor, sourceSnapshotId: 'wrong-snapshot-test' };
+      const invalid = {
+        ...args, descriptor, indexedSession: { ...args.indexedSession, materializationDescriptor: descriptor },
+      };
+      assert.throws(() => callCheckingReadOnly(
+        adapter.validateMaterializationDescriptor, invalid, 'Rejected descriptor validation',
+      ), (error) => !(error instanceof assert.AssertionError));
+      return callCheckingReadOnly(adapter.validateMaterializationDescriptor, args, 'Descriptor validation');
+    },
+  };
+  if (adapter.legacyRawSessionFacts) {
+    checked.legacyRawSessionFacts = (session) => (
+      callCheckingReadOnly(adapter.legacyRawSessionFacts, session, 'Legacy Raw Session facts')
+    );
+  }
+  if (adapter.validateLegacyRawOwnerIndexForCommit) {
+    checked.validateLegacyRawOwnerIndexForCommit = async (args) => {
+      const { signal, onChunk, ...inputs } = args;
+      const check = checkUnchanged(inputs, 'Legacy Raw owner commit validation');
+      try {
+        return await adapter.validateLegacyRawOwnerIndexForCommit(args);
+      } finally {
+        check();
+      }
+    };
+  }
+  if (adapter.validateLegacyRawOwnerIndex) {
+    checked.validateLegacyRawOwnerIndex = (args) => (
+      callCheckingReadOnly(adapter.validateLegacyRawOwnerIndex, args, 'Legacy Raw owner validation')
+    );
+  }
+  return validateIndexOwnershipForCommit(index, { ...options, adapter: checked });
 }
 
 async function materializeCheckingReadOnlyCallbacks(index, indexedSession) {
@@ -45,4 +93,6 @@ async function materializeCheckingReadOnlyCallbacks(index, indexedSession) {
   }
 }
 
-module.exports = { checkUnchanged, materializeCheckingReadOnlyCallbacks };
+module.exports = {
+  callCheckingReadOnly, checkUnchanged, materializeCheckingReadOnlyCallbacks, validateIndexCheckingReadOnlyCallbacks,
+};

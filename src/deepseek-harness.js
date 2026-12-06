@@ -4121,21 +4121,6 @@ function validateDeepSeekMaterializationDescriptor({
   }
 }
 
-function validateDeepSeekLegacyRawOwnerIndex({ sessionIds: ownedSessionIds, legacyRawOwners }) {
-  if (!legacyRawOwners
-      || legacyRawOwners.schemaVersion !== 1
-      || legacyRawOwners.sourceKind !== SOURCE_KIND
-      || legacyRawOwners.entryCount !== 0
-      || !ownedSessionIds
-      || !(ownedSessionIds instanceof Set)) {
-    throw new Error('DeepSeek legacy Raw owner index is invalid');
-  }
-  requireExactKeys(legacyRawOwners.payload, [], 'DeepSeek legacy Raw owner payload');
-  if (Buffer.byteLength(JSON.stringify(legacyRawOwners.payload), 'utf8') !== legacyRawOwners.accountedBytes) {
-    throw new Error('DeepSeek legacy Raw owner accountedBytes is invalid');
-  }
-}
-
 function validateDeepSeekMaterializedPrivateState({ indexedSession, session }) {
   const segments = session._forkSegmentsByRawId;
   if (indexedSession.forkStorageMode !== 'materialized') {
@@ -4263,7 +4248,6 @@ const deepSeekAdapter = {
     };
   },
   validateMaterializationDescriptor: validateDeepSeekMaterializationDescriptor,
-  validateLegacyRawOwnerIndex: validateDeepSeekLegacyRawOwnerIndex,
   validateMaterializedPrivateState: validateDeepSeekMaterializedPrivateState,
   materializationContextFields: ['sessionsRoot'],
   materializedPrivateFields: ['_forkSegmentsByRawId'],
@@ -4293,7 +4277,6 @@ module.exports = {
   projectCarriedSession,
   readDeepSeekRawRecord,
   renderMarkdownToHtml,
-  validateDeepSeekLegacyRawOwnerIndex,
   validateDeepSeekMaterializationDescriptor,
   validateDeepSeekMaterializedPrivateState,
   __testOnly: {

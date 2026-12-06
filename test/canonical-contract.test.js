@@ -27,6 +27,7 @@ const {
   queryForIndex,
   readImagePreviewForSession,
   validateIndexOwnership,
+  validateIndexOwnershipForCommit,
 } = require('../src/source-adapters');
 const {
   defineSourceAdapter,
@@ -203,7 +204,6 @@ function makeLifecycleAdapter({
   const strictFields = sessionLifecycle === SESSION_LIFECYCLE.INDEXED_MATERIALIZED
     ? {
       validateMaterializationDescriptor() {},
-      validateLegacyRawOwnerIndex() {},
       validateMaterializedPrivateState() {},
       materializationContextFields: [],
       materializedPrivateFields: [],
@@ -327,6 +327,62 @@ function validateStrictFixture(fixture) {
     { index: fixture.index },
   );
 }
+
+test('Index admission validates only the empty legacy envelope for unsupported lookup', async () => {
+  const { index } = makeStrictMaterializationBoundaryFixture();
+  const adapter = makeLifecycleAdapter({
+    kind: index.sourceKind, sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
+    materializeSession: async () => { throw new Error('unexpected materialization'); },
+  });
+  let keyIterations = 0;
+  const originalKeys = index.sessionsById.keys.bind(index.sessionsById);
+  index.sessionsById.keys = () => {
+    keyIterations += 1;
+    return originalKeys();
+  };
+  assert.equal(validateIndexOwnership(index, { adapter }), index.sourceKind);
+  assert.equal(keyIterations, 1, 'only the query store uses a Session ID list');
+  keyIterations = 0;
+  const phases = [];
+  assert.equal(await validateIndexOwnershipForCommit(index, {
+    adapter, onChunk({ phase }) { phases.push(phase); },
+  }), index.sourceKind);
+  assert.equal(keyIterations, 2, 'only the query store structural and digest checks use a Session ID list');
+  assert.equal(phases.some((phase) => phase.startsWith('legacy_raw_')), false);
+  const base = index.legacyRawOwners;
+  for (const legacyRawOwners of [
+    undefined,
+    { ...base, entryCount: 1 },
+    { ...base, accountedBytes: 3 },
+    { ...base, payload: { owner: 'unexpected' }, accountedBytes: 22 },
+    { ...base, payload: [] },
+    { ...base, payload: { get owner() { assert.fail('payload accessor was invoked'); } } },
+    { ...base, sourceKind: 'codex' },
+    { ...base, schemaVersion: 2 },
+  ]) {
+    await assert.rejects(validateIndexOwnershipForCommit({ ...index, legacyRawOwners }, { adapter }),
+      (error) => ['CANONICAL_CONTRACT_VIOLATION', 'SOURCE_OWNERSHIP_MISMATCH'].includes(error.code));
+  }
+});
+
+test('Index-admission descriptor validators preserve rejection causes and synchronous results', async () => {
+  const { index } = makeStrictMaterializationBoundaryFixture();
+  const reason = new Error('descriptor rejected');
+  for (const [validateMaterializationDescriptor, expectedCause] of [
+    [() => { throw reason; }, (cause) => cause === reason],
+    [() => { throw undefined; }, (cause) => cause === undefined],
+    [() => Promise.reject(reason), (cause) => /return undefined synchronously/.test(cause?.message)],
+  ]) {
+    const adapter = makeLifecycleAdapter({
+      kind: index.sourceKind, sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
+      materializeSession: async () => { throw new Error('unexpected materialization'); },
+      strictOverrides: { validateMaterializationDescriptor },
+    });
+    await assert.rejects(validateIndexOwnershipForCommit(index, { adapter }),
+      (error) => error.code === 'MATERIALIZATION_CONTRACT_VIOLATION'
+        && Object.hasOwn(error, 'cause') && expectedCause(error.cause));
+  }
+});
 
 test('legacy Raw owner validation accepts more than 500,000 bounded owners', () => {
   const lines = {};
@@ -816,23 +872,6 @@ test('strict synthetic adapter traverses Indexed to Materialized dispatch withou
       },
     );
   }
-  const mutatingLegacyValidatorAdapter = makeLifecycleAdapter({
-    kind: indexedSession.sourceKind,
-    sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
-    materializeSession: async () => makeStrictMaterializedSession(indexedSession),
-    strictOverrides: {
-      validateLegacyRawOwnerIndex({ sessionIds }) {
-        sessionIds.add('legacy-mutated-before-throw');
-        throw new Error('legacy owner rejected');
-      },
-    },
-  });
-  assert.throws(
-    () => validateIndexOwnership(freshStrictIndex(), { adapter: mutatingLegacyValidatorAdapter }),
-    (error) => error.code === 'MATERIALIZATION_CONTRACT_VIOLATION'
-      && error.cause instanceof Error,
-  );
-
   const validatorRejectionCases = [
     {
       name: 'descriptor validator',
@@ -871,22 +910,6 @@ test('strict synthetic adapter traverses Indexed to Materialized dispatch withou
       },
     );
   }
-  const rejectingLegacyValidatorAdapter = makeLifecycleAdapter({
-    kind: indexedSession.sourceKind,
-    sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
-    materializeSession: async () => makeStrictMaterializedSession(indexedSession),
-    strictOverrides: {
-      validateLegacyRawOwnerIndex() {
-        throw new Error('legacy rejected without mutation');
-      },
-    },
-  });
-  assert.throws(
-    () => validateIndexOwnership(freshStrictIndex(), { adapter: rejectingLegacyValidatorAdapter }),
-    (error) => error.code === 'MATERIALIZATION_CONTRACT_VIOLATION'
-      && error.cause instanceof Error,
-  );
-
   const promiseReturningValidatorAdapter = makeLifecycleAdapter({
     kind: indexedSession.sourceKind,
     sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,

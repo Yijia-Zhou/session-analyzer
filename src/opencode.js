@@ -177,12 +177,6 @@ function validateOpenCodeMaterializationDescriptor({ materializationContext, ind
     throw new Error('Invalid OpenCode immutable snapshot dependency');
   }
 }
-function validateOpenCodeLegacyRawOwnerIndex({ legacyRawOwners }) {
-  exactKeys(legacyRawOwners.payload, []);
-  if (legacyRawOwners.sourceKind !== SOURCE_KIND || legacyRawOwners.entryCount !== 0 || legacyRawOwners.accountedBytes !== 2) {
-    throw new Error('Invalid OpenCode legacy Raw ownership');
-  }
-}
 async function materializeOpenCodeSession({ materializationContext, indexedSession, dependencySet, signal }) {
   const descriptor = indexedSession.materializationDescriptor;
   const snapshot = await storage.readOpenCodeSnapshot(materializationContext.snapshotRoot,
@@ -221,7 +215,6 @@ const opencodeAdapter = {
   buildIndex: buildOpenCodeIndex, materializeSession: materializeOpenCodeSession,
   buildEventDetail: buildOpenCodeEventDetail, readRawRecord: readOpenCodeRawRecord,
   validateMaterializationDescriptor: validateOpenCodeMaterializationDescriptor,
-  validateLegacyRawOwnerIndex: validateOpenCodeLegacyRawOwnerIndex,
   validateMaterializedPrivateState() {},
   materializationContextFields: ['snapshotRoot', 'sourceDatabase'], materializedPrivateFields: [],
 };

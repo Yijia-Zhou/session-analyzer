@@ -2,7 +2,7 @@
 
 // One synthetic, content-free full Index commit profile. This includes the
 // shared Index contract, Session ID/fact preparation, legacy Raw semantics,
-// read-only fingerprints, and ProjectQueryStore validation. It does not
+// and ProjectQueryStore validation. It does not
 // measure the earlier source parser/build phase as commit time.
 const fsp = require('node:fs/promises');
 const os = require('node:os');

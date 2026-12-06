@@ -82,7 +82,6 @@ test('source adapter descriptor discriminates resident and indexed materializati
   const strict = defineSourceAdapter(descriptor({
     sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
     validateMaterializationDescriptor() {},
-    validateLegacyRawOwnerIndex() {},
     validateMaterializedPrivateState() {},
     materializationContextFields: ['fixtureRoot'],
     materializedPrivateFields: ['_fixtureIndex'],
@@ -177,7 +176,6 @@ test('indexed materialization mode requires its closed validation hooks', () => 
       () => defineSourceAdapter(descriptor({
         sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
         validateMaterializationDescriptor() {},
-        validateLegacyRawOwnerIndex() {},
         validateMaterializedPrivateState() {},
         materializationContextFields,
         materializedPrivateFields: [],
@@ -193,6 +191,9 @@ test('indexed materialization mode requires its closed validation hooks', () => 
   ]) {
     const strict = {
       sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
+      legacyRawLookup: 'indexed',
+      resolveLegacyRaw() {},
+      readLegacyRaw() {},
       validateMaterializationDescriptor() {},
       validateLegacyRawOwnerIndex() {},
       validateMaterializedPrivateState() {},
@@ -208,14 +209,22 @@ test('indexed materialization mode requires its closed validation hooks', () => 
   }
 });
 
-test('per-file legacy facts are optional and only valid for indexed adapters', () => {
+test('only strict adapters with indexed legacy lookup register owner or fact validators', () => {
   assert.throws(() => defineSourceAdapter(descriptor({ legacyRawSessionFacts() { return {}; } })),
     { code: 'SOURCE_ADAPTER_CONTRACT_VIOLATION' });
   const hook = () => ({});
-  const adapter = defineSourceAdapter(descriptor({
+  const strict = {
     sessionLifecycle: SESSION_LIFECYCLE.INDEXED_MATERIALIZED,
-    validateMaterializationDescriptor() {}, validateLegacyRawOwnerIndex() {}, validateMaterializedPrivateState() {},
-    materializationContextFields: [], materializedPrivateFields: [], legacyRawSessionFacts: hook,
+    validateMaterializationDescriptor() {}, validateMaterializedPrivateState() {},
+    materializationContextFields: [], materializedPrivateFields: [],
+  };
+  const lookup = { legacyRawLookup: 'indexed', resolveLegacyRaw() {}, readLegacyRaw() {} };
+  assert.throws(() => defineSourceAdapter(descriptor({ ...strict, ...lookup })),
+    /validateLegacyRawOwnerIndex must be a function/);
+  assert.throws(() => defineSourceAdapter(descriptor({ ...strict, legacyRawSessionFacts: hook })),
+    /legacy Raw validation hooks require indexed lookup/);
+  const adapter = defineSourceAdapter(descriptor({
+    ...strict, ...lookup, validateLegacyRawOwnerIndex() {}, legacyRawSessionFacts: hook,
   }));
   assert.equal(adapter.legacyRawSessionFacts, hook);
 });

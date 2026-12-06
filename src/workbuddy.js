@@ -235,10 +235,6 @@ function validateWorkbuddyMaterializationDescriptor({ materializationContext, in
       || dependencySet.id !== dependencyId(dependencySet.entries) || descriptor.dependencySetId !== dependencySet.id
       || descriptor.sourceSnapshotId !== snapshotId(dependencySet, descriptor.payload)) throw new Error('Invalid WorkBuddy accepted-prefix dependency');
 }
-function validateWorkbuddyLegacyRawOwnerIndex({ legacyRawOwners }) {
-  exactKeys(legacyRawOwners.payload, []);
-  if (legacyRawOwners.sourceKind !== SOURCE_KIND || legacyRawOwners.entryCount !== 0 || legacyRawOwners.accountedBytes !== 2) throw new Error('Invalid WorkBuddy legacy Raw ownership');
-}
 function accepted(entry) { return { acceptedBytes: entry.acceptedBytes, digest: entry.digest, fileIdentity: entry.evidence.fileIdentity }; }
 
 async function materializeWorkbuddySession({ materializationContext, indexedSession, dependencySet, signal }) {
@@ -278,7 +274,7 @@ const workbuddyAdapter = {
   query: workbuddyQuery, discoverConfiguredProjects: async () => [], discoverProjects: discoverWorkbuddyProjects,
   buildIndex: buildWorkbuddyIndex, materializeSession: materializeWorkbuddySession, buildEventDetail: buildWorkbuddyEventDetail,
   readRawRecord: readWorkbuddyRawRecord, validateMaterializationDescriptor: validateWorkbuddyMaterializationDescriptor,
-  validateLegacyRawOwnerIndex: validateWorkbuddyLegacyRawOwnerIndex, validateMaterializedPrivateState() {},
+  validateMaterializedPrivateState() {},
   materializationContextFields: ['sessionsRoot'], materializedPrivateFields: [],
 };
 

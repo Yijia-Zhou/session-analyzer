@@ -217,10 +217,6 @@ function validatePiMaterializationDescriptor({ materializationContext, indexedSe
       || dependencySet.id !== dependencyId(dependencySet.entries) || descriptor.dependencySetId !== dependencySet.id
       || descriptor.sourceSnapshotId !== snapshotId(dependencySet, descriptor.payload)) throw new Error('Invalid pi accepted-prefix dependency');
 }
-function validatePiLegacyRawOwnerIndex({ legacyRawOwners }) {
-  exactKeys(legacyRawOwners.payload, []);
-  if (legacyRawOwners.sourceKind !== SOURCE_KIND || legacyRawOwners.entryCount !== 0 || legacyRawOwners.accountedBytes !== 2) throw new Error('Invalid pi legacy Raw ownership');
-}
 function accepted(entry) { return { acceptedBytes: entry.acceptedBytes, digest: entry.digest, fileIdentity: entry.evidence.fileIdentity }; }
 
 async function materializePiSession({ materializationContext, indexedSession, dependencySet, signal }) {
@@ -260,7 +256,7 @@ const piAdapter = {
   query: piQuery, discoverConfiguredProjects: async () => [], discoverProjects: discoverPiProjects,
   buildIndex: buildPiIndex, materializeSession: materializePiSession, buildEventDetail: buildPiEventDetail,
   readRawRecord: readPiRawRecord, readImagePreview: readPiImagePreview, validateMaterializationDescriptor: validatePiMaterializationDescriptor,
-  validateLegacyRawOwnerIndex: validatePiLegacyRawOwnerIndex, validateMaterializedPrivateState() {},
+  validateMaterializedPrivateState() {},
   materializationContextFields: ['sessionsRoot'], materializedPrivateFields: [],
 };
 

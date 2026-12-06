@@ -38,7 +38,6 @@ const { createProjectQueryStoreBuilder } = require('./project-query-store');
 const { createSessionQuery } = require('./session-query');
 const {
   createEmptyMaterializedPresentationIndexes,
-  validateCanonicalLegacyRawOwnerIndex,
 } = require('./canonical-contract');
 const {
   hasMaterializationObserver,
@@ -2974,15 +2973,6 @@ function validateClaudeMaterializationDescriptor({
   }
 }
 
-function validateClaudeLegacyRawOwnerIndex({ legacyRawOwners }) {
-  validateCanonicalLegacyRawOwnerIndex(legacyRawOwners, CLAUDE_SOURCE_KIND);
-  if (legacyRawOwners.entryCount !== 0
-      || legacyRawOwners.accountedBytes !== 2
-      || !isDeepStrictEqual(legacyRawOwners.payload, {})) {
-    throw new Error('Claude legacy Raw owner index must be empty');
-  }
-}
-
 function validateClaudeMaterializedPrivateState() {
   // Claude materialization currently declares no adapter-private fields.
 }
@@ -3077,7 +3067,6 @@ module.exports = {
   query: claudeSearch,
   readClaudeRawRecord,
   resolveClaudeAnalyzerIdentities,
-  validateClaudeLegacyRawOwnerIndex,
   validateClaudeMaterializationDescriptor,
   validateClaudeMaterializedPrivateState,
 };

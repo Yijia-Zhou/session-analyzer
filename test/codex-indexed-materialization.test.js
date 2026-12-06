@@ -1,7 +1,8 @@
 'use strict';
 
-const { materializeCheckingReadOnlyCallbacks } = require('./helpers/materialization-read-only');
+const { checkUnchanged, materializeCheckingReadOnlyCallbacks, validateIndexCheckingReadOnlyCallbacks } = require('./helpers/materialization-read-only');
 
+const { trustedPolicy } = require('../src/legacy-raw-owner-budget');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -10,6 +11,7 @@ const os = require('node:os');
 const path = require('node:path');
 const codex = require('../src/codex');
 const {
+  getSourceAdapter,
   materializeSessionForIndex,
   validateIndexOwnership,
 } = require('../src/source-adapters');
@@ -707,6 +709,24 @@ test('Codex reindex reuses only strict evidence and old copied metadata stays im
   assert.equal(unchangedSession, firstSession);
   assert.equal(unchanged.projectQueryStore, fixture.index.projectQueryStore);
   assert.equal(unchanged.legacyRawOwners, fixture.index.legacyRawOwners);
+  const check = checkUnchanged(unchanged.legacyRawOwners, 'Legacy lookup shared by committed and candidate Index');
+  const { resolveLegacyRaw } = getSourceAdapter('codex');
+  const [rawFile, ranges] = unchanged.legacyRawOwners.payload.files[0];
+  const firstLine = ranges[0][0];
+  const oldOwner = resolveLegacyRaw(fixture.index, rawFile, firstLine);
+  assert.ok(oldOwner);
+  const oldReaders = [];
+  assert.equal(await validateIndexCheckingReadOnlyCallbacks(unchanged, {
+    legacyRawOwnerPolicyForTests: trustedPolicy({ chunkSize: 1 }),
+    onChunk({ phase }) {
+      if (phase === 'legacy_raw_semantics') {
+        oldReaders.push(resolveLegacyRaw(fixture.index, rawFile, firstLine));
+      }
+    },
+  }), 'codex');
+  assert.ok(oldReaders.length > 0);
+  for (const owner of oldReaders) assert.deepEqual(owner, oldOwner);
+  check();
   assert.equal(
     unchanged.materializationDependencies.get(
       unchangedSession.materializationDescriptor.dependencySetId,
