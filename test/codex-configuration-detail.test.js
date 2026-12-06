@@ -8,9 +8,11 @@ const { zstdCompressSync } = require('node:zlib');
 const codex = require('../src/codex');
 const { materializeSessionForIndex, buildEventDetailForSession } = require('../src/source-adapters');
 const { disposeProjectQueryStore } = require('../src/project-query-store');
+const { configurationEvidenceReferences } = require('../src/codex-configuration');
+const { validateStructuredLogicalDetailDto } = require('../src/shared/logical-detail-contract');
 const { createServer } = require('../server');
 
-async function fixture(t, compressed) {
+async function fixture(t, compressed, extraRows = []) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'configuration-detail-'));
   const indexes = [], servers = [];
   t.after(async () => {
@@ -29,6 +31,7 @@ async function fixture(t, compressed) {
     { type: 'turn_context', payload: { turn_id: 'turn-a', model: 'model-a', effort: 'low' } },
     { type: 'response_item', payload: { type: 'configuration_update', reasoning: { effort: 'high' } }, metadata: { harness_authored_configuration: false } },
     { type: 'event_msg', payload: { type: 'user_message', message: 'OWN_REQUEST' } },
+    ...extraRows,
   ];
   const original = rows.map((row, i) => JSON.stringify({ timestamp: new Date(1790000000000 + i * 1000).toISOString(), ...row })).join('\n') + '\n';
   const encode = content => compressed ? zstdCompressSync(Buffer.from(content)) : Buffer.from(content);
@@ -111,3 +114,37 @@ test('configuration detail keeps snapshot append semantics, raw detail and resid
   const refreshed = await f.build();
   assert.notEqual(refreshed.codexConfiguration, strict.codexConfiguration);
 });
+
+for (const { fixtureName, targetCount, statusCount, status, path: errorPath, reason } of [
+  { fixtureName: 'sanitizer text budget', targetCount: 1, statusCount: 650, status: 'x'.repeat(850),
+    path: 'detail.inspectorSections[0].entries[0].fact', reason: /unknown metadata fact/ },
+  { fixtureName: 'collaboration link budget', targetCount: 3100, statusCount: 1950, status: 'running',
+    path: 'detail.timelineSections[0].targetLinks', reason: /exceeds maximum array length/ },
+]) {
+  test(`${fixtureName} rejects admitted producer Detail before reading stale configuration evidence`, async t => {
+    const targets = Array.from({ length: targetCount }, (_, i) => `target-${i}`);
+    const statuses = Object.fromEntries(Array.from({ length: statusCount }, (_, i) => [`status-${i}`, status]));
+    const f = await fixture(t, false, [
+      { type: 'response_item', payload: { type: 'function_call', call_id: 'wait', name: 'wait_agent',
+        arguments: JSON.stringify({ targets }) } },
+      { type: 'response_item', payload: { type: 'function_call_output', call_id: 'wait',
+        output: JSON.stringify({ statuses }) } },
+    ]);
+    const index = await f.build();
+    const session = await materializeSessionForIndex(index, index.sessionsById.get('session'));
+    const event = session.logicalEvents.find(event => event.toolName === 'wait_agent' && event.layer === 'main');
+    assert.ok(event);
+    const readProducer = () => codex.buildHydratedEventDetail(index, session, event.id, event.layer);
+    validateStructuredLogicalDetailDto(await readProducer());
+    const refs = configurationEvidenceReferences(index, session.id, event.id);
+    assert.ok(refs.length > 0);
+
+    await f.rewrite(f.original.replace('model-a', 'model-b'));
+    validateStructuredLogicalDetailDto(await readProducer());
+    await assert.rejects(codex.verifyCodexConfigurationEvidence(index, session, refs), { code: 'INDEXED_SOURCE_STALE' });
+    await assert.rejects(
+      buildEventDetailForSession(index, session, event.id, event.layer),
+      error => error.code === 'LOGICAL_DETAIL_CONTRACT_VIOLATION' && error.path === errorPath && reason.test(error.message),
+    );
+  });
+}

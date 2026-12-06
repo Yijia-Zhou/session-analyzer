@@ -1297,12 +1297,11 @@ async function buildEventDetailForSessionOwned(index, session, eventId, layer, o
   if (requestedLayer === 'raw') return detailNavigation(session, detail, options.locale);
 
   const attempts = indexKind === SOURCE_KIND.CODEX && detail ? deferToolAttemptSections(detail) : null;
-  const conformed = conformStructuredLogicalDetail(attempts?.body || detail, selectedLogicalEvent, {
-    layer: requestedLayer,
-  });
+  const conformed = conformStructuredLogicalDetail(attempts?.body || detail, selectedLogicalEvent);
   const navigable = collaborationNavigation(
     index, session, conformed, options.indexRevision,
   );
+  // Links and the Inspector directory can exceed the DTO budget before evidence reads.
   if (navigable !== conformed) validateStructuredLogicalDetailDto(navigable);
   let inspected = withTurnLineage(index, session, navigable, options.indexRevision);
   const configuration = recordedConfigurationSection(index, session.id, eventId);
@@ -1319,16 +1318,10 @@ async function buildEventDetailForSessionOwned(index, session, eventId, layer, o
   return result;
 }
 
-function conformStructuredLogicalDetail(detail, selectedLogicalEvent, options = {}) {
-  validateLogicalDetailEnvelope(detail, selectedLogicalEvent, {
-    layer: options.layer ?? selectedLogicalEvent?.layer,
-  });
-  validateStructuredLogicalDetailDto(detail);
-  const sanitized = sanitizeStructuredLogicalDetailDto(detail, options);
-  validateStructuredLogicalDetailDto(sanitized);
-  validateLogicalDetailEnvelope(sanitized, selectedLogicalEvent, {
-    layer: options.layer ?? selectedLogicalEvent?.layer,
-  });
+function conformStructuredLogicalDetail(detail, selectedLogicalEvent) {
+  validateLogicalDetailEnvelope(detail, selectedLogicalEvent);
+  const sanitized = sanitizeStructuredLogicalDetailDto(detail);
+  validateLogicalDetailEnvelope(sanitized, selectedLogicalEvent);
   return sanitized;
 }
 
