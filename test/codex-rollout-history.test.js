@@ -1,6 +1,6 @@
 'use strict';
 
-const { materializeCheckingReadOnlyCallbacks } = require('./helpers/materialization-read-only');
+const { materializeCheckingReadOnlyCallbacks, validateIndexCheckingReadOnlyCallbacks } = require('./helpers/materialization-read-only');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -135,6 +135,7 @@ test('paired audio at the same line of two rollouts is labeled with its physical
   await fs.writeFile(path.join(f.sessionsRoot, file(ONE)), [header, typed].map(JSON.stringify).join('\n') + '\n');
   const index = await codex.buildSourceBackedIndex(f.options);
   t.after(() => disposeIndexResources(index));
+  assert.equal(await validateIndexCheckingReadOnlyCallbacks(index), 'codex');
   const session = await materializeCheckingReadOnlyCallbacks(index, index.sessionsById.get(ROOT));
   const owner = session.logicalEvents.find(e => e.kind === 'user_message');
   const files = [file(ROOT), file(ONE)].map(f => path.normalize(f));

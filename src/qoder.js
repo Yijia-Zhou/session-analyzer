@@ -230,10 +230,6 @@ function validateQoderMaterializationDescriptor({ materializationContext, indexe
       || dependencySet.id !== dependencyId(dependencySet.entries) || descriptor.dependencySetId !== dependencySet.id
       || descriptor.sourceSnapshotId !== snapshotId(dependencySet, descriptor.payload)) throw new Error('Invalid Qoder accepted-prefix dependency');
 }
-function validateQoderLegacyRawOwnerIndex({ legacyRawOwners }) {
-  exactKeys(legacyRawOwners.payload, []);
-  if (legacyRawOwners.sourceKind !== SOURCE_KIND || legacyRawOwners.entryCount !== 0 || legacyRawOwners.accountedBytes !== 2) throw new Error('Invalid Qoder legacy Raw ownership');
-}
 function accepted(entry) { return { acceptedBytes: entry.acceptedBytes, digest: entry.digest, fileIdentity: entry.evidence.fileIdentity }; }
 
 async function materializeQoderSession({ materializationContext, indexedSession, dependencySet, signal }) {
@@ -274,7 +270,7 @@ const qoderAdapter = {
   buildIndex: buildQoderIndex, materializeSession: materializeQoderSession, buildEventDetail: buildQoderEventDetail,
   readRawRecord: readQoderRawRecord, validateMaterializationDescriptor: validateQoderMaterializationDescriptor,
   readImagePreview: readQoderImagePreview,
-  validateLegacyRawOwnerIndex: validateQoderLegacyRawOwnerIndex, validateMaterializedPrivateState() {},
+  validateMaterializedPrivateState() {},
   materializationContextFields: ['sessionsRoot'], materializedPrivateFields: [],
 };
 

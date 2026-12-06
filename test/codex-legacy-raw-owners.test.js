@@ -1,5 +1,6 @@
 'use strict';
 
+const { callCheckingReadOnly, checkUnchanged, validateIndexCheckingReadOnlyCallbacks } = require('./helpers/materialization-read-only');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fsp = require('node:fs/promises');
@@ -354,9 +355,10 @@ test('dictionary sorting and commit fact preparation expose cancellation checkpo
     legacyRawOwnerPolicyForTests: trustedPolicy({ chunkSize: 1 }),
     onChunk({ phase }) { phases.add(phase); },
   });
-  for (const phase of ['legacy_raw_session_ids', 'legacy_raw_session_facts',
-    'legacy_raw_semantics', 'legacy_raw_fingerprint_capture',
-    'legacy_raw_fingerprint_recheck']) assert.ok(phases.has(phase), phase);
+  for (const phase of ['legacy_raw_session_ids', 'legacy_raw_session_facts', 'legacy_raw_semantics']) {
+    assert.ok(phases.has(phase), phase);
+  }
+  assert.equal([...phases].some((phase) => phase.startsWith('legacy_raw_fingerprint_')), false);
 });
 
 test('deferred v2 commit skips the synchronous legacy Session ID Set', async () => {
@@ -730,10 +732,16 @@ test('revisions can lose and regain only the legacy lookup capability', async ()
   }
 });
 
-test('async legacy commit validator rejects every thrown value', async () => {
+test('legacy Raw commit preserves rejection, compatibility and cancellation contracts', async () => {
   const codexHome = path.join(__dirname, 'fixtures', 'codex-home');
   const index = await buildSourceBackedIndex({ repoRoot: 'G:\\vibe\\term-agent', codexHome });
   const adapter = getSourceAdapter('codex');
+  assert.equal(validateIndexOwnership(index, { adapter: {
+    ...adapter,
+    validateLegacyRawOwnerIndex: (args) => (
+      callCheckingReadOnly(adapter.validateLegacyRawOwnerIndex, args, 'Synchronous v2 legacy Raw owner validation')
+    ),
+  } }), 'codex');
   for (const reason of [undefined, null, false, 0]) {
     await assert.rejects(validateIndexOwnershipForCommit(index, {
       adapter: {
@@ -745,17 +753,49 @@ test('async legacy commit validator rejects every thrown value', async () => {
   await assert.rejects(validateIndexOwnershipForCommit(index, {
     adapter: {
       ...adapter,
-      async validateLegacyRawOwnerIndexForCommit({ sessionFacts }) {
-        sessionFacts.clear();
-      },
+      async validateLegacyRawOwnerIndexForCommit() { return false; },
     },
-  }), { code: 'MATERIALIZATION_CONTRACT_VIOLATION' });
+  }), (error) => error.code === 'MATERIALIZATION_CONTRACT_VIOLATION'
+    && /must resolve to undefined/.test(error.cause?.message));
+  const [file, ranges] = index.legacyRawOwners.payload.files[0];
+  const [line, , sessionIndex] = ranges.find((range) => range[2] >= 0);
+  const sessionId = index.legacyRawOwners.payload.sessionIds[sessionIndex];
+  const payload = { sessionIds: [sessionId], files: { [file]: { [line]: `0:${sessionId}:raw:${line}` } } };
+  const v1 = {
+    ...index,
+    legacyRawOwners: { schemaVersion: 1, sourceKind: 'codex', entryCount: 1,
+      accountedBytes: Buffer.byteLength(JSON.stringify(payload)), payload },
+  };
+  assert.equal(await validateIndexCheckingReadOnlyCallbacks(v1), 'codex');
+  const failure = new Error('legacy rejected without mutation');
+  await assert.rejects(validateIndexOwnershipForCommit(v1, {
+    adapter: { ...adapter, validateLegacyRawOwnerIndex() { throw failure; } },
+  }), (error) => error.code === 'MATERIALIZATION_CONTRACT_VIOLATION' && error.cause === failure);
+  for (const facts of [() => ({ sourceFileBounds: [['file', -1]] }), () => Promise.reject(failure)]) {
+    await assert.rejects(validateIndexOwnershipForCommit(index, {
+      adapter: { ...adapter, legacyRawSessionFacts: facts },
+    }), (error) => error.code === 'MATERIALIZATION_CONTRACT_VIOLATION'
+      && /legacy Raw Session facts/.test(error.message));
+  }
+
+  const inputs = {
+    sessionIds: new Set(index.sessionsById.keys()),
+    sessionFacts: new Map(),
+    legacyRawOwners: index.legacyRawOwners,
+  };
+  const check = checkUnchanged(inputs, 'Rejected Codex legacy owner validation');
+  try {
+    await assert.rejects(adapter.validateLegacyRawOwnerIndexForCommit(inputs), /exceeds accepted file physical-line bound/);
+  } finally {
+    check();
+  }
 
   const controller = new AbortController();
   await assert.rejects(validateIndexOwnershipForCommit(index, {
     signal: controller.signal,
+    legacyRawOwnerPolicyForTests: trustedPolicy({ chunkSize: 1 }),
     onChunk({ phase }) {
-      if (phase === 'legacy_raw_fingerprint_capture') controller.abort();
+      if (phase === 'legacy_raw_semantics') setImmediate(() => controller.abort());
     },
   }), { name: 'AbortError' });
 });

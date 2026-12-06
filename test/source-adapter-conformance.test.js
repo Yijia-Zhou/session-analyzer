@@ -12,7 +12,6 @@ const {
   materializeSessionForIndex,
   readIndexedRawRecord,
   supportedSourceKinds,
-  validateIndexOwnership,
 } = require('../src/source-adapters');
 const {
   DETAIL_PURPOSES,
@@ -23,7 +22,7 @@ const { CANONICAL_SCHEMA_VERSION } = require('../src/shared/canonical-schema');
 const { disposeIndexResources } = require('../src/index-resources');
 const { createOpenCodeFixture, messageRow, TIME } = require('./helpers/opencode-fixture');
 
-const { checkUnchanged, materializeCheckingReadOnlyCallbacks } = require('./helpers/materialization-read-only');
+const { checkUnchanged, materializeCheckingReadOnlyCallbacks, validateIndexCheckingReadOnlyCallbacks } = require('./helpers/materialization-read-only');
 
 const CODEX_FIXTURE_HOME = path.join(__dirname, 'fixtures', 'codex-home');
 const CODEX_FIXTURE_REPO = 'G:\\vibe\\term-agent';
@@ -189,7 +188,7 @@ async function buildCodeModeFixtureIndex(t) {
 }
 
 async function assertAdapterIndexConforms(index, expectedPurposes) {
-  assert.equal(validateIndexOwnership(index), index.sourceKind);
+  assert.equal(await validateIndexCheckingReadOnlyCallbacks(index), index.sourceKind);
   assert.ok(index.projectQueryStore, `${index.sourceKind} must install the shared project query store`);
   for (const indexedSession of index.sessions) {
     assert.equal(index.sessionsById.get(indexedSession.id), indexedSession);

@@ -231,7 +231,9 @@ test('CLI reports terminal zero-session diagnostics while remaining available', 
     t.after(() => clearTimeout(timer));
     const receive = (chunk) => {
       output += chunk.toString();
-      if (output.includes('DEEPSEEK_FORMAT_VERSION_UNSUPPORTED') && output.includes('indexing succeeded')) {
+      if (output.includes('DEEPSEEK_FORMAT_VERSION_UNSUPPORTED')
+          && output.includes('indexing succeeded')
+          && output.includes('No readable matching sessions')) {
         clearTimeout(timer); resolve();
       }
     };
