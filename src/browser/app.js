@@ -6108,7 +6108,7 @@ function applyPageEventHighlight() {
   let shown = false;
   for (const owner of owners) {
     searchHighlighter.applyVisible(owner, terms);
-    shown = [...owner.querySelectorAll('mark.searchMark')].some((mark) => mark.getClientRects().length) || shown;
+    shown = searchHighlighter.hasVisibleMark(owner) || shown;
   }
   return shown;
 }

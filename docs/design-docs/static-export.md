@@ -22,7 +22,7 @@ The static transport is selected at the browser API boundary. It makes same-orig
 | Field or route / 字段或路由 | Comparison / 比较 |
 | --- | --- |
 | `indexRevision` | Normalize to one value in comparison and assert the static value equals the version string. / 比较时统一归一，并断言静态值等于版本字符串。 |
-| State configuration and build metadata / 状态配置与构建元数据 | Normalize physical homes, optional desktop database location, policy digest, diagnostic text and build time. Validate static capabilities and available locales separately. / 归一物理目录、可选桌面数据库地址、策略摘要、诊断文本与构建时间。另校验静态能力和可用语言。 |
+| State configuration and build metadata / 状态配置与构建元数据 | Normalize physical homes, optional desktop database location, policy digest, diagnostic text, the live Raw owner's memory accounting, and build time. Validate static capabilities and available locales separately. / 归一物理目录、可选桌面数据库地址、策略摘要、诊断文本、实时 Raw 归属索引内存核算与构建时间。另校验静态能力和可用语言。 |
 | Source locators and evidence / 来源位置与证据 | Normalize relative filenames and physical snapshot or dependency digests where present. Compare frozen anchor targets by source coordinate. / 归一相对文件名及存在的本机快照、依赖摘要。按来源坐标比较冻结锚点。 |
 | Image preview / 图像预览 | Retrieve the relative static asset and compare bytes and MIME type. / 取回静态文件并比较字节与 MIME 类型。 |
 | `readAround` | Compare the normalized fields and both continuation sequences, with independent cursor encodings. / 比较归一化字段和两个方向的续读序列，分别使用两侧游标。 |

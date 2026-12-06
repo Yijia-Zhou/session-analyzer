@@ -30,7 +30,11 @@ async function main() {
   try {
     const out = path.join(fixture.directory, 'site');
     await exportStaticSite({ source: 'codex', codexHome: fixture.codexHome, repo: fixture.repo, projectPathSemantics: 'posix', out });
-    process.stdout.write(`${sha256(JSON.stringify(await readTree(out)))}\n`);
+    const files = await readTree(out);
+    if (process.env.STATIC_EXPORT_TREE_ENTRIES) {
+      await fs.writeFile(process.env.STATIC_EXPORT_TREE_ENTRIES, `${JSON.stringify(files, null, 2)}\n`);
+    }
+    process.stdout.write(`${sha256(JSON.stringify(files))}\n`);
   } finally {
     await fs.rm(fixture.directory, { recursive: true, force: true });
   }

@@ -98,6 +98,20 @@
     return marks;
   }
 
+  function insideFoldedDetails(element) {
+    let disclosure = element.closest('details:not([open])');
+    while (disclosure) {
+      if (!disclosure.querySelector(':scope > summary')?.contains(element)) return true;
+      disclosure = disclosure.parentElement?.closest('details:not([open])');
+    }
+    return false;
+  }
+
+  function hasVisibleMark(rootNode) {
+    return [...rootNode.querySelectorAll('mark.searchMark')]
+      .some((mark) => !insideFoldedDetails(mark) && mark.getClientRects().length > 0);
+  }
+
   function applyVisible(rootNode, terms) {
     const regex = searchPhraseRegex((terms || []).join(' '), 'g');
     if (!rootNode?.ownerDocument || !regex) return;
@@ -136,7 +150,7 @@
     while (walker.nextNode()) {
       const node = walker.currentNode;
       const parent = node.parentElement;
-      if (!parent || parent.closest(VISIBLE_SKIP)) continue;
+      if (!parent || parent.closest(VISIBLE_SKIP) || insideFoldedDetails(parent)) continue;
       const range = doc.createRange();
       range.selectNodeContents(node);
       if (!range.getClientRects().length) continue;
@@ -168,6 +182,7 @@
     apply,
     applyVisible,
     clear,
+    hasVisibleMark,
     highlightedParts,
     reveal,
     searchCountModel,

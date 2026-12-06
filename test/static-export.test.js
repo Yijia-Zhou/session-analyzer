@@ -10,10 +10,12 @@ const { readTree } = require('../scripts/static-export-tree-hash');
 const { exportStaticSite, parseStaticExportArgs } = require('../src/static-export');
 const { createStaticWriter, HARD_FILE_BYTES } = require('../src/static-export-files');
 const { decodeStaticReference, staticReferenceFromEvent } = require('../src/shared/static-reference');
-const { portableSourcePath, staticBudgetBytes } = require('../src/shared/static-projection');
+const { portableSourcePath, portableStatePayload, staticBudgetBytes } = require('../src/shared/static-projection');
 const { __testOnly: { formatResetTime } } = require('../src/codex');
 const { withFrozenCodexPresentation } = require('../src/frozen-export-context');
 const { readStaticMetadata } = require('../src/shared/static-metadata');
+const { createCodexLegacyRawOwnerBuilder } = require('../src/codex-legacy-raw-owners');
+const { trustedPolicy } = require('../src/legacy-raw-owner-budget');
 
 function optionsFor(fixture, out, overrides) {
   return { source: 'codex', codexHome: fixture.codexHome, repo: fixture.repo, projectPathSemantics: 'posix', out, ...overrides };
@@ -44,6 +46,37 @@ test('static references encode recorded coordinates and reject ambiguous file sp
 test('source-relative folder rules compare a Windows source home case-insensitively', () => {
   assert.equal(portableSourcePath('c:\\users\\alice\\codexhome\\sessions', 'C:\\Users\\Alice\\CodexHome'), 'sessions');
   assert.equal(portableSourcePath('/path/codexhomes/sessions', '/path/codexhome'), '');
+});
+
+test('live Raw index memory accounting does not depend on exporter paths in static state', () => {
+  const state = (accountedBytes) => ({ indexDiagnostics: { legacyRawLookup: { entryCount: 23, accountedBytes } } });
+  const config = { dataVersion: 'version', locales: ['en'], capabilities: { raw: true } };
+  const portable = portableStatePayload(state(872), config, '/one/source');
+  assert.deepEqual(portable, portableStatePayload(state(887), config, 'C:\\Other\\Source'));
+  assert.deepEqual(portable.indexDiagnostics.legacyRawLookup, { entryCount: 23, accountedBytes: null });
+  const capacity = portableStatePayload({ indexDiagnostics: { legacyRawLookup: {
+    limitName: 'payload_bytes', limit: 800, observedLowerBound: 872,
+  } } }, config, '/one/source');
+  assert.deepEqual(capacity.indexDiagnostics.legacyRawLookup, { limitName: 'payload_bytes', limit: 800, observedLowerBound: null });
+});
+
+test('frozen Raw lookup uses equal admission budgets for both separator spellings', async () => {
+  function build(file, options) {
+    return withFrozenCodexPresentation(async () => {
+      const builder = createCodexLegacyRawOwnerBuilder(options);
+      try {
+        await builder.observeSession({ id: 'session', sourceKind: 'codex', sourceFile: file, lineCount: 1,
+          rawEvents: [{ rawId: 'session:raw:1', source: { file, line: 1 } }] });
+        return await builder.finish();
+      } finally {
+        builder.dispose();
+      }
+    });
+  }
+  const result = await build('2026/rollout.jsonl');
+  const policy = trustedPolicy({ payloadBytes: result.accountedBytes });
+  assert.equal(result.status, 'available');
+  assert.deepEqual(await build('2026\\rollout.jsonl', { policy }), result);
 });
 
 test('frozen reset labels use UTC without consulting the day of export', async () => {

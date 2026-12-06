@@ -1,9 +1,18 @@
 'use strict';
 
 const { setImmediate: yieldImmediate } = require('node:timers/promises');
+const { posix } = require('node:path');
 const { normalizeFsPath } = require('./shared/fs-path');
+const { hasFrozenCodexPresentation } = require('./frozen-export-context');
 const { PROFILE, trustedPolicy, createBudget, unavailable } = require('./legacy-raw-owner-budget');
 const { parseRolloutArtifactIdentity } = require('./codex-rollout-history');
+
+function ownerFileKey(file) {
+  if (!file || !hasFrozenCodexPresentation()) return normalizeFsPath(file);
+  // Frozen owner dictionaries use a content-relative namespace. Archive
+  // dependencies remain distinct from records under the sessions root.
+  return posix.resolve('/sessions', String(file).replace(/\\/g, '/'));
+}
 
 function historyRawId(sessionId, file, line) {
   const rolloutId = parseRolloutArtifactIdentity(file)?.rolloutId;
@@ -197,7 +206,7 @@ function* validationSteps(ownerIndex, sessionIds, sessionFacts, policy = PROFILE
   const factCacheBudget = createBudget(policy);
   if (sessionFacts) {
     for (const [id, fact] of sessionFacts) {
-      const file = normalizeFsPath(fact.sourceFile);
+      const file = ownerFileKey(fact.sourceFile);
       const receipt = factCacheBudget.reserve('dictionaryEntry', 1, 0, 'finalizing');
       if (receipt) throw contract('normalized Session facts exceed trusted validation workspace budget');
       const sourceBounds = new Map();
@@ -205,7 +214,7 @@ function* validationSteps(ownerIndex, sessionIds, sessionFacts, policy = PROFILE
         if (!Array.isArray(fact.sourceFileBounds) || fact.sourceFileBounds.length > 4096) throw contract('per-file source facts are unbounded');
         for (const entry of fact.sourceFileBounds) {
           if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string') throw contract('per-file source fact is invalid');
-          const sourceFile = normalizeFsPath(entry[0]);
+          const sourceFile = ownerFileKey(entry[0]);
           if (!sourceFile || sourceBounds.has(sourceFile)) throw contract('per-file source facts have duplicate or empty files');
           const capacity = factCacheBudget.reserve('dictionaryEntry', 1, Buffer.byteLength(sourceFile, 'utf8'), 'finalizing');
           if (capacity) throw contract('per-file source facts exceed trusted validation workspace budget');
@@ -237,7 +246,7 @@ function* validationSteps(ownerIndex, sessionIds, sessionFacts, policy = PROFILE
   let previousFile = null;
   for (const [file, ranges] of files) {
     encodedStringBytes(file, policy, 'file');
-    if (normalizeFsPath(file) !== file || (previousFile !== null && compareCodeUnits(previousFile, file) >= 0)) {
+    if (ownerFileKey(file) !== file || (previousFile !== null && compareCodeUnits(previousFile, file) >= 0)) {
       throw contract('file dictionary is not normalized, sorted and unique');
     }
     if (!ranges.length) throw contract('file must have at least one range');
@@ -384,9 +393,9 @@ function createCodexLegacyRawOwnerBuilder(options = {}) {
     if (!session || typeof session.id !== 'string' || !session.id || session.sourceKind !== 'codex') {
       throw contract('Session identity or source is invalid');
     }
-    const expectedFile = normalizeFsPath(session.sourceFile);
+    const expectedFile = ownerFileKey(session.sourceFile);
     const historySources = session._historyPlan && Array.isArray(session._historySnapshots)
-      ? new Map(session._historySnapshots.map((snapshot) => [normalizeFsPath(snapshot.sourceFile), snapshot.acceptedBytes])) : null;
+      ? new Map(session._historySnapshots.map((snapshot) => [ownerFileKey(snapshot.sourceFile), snapshot.acceptedBytes])) : null;
     if (!expectedFile) throw contract('Session source file is invalid');
     const provisionalSessionId = provisionalSessionIdFromFile(session.sourceFile);
     const finalRawPrefix = `${session.id}:raw:`;
@@ -408,7 +417,7 @@ function createCodexLegacyRawOwnerBuilder(options = {}) {
       }
       const rawFile = raw?.source?.file || '';
       const file = rawFile === session.sourceFile || rawFile === expectedFile
-        ? expectedFile : normalizeFsPath(rawFile);
+        ? expectedFile : ownerFileKey(rawFile);
       const line = raw?.source?.line;
       if (!file || !Number.isSafeInteger(line) || line < 1) continue;
       // This check remains active after capacity is exhausted.
@@ -677,7 +686,7 @@ function resolveCodexV2(index, file, line) {
   if (typeof file !== 'string' || !file || !Number.isSafeInteger(line) || line < 1) return null;
   const payload = index?.legacyRawOwners?.payload;
   if (!payload || !Array.isArray(payload.files)) return null;
-  const normalized = normalizeFsPath(file);
+  const normalized = ownerFileKey(file);
   let low = 0;
   let high = payload.files.length;
   while (low < high) {
@@ -699,8 +708,8 @@ function resolveCodexV2(index, file, line) {
   const sessionId = payload.sessionIds[ranges[low][2]];
   const indexedSession = index.sessionsById.get(sessionId);
   const history = indexedSession?.materializationDescriptor?.payload?.kind === 'rollout-history-v1';
-  const historySnapshot = history && indexedSession.materializationDescriptor.payload.historySnapshots.find((snapshot) => normalizeFsPath(snapshot.sourceFile) === normalized);
-  if (!indexedSession || (history ? !historySnapshot : normalizeFsPath(indexedSession.sourceFile) !== normalized)) {
+  const historySnapshot = history && indexedSession.materializationDescriptor.payload.historySnapshots.find((snapshot) => ownerFileKey(snapshot.sourceFile) === normalized);
+  if (!indexedSession || (history ? !historySnapshot : ownerFileKey(indexedSession.sourceFile) !== normalized)) {
     throw contract('lookup file does not match indexed Session');
   }
   return { sessionId, rawIdHint: history ? historyRawId(sessionId, normalized, line) : `${sessionId}:raw:${line}`, line };

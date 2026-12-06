@@ -146,6 +146,9 @@ for (const mode of ['server', 'static']) {
     const foldedOpen = await invoke(page, 'openEvent', { ...folded, q: 'folded-b4-output-needle', permalink: undefined });
     assert.equal(foldedOpen.highlight, 'not-rendered');
     await assertSelected(page, folded.eventId);
+    const trace = page.locator('#detail .codeModeTrace').filter({ hasText: 'folded-b4-output-needle' });
+    assert.equal(await trace.getAttribute('open'), null);
+    assert.equal(await trace.locator('mark.searchMark').count(), 0);
     const missing = await invoke(page, 'openEvent', { permalink: folded.permalink, q: 'a completely absent word' });
     assert.equal(missing.highlight, 'no-hit');
     await assertSelected(page, folded.eventId);

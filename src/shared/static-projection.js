@@ -53,12 +53,20 @@ function portableStatePayload(payload, config, sourceHome, rules) {
     ...payload.sourceDiagnostics,
     samples: payload.sourceDiagnostics.samples.map(({ code, path }) => ({ code, path: portableSourcePath(path, sourceHome), message: '' })),
   };
+  const legacyRawLookup = payload.indexDiagnostics?.legacyRawLookup;
+  const physicalAccounting = {};
+  if (legacyRawLookup && Object.hasOwn(legacyRawLookup, 'accountedBytes')) physicalAccounting.accountedBytes = null;
+  if (['build_accounted_bytes', 'payload_bytes'].includes(legacyRawLookup?.limitName)) physicalAccounting.observedLowerBound = null;
+  const indexDiagnostics = legacyRawLookup
+    ? { ...payload.indexDiagnostics, legacyRawLookup: { ...legacyRawLookup, ...physicalAccounting } }
+    : payload.indexDiagnostics;
   return {
     ...payload,
     ...homes,
     ...otherLocalValues,
     sourceConfigs,
     sourceDiagnostics,
+    indexDiagnostics,
     projectPathPolicyId: config.dataVersion,
     generatedAt: null,
     buildMs: 0,

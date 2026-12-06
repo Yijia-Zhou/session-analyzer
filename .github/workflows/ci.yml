@@ -100,13 +100,17 @@ jobs:
       - name: Hash a synthetic static export
         if: matrix.node == 24
         shell: bash
+        env:
+          STATIC_EXPORT_TREE_ENTRIES: static-export-tree.json
         run: node scripts/static-export-tree-hash.js > static-export-tree.sha256
       - name: Upload static export digest
         if: matrix.node == 24
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: static-export-${{ matrix.os }}
-          path: static-export-tree.sha256
+          path: |
+            static-export-tree.sha256
+            static-export-tree.json
           if-no-files-found: error
           retention-days: 7
           overwrite: true
@@ -226,7 +230,11 @@ jobs:
           path: static-export-windows
       - name: Compare static export bytes across platforms
         if: needs.node.result == 'success'
-        run: diff -u static-export-linux/static-export-tree.sha256 static-export-windows/static-export-tree.sha256
+        run: |
+          if ! diff -u static-export-linux/static-export-tree.sha256 static-export-windows/static-export-tree.sha256; then
+            diff -u static-export-linux/static-export-tree.json static-export-windows/static-export-tree.json | head -n 100 || true
+            exit 1
+          fi
       - name: Require expected CI jobs to succeed
         env:
           EVENT_NAME: ${{ github.event_name }}
