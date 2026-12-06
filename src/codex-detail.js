@@ -1223,7 +1223,8 @@ function createCodexDetailBuilder(deps) {
     if (layer === 'raw') {
       const raw = session.rawEvents.find((candidate) => candidate.rawId === eventId);
       if (!raw) return null;
-      const relatedLogical = session.logicalEvents.find((event) => rawMatchesEvent(raw, event));
+      const relatedLogical = options.rawOwners ? options.rawOwners.get(raw.rawId)?.[0]
+        : session.logicalEvents.find((event) => rawMatchesEvent(raw, event));
       const sections = filterDetailSections(extractRawSections(raw, relatedLogical, session, options));
       for (const section of sections) {
         if (section.type === 'raw_json') section.expanded = true;

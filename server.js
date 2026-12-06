@@ -1626,6 +1626,10 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 }
 
 async function main() {
+  if (process.argv[2] === 'export-static') {
+    process.exitCode = await require('./src/static-export').runStaticExportCli(process.argv.slice(3));
+    return;
+  }
   if (process.argv[2] === 'history') {
     process.exitCode = await require('./src/history-cli').runHistoryCli(process.argv.slice(3));
     return;

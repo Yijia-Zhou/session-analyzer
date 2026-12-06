@@ -1,24 +1,15 @@
 'use strict';
 
 const { isExecCall } = require('./codex-code-mode');
-const {
-  knownCodeModeToolNames,
-  projectDeclaredCodeModeCalls,
-} = require('./codex-code-mode-declared');
+const { comparePresentationText } = require('./frozen-export-context');
+const { projectDeclaredCodeModeCalls } = require('./codex-code-mode-declared');
+const { CODE_MODE_SCRIPT_OPERATION_KIND, normalizeCodeModeRequest } = require('./shared/codex-search-filters');
 const {
   CODE_MODE_REQUEST_EVIDENCE: CODE_MODE_REQUEST_EVIDENCE_VALUES,
 } = require('./shared/code-mode-presentation-contract');
 
 const CODE_MODE_OPERATION_KIND = 'code_mode_operation';
-const CODE_MODE_SCRIPT_OPERATION_KIND = 'code_mode_script_operation';
 const CODE_MODE_REQUEST_EVIDENCE = CODE_MODE_REQUEST_EVIDENCE_VALUES.DECLARED_SOURCE;
-const CODE_MODE_REQUEST_PATTERN = /^[a-z][a-z0-9_]*$/;
-const KNOWN_CODE_MODE_REQUESTS = new Set(knownCodeModeToolNames());
-
-function normalizeCodeModeRequest(value) {
-  const request = String(value || '').trim();
-  return CODE_MODE_REQUEST_PATTERN.test(request) && KNOWN_CODE_MODE_REQUESTS.has(request) ? request : '';
-}
 
 function codeModeExecPhase(event = {}) {
   const eventId = String(event.id || '');
@@ -179,7 +170,8 @@ function codeModeRequestCatalog(sessions, options = {}) {
       count,
       evidence: CODE_MODE_REQUEST_EVIDENCE,
     }))
-    .sort((left, right) => left.label.localeCompare(right.label) || left.value.localeCompare(right.value));
+    .sort((left, right) => comparePresentationText(left.label, right.label)
+      || comparePresentationText(left.value, right.value));
 }
 
 module.exports = {

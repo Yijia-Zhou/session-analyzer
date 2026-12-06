@@ -166,8 +166,7 @@ function rawMatchesEvent(raw, event) {
   return event.rawRefs.some((ref) => ref.rawId === raw.rawId);
 }
 
-function rawEventsForLogicalEvent(session, event) {
-  const byId = new Map(session.rawEvents.map((raw) => [raw.rawId, raw]));
+function rawEventsForLogicalEvent(session, event, byId = new Map(session.rawEvents.map((raw) => [raw.rawId, raw]))) {
   return event.rawRefs.map((ref) => byId.get(ref.rawId)).filter(Boolean);
 }
 

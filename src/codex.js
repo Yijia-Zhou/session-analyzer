@@ -14,6 +14,7 @@ const { backgroundTerminalLabel, compactBackgroundTerminalSections, terminalOutc
 const { terminalSourceEvidence, parseTerminalReceipt, parseNativeCommandOutput, nativeExecCommandArguments, buildTerminalContinuations, backgroundTerminalFactsForEvent } = require('./codex-terminal-continuations');
 
 const fs = require('node:fs');
+const { hasFrozenCodexPresentation, comparePresentationText } = require('./frozen-export-context');
 const { isUtf8 } = require('node:buffer');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
@@ -603,7 +604,7 @@ function collectTokenUsageEntries(payload) {
     const aOrder = TOKEN_USAGE_ORDER.indexOf(a.field);
     const bOrder = TOKEN_USAGE_ORDER.indexOf(b.field);
     if (aOrder !== -1 || bOrder !== -1) return (aOrder === -1 ? 999 : aOrder) - (bOrder === -1 ? 999 : bOrder);
-    return a.key.localeCompare(b.key);
+    return comparePresentationText(a.key, b.key);
   });
 }
 
@@ -632,6 +633,12 @@ function formatPercentValue(value) {
 function formatResetTime(value, now = new Date()) {
   if (value == null || value === '') return '';
   const source = typeof value === 'number' ? (value < 10000000000 ? value * 1000 : value) : value;
+  if (hasFrozenCodexPresentation()) {
+    if (typeof source === 'string' && !/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?$/.test(source)) return String(value);
+    const local = typeof source === 'string' && /T/.test(source) && !/(?:Z|[+-]\d\d:?\d\d)$/.test(source);
+    const stable = new Date(local ? `${source}Z` : source);
+    return Number.isNaN(stable.getTime()) ? String(value) : stable.toISOString();
+  }
   const date = new Date(source);
   if (Number.isNaN(date.getTime())) return String(value);
   const sameYear = date.getFullYear() === now.getFullYear();
@@ -728,7 +735,7 @@ function collectUsageLimitItems(payload) {
     const aOrder = USAGE_LIMIT_ORDER.indexOf(a.kind);
     const bOrder = USAGE_LIMIT_ORDER.indexOf(b.kind);
     if (aOrder !== -1 || bOrder !== -1) return (aOrder === -1 ? 999 : aOrder) - (bOrder === -1 ? 999 : bOrder);
-    return a.label.localeCompare(b.label);
+    return comparePresentationText(a.label, b.label);
   });
 }
 
@@ -4882,7 +4889,8 @@ function countBy(items, fn) {
 
 function eventKindOptionsFromCounts(counts, locale = i18n.DEFAULT_LOCALE, labelFn = eventKindLabel, matchFields = new Map()) {
   return [...counts.entries()]
-    .sort((a, b) => labelFn(a[0], locale).localeCompare(labelFn(b[0], locale)) || a[0].localeCompare(b[0]))
+    .sort((a, b) => comparePresentationText(labelFn(a[0], locale), labelFn(b[0], locale))
+      || comparePresentationText(a[0], b[0]))
     .map(([value, count]) => ({
       value,
       label: labelFn(value, locale),
@@ -6594,7 +6602,8 @@ function createCodexCatalogAccumulator() {
         count,
         evidence: 'declared_source',
       }))
-      .sort((left, right) => left.label.localeCompare(right.label) || left.value.localeCompare(right.value)),
+      .sort((left, right) => comparePresentationText(left.label, right.label)
+        || comparePresentationText(left.value, right.value)),
   });
   return Object.freeze({ addSession, finish });
 }
@@ -8561,13 +8570,57 @@ async function readIndexedCodexSourceRowsUncoordinated(index, session, raws, opt
   return result;
 }
 
+const FROZEN_EXPORT_ROWS = Symbol('verified frozen export rows');
+
+function frozenCodexDetailLookup(index, session, options) {
+  const frozen = options[FROZEN_EXPORT_ROWS];
+  return frozen?.index === index && frozen.session === session ? frozen : null;
+}
+
 async function readIndexedCodexSourceRows(index, session, raws, options = {}) {
+  const frozen = frozenCodexDetailLookup(index, session, options);
+  if (frozen) {
+    const selected = new Map();
+    for (const raw of raws) {
+      throwIfAborted(options.signal);
+      const row = frozen.rows.get(raw.rawId);
+      if (!row) throw indexedSourceStaleError();
+      // Detail hydration externalizes attachments in place.
+      if (!options.verifyOnly) selected.set(raw.rawId, { ...row, parsed: structuredClone(row.parsed) });
+    }
+    return options.verifyOnly ? new Set(raws.map((raw) => raw.rawId)) : selected;
+  }
   if (options[CODEX_HYDRATION_SLOT_OWNED]) {
     return readIndexedCodexSourceRowsUncoordinated(index, session, raws, options);
   }
   return withCodexHydrationSlot(index, options.signal, () => (
     readIndexedCodexSourceRowsUncoordinated(index, session, raws, options)
   ));
+}
+
+async function withFrozenCodexSourceRows(index, session, visit) {
+  const rows = await readIndexedCodexSourceRows(index, session, session.rawEvents, { verifyAcceptedPrefix: true });
+  const rawById = new Map();
+  const rawOwners = new Map();
+  const logicalByLayer = new Map();
+  const logicalById = new Map();
+  const targetLayers = new Map();
+  const addTarget = (id, layer) => targetLayers.set(id, targetLayers.has(id) ? null : layer);
+  for (const event of session.logicalEvents) {
+    if (!logicalByLayer.has(event.layer)) logicalByLayer.set(event.layer, new Map());
+    logicalByLayer.get(event.layer).set(event.id, event);
+    if (!logicalById.has(event.id)) logicalById.set(event.id, event);
+    addTarget(event.id, event.layer);
+    for (const rawId of new Set(event.rawRefs.map((ref) => ref.rawId))) {
+      if (!rawOwners.has(rawId)) rawOwners.set(rawId, []);
+      rawOwners.get(rawId).push(event);
+    }
+  }
+  for (const raw of session.rawEvents) {
+    rawById.set(raw.rawId, raw);
+    addTarget(raw.rawId, 'raw');
+  }
+  return visit(rows, { [FROZEN_EXPORT_ROWS]: { index, session, rows, rawById, rawOwners, logicalByLayer, logicalById, targetLayers } });
 }
 
 async function hydrateCodexRawEvents(index, session, raws, options = {}) {
@@ -8623,23 +8676,27 @@ async function verifyCodexTurnLineageSnapshot(index, session, references = [], o
 
 async function buildHydratedEventDetail(index, session, eventId, layer = 'main', options = {}) {
   return withCodexHydrationSlot(index, options.signal, async () => {
+    const frozen = frozenCodexDetailLookup(index, session, options);
     let raws;
     if (layer === 'raw') {
-      const raw = session.rawEvents.find((candidate) => candidate.rawId === eventId);
+      const raw = frozen ? frozen.rawById.get(eventId) : session.rawEvents.find((candidate) => candidate.rawId === eventId);
       if (!raw) return null;
       raws = [raw];
     } else {
-      const logical = session.logicalEvents.find((candidate) => candidate.id === eventId && candidate.layer === layer);
+      const logical = frozen ? frozen.logicalByLayer.get(layer)?.get(eventId)
+        : session.logicalEvents.find((candidate) => candidate.id === eventId && candidate.layer === layer);
       if (!logical) return null;
-      raws = rawEventsForLogicalEvent(session, logical);
+      raws = rawEventsForLogicalEvent(session, logical, frozen?.rawById);
     }
     const hydratedRaws = await hydrateCodexRawEvents(index, session, raws, {
       ...options,
       [CODEX_HYDRATION_SLOT_OWNED]: true,
     });
     throwIfAborted(options.signal);
-    const historyReference = resolveHistoryReference(session, session.logicalEvents.find((event) => event.id === eventId));
-    return buildEventDetail({ ...session, rawEvents: hydratedRaws }, eventId, layer, { ...options, referenceSession: session, historyReference, historyOwnerId: historyOwner(session) });
+    const historyReference = resolveHistoryReference(session, frozen ? frozen.logicalById.get(eventId)
+      : session.logicalEvents.find((event) => event.id === eventId));
+    return buildEventDetail({ ...session, rawEvents: hydratedRaws }, eventId, layer, { ...options, referenceSession: session,
+      historyReference, historyOwnerId: historyOwner(session), rawOwners: frozen?.rawOwners });
   });
 }
 
@@ -8839,6 +8896,8 @@ module.exports = {
   resolveIndexedCodexLegacyRaw,
   readIndexedCodexRawRecord,
   readIndexedCodexSourceRows,
+  withFrozenCodexSourceRows,
+  frozenCodexDetailLookup,
   readRawLine,
   sourceLineDigest,
   normalizeFsPath,

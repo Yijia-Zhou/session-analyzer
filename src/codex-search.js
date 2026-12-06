@@ -3,6 +3,7 @@
 // Compatibility factory for existing Codex-internal tests and callers. The
 // query implementation lives in the source-neutral session-query module.
 const { createSessionQuery } = require('./session-query');
+const { codexSearchPresentationMatches, hasCodexSearchPresentationFilter, normalizeCodexSearchFilters } = require('./shared/codex-search-filters');
 
 function createCodexSearch(deps = {}) {
   const query = createSessionQuery({
@@ -20,23 +21,7 @@ function createCodexSearch(deps = {}) {
     sanitizeLogicalEventDto: deps.sanitizeLogicalEventDto,
     presentation: {
       normalizeFilters(filters, requestParams) {
-        const normalized = { ...filters };
-        const sourcePresentation = { ...(normalized.sourcePresentation || {}) };
-        const fromRequest = typeof requestParams?.get === 'function';
-        const requestValue = fromRequest ? requestParams.get('codeModeRequest') : normalized.codeModeRequest;
-        const codeModeRequest = deps.normalizeCodeModeRequest?.(requestValue) || '';
-        if (Object.hasOwn(normalized, 'codeModeRequest')) delete normalized.codeModeRequest;
-        if (deps.codeModeScriptOperationKind && normalized.kind === deps.codeModeScriptOperationKind) {
-          normalized.kind = '';
-          sourcePresentation.scriptOperation = true;
-        }
-        if (codeModeRequest) {
-          sourcePresentation.request = codeModeRequest;
-        } else if (!fromRequest && String(requestValue || '').trim()) {
-          sourcePresentation.requestSpecified = true;
-        }
-        normalized.sourcePresentation = sourcePresentation;
-        return normalized;
+        return normalizeCodexSearchFilters(filters, requestParams, deps);
       },
       matchesEvent(event, filters, session) {
         const sourcePresentation = filters.sourcePresentation || {};
@@ -51,14 +36,7 @@ function createCodexSearch(deps = {}) {
         }
         return true;
       },
-      hasActiveFilter(filters) {
-        const sourcePresentation = filters.sourcePresentation || {};
-        return Boolean(
-          sourcePresentation.scriptOperation
-          || sourcePresentation.request
-          || sourcePresentation.requestSpecified,
-        );
-      },
+      hasActiveFilter: hasCodexSearchPresentationFilter,
       contextMap: deps.codeModePresentationContextMap,
       factsForEvent(session, eventId, event) {
         const codeMode = deps.codeModePresentationFactsForEvent?.(session, eventId, event);
@@ -85,14 +63,7 @@ function createCodexSearch(deps = {}) {
           requestEvidence: declaredRequestNames.length ? fact?.requestEvidence || '' : '',
         };
       },
-      matchesProjectRow(presentationFact, filters) {
-        const sourcePresentation = filters.sourcePresentation || {};
-        if (sourcePresentation.scriptOperation && !presentationFact?.scriptOperation) return false;
-        if (sourcePresentation.requestSpecified) return false;
-        if (sourcePresentation.request
-            && !presentationFact?.declaredRequestNames?.includes(sourcePresentation.request)) return false;
-        return true;
-      },
+      matchesProjectRow: codexSearchPresentationMatches,
       facets(sessions, options = {}) {
         const label = (value) => deps.codeModeRequestLabel?.(value, options.locale) || value;
         return deps.codeModeRequestCatalog?.(sessions, { label }) || [];
@@ -125,6 +96,10 @@ function createCodexSearch(deps = {}) {
     },
     async getTimelineAsync(...args) {
       return presentTimeline(await query.getTimelineAsync(...args));
+    },
+    snapshotStaticTimeline(...args) {
+      const { timeline, rows } = query.snapshotStaticTimeline(...args);
+      return { timeline: presentTimeline(timeline), rows };
     },
   };
 }

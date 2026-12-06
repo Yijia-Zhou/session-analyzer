@@ -581,6 +581,18 @@ For Codex subagents carrying a validated explicit inherited-history ordinal boun
 - Code Mode JavaScript with branches, loops, concurrency, dynamic tool selection, or ambiguous output ordering; Nested Tool Projections must use `none` or raw fallback rather than a bounded result association. / 包含分支、循环、并发、动态工具选择或歧义输出顺序的 Code Mode JavaScript；嵌套工具投影必须使用 `none` 或 raw fallback，不得使用 bounded 结果关联。
 - Long Main results where the loaded prefix contains hundreds or thousands of events, most activity is tool-like, markers are subpixel at Fit, a selected event is inside a closed Tool Activity Group, or a later page extends the final adjacent group. / Main result 很长，loaded prefix 包含数百或数千 event、大部分活动为 tool-like、Fit 下 marker 小于一个像素、selected event 位于关闭的工具活动组内，或后续 page 扩展最后一个相邻 group。
 
+## Static export / 静态导出
+
+A publisher can share a frozen Codex source directory as a self-contained, read-only research trace site. Use `session-analyzer export-static --source codex --codex-home <directory> --repo <recorded-project-root> --out <directory>` after building the browser assets in a source checkout. The recorded root can use POSIX semantics on Windows. Host the exported directory over HTTP, including under a subpath. / 发布者可将冻结的 Codex 来源目录分享为自包含只读研究轨迹站点。从源码构建浏览器资产后运行所列导出命令。Windows 可按 POSIX 语义选择日志中记录的项目根。导出目录使用 HTTP 托管，支持子路径。
+
+The site supports the fixed-scope Session list, Timeline, search, details, file activity, image previews, turn lineage and Raw inspection. English and Simplified Chinese are included by default. `--no-raw` removes the Raw Record routes and their dedicated files. Displayed details and searchable text are still public, so redaction belongs in the input pack. Source selection, project switching and reindexing are unavailable on the site. / 站点提供固定范围的会话列表、时间线、搜索、详情、文件活动、图片预览、Turn 关系与原始记录检查。默认含英文与简体中文。`--no-raw` 移除原始记录路由及专用文件，仍公开可显示详情与搜索文本，发布前须处理输入包的脱敏。站点不提供来源选择、项目切换或重建索引。
+
+On-site event links use the recorded JSONL location and open after a refresh or a move to another HTTP subpath. A legacy local `er2` reference can show a Session fallback when its session is known. / 站内事件链接以日志记录的 JSONL 位置为锚，刷新或迁至其他 HTTP 子路径后可打开。现有本地 `er2` 引用在会话可识别时可回退到该会话。
+
+`globalThis.sessionAnalyzer` provides versioned JSON reads and current-tab navigation in both viewer modes. `searchEvents` returns paginated event matches across sessions. `readAround` reads an unfiltered event window with independent continuations. `openEvent` opens an event and reports its highlight state. `showSearch` applies the current UI's supported filters, reports the total matching events and returns a shareable search state. / 两种查看模式均提供 `globalThis.sessionAnalyzer` 版本化 JSON 读取和当前标签页导航接口。`searchEvents` 跨会话分页返回事件命中。`readAround` 可按独立游标续读未筛选的事件窗口。`openEvent` 打开事件并报告高亮状态。`showSearch` 应用现有界面支持的筛选、报告命中事件数并返回可分享的搜索状态。
+
+The format reserves separate capabilities for a non-JavaScript text surface and for publisher-supplied translations and annotations. Those capabilities and CLI switches are enabled in later phases. / 格式为无需 JavaScript 的文本入口以及发布者提供的翻译、注释预留独立能力，后续阶段启用对应能力与命令参数。[Design / 设计](../design-docs/static-export.md)
+
 ## Metrics / 指标
 
 - Adoption: number of repository sessions loaded and revisited locally / 采用度：本地加载和再次访问的仓库会话数量

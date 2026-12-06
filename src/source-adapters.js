@@ -1211,20 +1211,21 @@ async function buildEventDetailForSessionOwned(index, session, eventId, layer, o
   const indexKind = requireExplicitSourceKind(index?.sourceKind, 'index');
   const sessionSourceKind = validateCanonicalSessionShape(session, indexKind);
   const requestedLayer = layer === undefined ? 'main' : layer;
+  const frozen = indexKind === SOURCE_KIND.CODEX ? codex.frozenCodexDetailLookup(index, session, options) : null;
   let selectedLogicalEvent = null;
   let rawById;
   if (requestedLayer === 'raw') {
-    const raw = session.rawEvents.find((candidate) => candidate.rawId === eventId);
+    const raw = frozen ? frozen.rawById.get(eventId) : session.rawEvents.find((candidate) => candidate.rawId === eventId);
     if (!raw) return null;
     validateCanonicalRawEventShape(raw, sessionSourceKind);
   } else {
-    const event = session.logicalEvents.find((candidate) => (
+    const event = frozen ? frozen.logicalByLayer.get(requestedLayer)?.get(eventId) : session.logicalEvents.find((candidate) => (
       candidate.id === eventId && candidate.layer === requestedLayer
     ));
     if (!event) return null;
     selectedLogicalEvent = event;
     validateCanonicalLogicalEventShape(event, sessionSourceKind);
-    rawById = validateLogicalEventRawReferences(session, event, sessionSourceKind);
+    rawById = validateLogicalEventRawReferences(session, event, sessionSourceKind, frozen?.rawById);
   }
   const adapter = adapterForSession(session);
   if (adapter.kind !== indexKind) {
@@ -1237,7 +1238,7 @@ async function buildEventDetailForSessionOwned(index, session, eventId, layer, o
       ? codex.buildFoldedCodeModePresentation(index, session, selectedLogicalEvent, rawById, options) : null;
   }
   const detail = await adapter.buildEventDetail(index, session, eventId, layer, options);
-  if (requestedLayer === 'raw') return detailNavigation(session, detail, options.locale);
+  if (requestedLayer === 'raw') return detailNavigation(session, detail, options.locale, frozen);
 
   const attempts = indexKind === SOURCE_KIND.CODEX && detail ? deferToolAttemptSections(detail) : null;
   const conformed = conformStructuredLogicalDetail(attempts?.body || detail, selectedLogicalEvent);
@@ -1255,7 +1256,7 @@ async function buildEventDetailForSessionOwned(index, session, eventId, layer, o
       configurationEvidenceReferences(index, session.id, eventId), options);
     inspected = { ...inspected, inspectorSections: [configuration, ...inspected.inspectorSections] };
   }
-  const linked = detailNavigation(session, inspected, options.locale);
+  const linked = detailNavigation(session, inspected, options.locale, frozen);
   const result = attempts ? attempts.restore(linked) : linked;
   validateStructuredLogicalDetailDto(result);
   return result;
@@ -1268,8 +1269,7 @@ function conformStructuredLogicalDetail(detail, selectedLogicalEvent) {
   return sanitized;
 }
 
-function validateLogicalEventRawReferences(session, event, expectedSourceKind) {
-  const rawById = new Map(session.rawEvents.map((raw) => [raw.rawId, raw]));
+function validateLogicalEventRawReferences(session, event, expectedSourceKind, rawById = new Map(session.rawEvents.map((raw) => [raw.rawId, raw]))) {
   for (const reference of event.rawRefs) {
     const raw = rawById.get(reference.rawId);
     if (!raw) {

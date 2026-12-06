@@ -1,0 +1,144 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const { test } = require('node:test');
+const { createStaticExportFixture } = require('../scripts/static-export-fixture');
+const { readTree } = require('../scripts/static-export-tree-hash');
+const { exportStaticSite, parseStaticExportArgs } = require('../src/static-export');
+const { createStaticWriter, HARD_FILE_BYTES } = require('../src/static-export-files');
+const { decodeStaticReference, staticReferenceFromEvent } = require('../src/shared/static-reference');
+const { portableSourcePath, staticBudgetBytes } = require('../src/shared/static-projection');
+const { __testOnly: { formatResetTime } } = require('../src/codex');
+const { withFrozenCodexPresentation } = require('../src/frozen-export-context');
+const { readStaticMetadata } = require('../src/shared/static-metadata');
+
+function optionsFor(fixture, out, overrides) {
+  return { source: 'codex', codexHome: fixture.codexHome, repo: fixture.repo, projectPathSemantics: 'posix', out, ...overrides };
+}
+
+test('CLI distinguishes frozen source paths, explicit scope and output options', () => {
+  const values = ['--source', 'codex', '--codex-home', 'C:\\frozen-codex', '--repo', '/synthetic/source', '--out', './export'];
+  const options = parseStaticExportArgs([...values, '--project-path-semantics', 'posix', '--no-raw', '--force', '--locales', 'zh-CN']);
+  assert.equal(options.codexHome, 'C:\\frozen-codex');
+  assert.equal(options.repo, '/synthetic/source');
+  assert.deepEqual(options.locales, ['zh-CN']);
+  assert.equal(options.raw, false);
+  assert.equal(options.force, true);
+  assert.throws(() => parseStaticExportArgs([...values, '--overlay', './overlay']), /Unknown option/);
+  assert.throws(() => parseStaticExportArgs([...values, '--max-file-bytes', String(HARD_FILE_BYTES + 1)]), /positive integer/);
+});
+
+test('static references encode recorded coordinates and reject ambiguous file spellings', () => {
+  const event = { id: 'generated-event-id', layer: 'main', kind: 'message', subtype: 'user',
+    sourceLocator: { type: 'jsonl_line', file: '源/rollout.jsonl', line: 5 } };
+  const reference = staticReferenceFromEvent('session-id', event);
+  assert.equal(staticReferenceFromEvent('session-id', { ...event, id: 'changed', kind: 'message_subtype' }), reference);
+  assert.deepEqual(decodeStaticReference(reference), { sessionId: 'session-id', layer: 'main', file: '源/rollout.jsonl', line: 5 });
+  assert.equal(staticReferenceFromEvent('session-id', { ...event, sourceLocator: { ...event.sourceLocator, file: '../../tmp/unsafe' } }), '');
+  assert.equal(decodeStaticReference('sf1.is.not.an.anchor'), null);
+});
+
+test('source-relative folder rules compare a Windows source home case-insensitively', () => {
+  assert.equal(portableSourcePath('c:\\users\\alice\\codexhome\\sessions', 'C:\\Users\\Alice\\CodexHome'), 'sessions');
+  assert.equal(portableSourcePath('/path/codexhomes/sessions', '/path/codexhome'), '');
+});
+
+test('frozen reset labels use UTC without consulting the day of export', async () => {
+  const value = '2030-01-02T03:04:05';
+  const reset = await withFrozenCodexPresentation(async () => {
+    await Promise.resolve();
+    return [formatResetTime(value, new Date('2030-01-02')), formatResetTime(value, new Date('2030-01-03'))];
+  });
+  assert.deepEqual(reset, ['2030-01-02T03:04:05.000Z', '2030-01-02T03:04:05.000Z']);
+});
+
+test('readAround byte budget excludes physical image URL spelling', () => {
+  const event = (src) => ({ id: 'recorded-event', detail: { images: [{ src, mimeType: 'image/png' }] } });
+  assert.equal(staticBudgetBytes(event('/api/sessions/s/events/e/image-previews/p')),
+    staticBudgetBytes(event(`./data/${'a'.repeat(64)}/img/01.png`)));
+});
+
+test('export is reproducible after relocation and never publishes the exporter home', async (t) => {
+  const fixture = await createStaticExportFixture();
+  t.after(() => fs.rm(fixture.directory, { recursive: true, force: true }));
+  const before = path.join(fixture.directory, 'original-site');
+  const after = path.join(fixture.directory, 'new-site');
+  const relocated = path.join(fixture.directory, 'host-specific-sentinel');
+  await fs.cp(fixture.codexHome, relocated, { recursive: true });
+  const original = await exportStaticSite(optionsFor(fixture, before));
+  const moved = await exportStaticSite(optionsFor(fixture, after, { codexHome: relocated }));
+  assert.deepEqual(original, moved);
+  const beforeFiles = await readTree(before);
+  assert.deepEqual(beforeFiles, await readTree(after));
+  assert.equal(original.fileCount, beforeFiles.length);
+  assert.equal(original.totalBytes, beforeFiles.reduce((total, entry) => total + entry.bytes, 0));
+  const versionDir = `data/${original.dataVersion}/`;
+  const manifest = JSON.parse(await fs.readFile(path.join(before, versionDir, 'manifest.json'), 'utf8'));
+  assert.deepEqual(manifest.files, beforeFiles.filter((entry) => entry.path.startsWith(versionDir) && entry.path !== `${versionDir}manifest.json`)
+    .map((entry) => ({ ...entry, path: entry.path.slice(versionDir.length) })));
+  const paths = new Set();
+  for (const { path: file } of beforeFiles) {
+    assert.ok(file.length <= 150);
+    assert.doesNotMatch(file, /[<>:"\\|?*]/);
+    assert.ok(!paths.has(file.toLowerCase()));
+    paths.add(file.toLowerCase());
+    assert.ok(file.split('/').every((segment) => !/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(segment)));
+    const contents = await fs.readFile(path.join(after, file));
+    assert.ok(!contents.includes('host-specific-sentinel'), file);
+    if (file !== 'assets/app.js') assert.ok(!contents.includes(os.homedir()), file);
+  }
+});
+
+test('export replacement guards source data and a failed rebuild preserves an existing site', async (t) => {
+  const fixture = await createStaticExportFixture();
+  t.after(() => fs.rm(fixture.directory, { recursive: true, force: true }));
+  const out = path.join(fixture.directory, 'site');
+  await fs.mkdir(out);
+  const existing = path.join(out, 'keep.txt');
+  await fs.writeFile(existing, 'user data');
+  await assert.rejects(exportStaticSite(optionsFor(fixture, out, { force: true })), /previous Session Analyzer export/);
+  assert.equal(await fs.readFile(existing, 'utf8'), 'user data');
+  await assert.rejects(exportStaticSite(optionsFor(fixture, path.join(fixture.codexHome, 'site'), { force: true })), /protected directory/);
+  await assert.rejects(exportStaticSite(optionsFor(fixture, fixture.directory, { force: true })), /protected directory/);
+  await fs.unlink(existing);
+  const first = await exportStaticSite(optionsFor(fixture, out));
+  const beforeFailure = await readTree(out);
+  await assert.rejects(exportStaticSite(optionsFor(fixture, out, { force: true, repo: '/no-matching-project' })), /No sessions matched/);
+  assert.deepEqual(await readTree(out), beforeFailure);
+  const second = await exportStaticSite(optionsFor(fixture, out, { force: true, raw: false, locales: ['zh-CN'], title: 'Scoped traces', maxFileBytes: 40_000 }));
+  assert.notEqual(second.dataVersion, first.dataVersion);
+  const files = await readTree(out);
+  assert.ok(files.every((file) => !file.path.includes(`/${first.dataVersion}/`) && !/\/s\/[^/]+\/raw\//.test(file.path)));
+  assert.ok(second.warnings.some((entry) => entry.code === 'FILE_ABOVE_CHUNK_TARGET'));
+  assert.match(await fs.readFile(path.join(out, 'index.html'), 'utf8'), /<title>Scoped traces<\/title>/);
+});
+
+test('chunk writer admits an oversized record as one file and rejects a hard-limit record', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'static-chunk-test-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const writer = createStaticWriter(root, 'data/version', 64);
+  const chunks = await writer.blocks('rows', [{ text: 'a' }, { text: 'x'.repeat(80) }, { text: 'b' }], 'events');
+  assert.equal(chunks.length, 3);
+  assert.equal(writer.warnings.length, 1);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(root, 'data/version', chunks[1]), 'utf8')), [{ text: 'x'.repeat(80) }]);
+  await assert.rejects(writer.write('large.json', Buffer.alloc(HARD_FILE_BYTES + 1), 'events', { unit: 'synthetic record' }),
+    /synthetic record.*above/);
+  await assert.rejects(fs.stat(path.join(root, 'data/version/large.json')), { code: 'ENOENT' });
+});
+
+test('splittable nested metadata fits the byte target and reads back unchanged', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'static-metadata-test-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const dataRoot = 'data/version';
+  const writer = createStaticWriter(root, dataRoot, 1024);
+  const sessions = Array.from({ length: 100 }, (_, index) => ({ id: `session-${index}`, title: `会话 ${index}`, metadata: { counts: [index, index + 1] } }));
+  const original = { sessions, rawFiles: Object.fromEntries(sessions.map((session) => [session.id, [session.id]])) };
+  await writer.json('catalog.json', original, 'index');
+  const load = (file) => fs.readFile(path.join(root, dataRoot, file), 'utf8').then(JSON.parse);
+  assert.deepEqual(await readStaticMetadata(await load('catalog.json'), load), original);
+  assert.ok(writer.entries.size > 2);
+  assert.equal(writer.warnings.length, 0);
+});

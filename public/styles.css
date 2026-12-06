@@ -5924,6 +5924,11 @@ pre {
   .detailPane {
     display: none;
   }
+
+  .pageNavigationInlineDetail > .eventBody {
+    max-height: 24vh;
+    overflow: auto;
+  }
 }
 
 @media (max-width: 760px) {

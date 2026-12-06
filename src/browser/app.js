@@ -4,6 +4,8 @@ const { backgroundTerminalLabel } = require('../shared/background-terminal-prese
 const { sourceReferenceLabel } = require('../shared/source-reference-presentation');
 
 const { referenceFromHash, createEvidenceNavigation, createHistoryTraversalGuard } = require('./history-evidence');
+const { createPageApi, pageApiError } = require('./page-api');
+const { decodeStaticReference } = require('../shared/static-reference');
 const searchExcerpt = require('./search-excerpt');
 const { groupPiBranches, piSessionTitle, piPreview } = require('./pi-branches');
 const piEntryNavigation = createEvidenceNavigation();
@@ -16,6 +18,11 @@ let piReadingPositionId = 0;
 const piNativeScrollRestoration = window.history.scrollRestoration;
 const piHistoryTraversal = createHistoryTraversalGuard();
 const evidenceNavigation = createEvidenceNavigation();
+const pageViewNavigation = createEvidenceNavigation();
+const pageViewTraversal = createHistoryTraversalGuard();
+const pageViewHistoryOwner = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+const pageViewPositions = new Map();
+let pageViewPositionId = 0;
 
 const rendererApi = window.sessionRenderers;
 const escapeHtml = rendererApi.escapeHtml;
@@ -53,6 +60,24 @@ const {
 const { sameProjectRoot } = require('../shared/project-root');
 const { interpretProjectPath, PROJECT_PATH_VERSION } = require('../shared/project-path');
 const { queryPagination } = require('../shared/query-pagination');
+const { loadStaticTransport } = require('./static-transport');
+
+let staticTransport = null;
+let staticTransportProbe = null;
+
+function isTransportRevision(value) {
+  return staticTransport ? value === staticTransport.config.dataVersion : Number.isSafeInteger(value);
+}
+
+async function initializeDataTransport() {
+  staticTransportProbe ||= loadStaticTransport(document.baseURI);
+  staticTransport = await staticTransportProbe;
+  if (!staticTransport) return;
+  const { dataVersion, locales, title } = staticTransport.config;
+  window.sessionAnalyzerStaticImagePrefix = `./data/${dataVersion}/`;
+  if (title) document.title = title;
+  for (const option of el.localeSelect?.options || []) option.hidden = !locales.includes(option.value);
+}
 
 const requestOwners = {
   timeline: transitionSafety.createRequestOwner(),
@@ -171,6 +196,7 @@ const state = {
   historyEvidence: null,
   historyEvidencePending: false,
   historyBusyAction: null,
+  pageEventHighlight: null,
   locale: browserLocale(),
   sourceKind: 'codex',
   sourceHome: '',
@@ -756,7 +782,7 @@ function api(path, options = {}) {
   const method = String(init.method || 'GET').toUpperCase();
   if (method === 'GET') {
     const url = new URL(path, window.location.origin);
-    url.searchParams.set('locale', state.locale);
+    if (!url.searchParams.has('locale')) url.searchParams.set('locale', state.locale);
     if (/^\/api\/sessions\/[^/]+\/(timeline|file-activity)$/.test(url.pathname)) {
       paginationRequest = {
         ...queryPagination({ offset: url.searchParams.get('offset'), limit: url.searchParams.get('limit') },
@@ -802,6 +828,10 @@ function api(path, options = {}) {
       error.sessionFallback = body?.sessionFallback;
       throw error;
     }
+    return body;
+  });
+  const response = staticTransport ? staticTransport.request(requestPath, init) : request(true);
+  return response.then((body) => {
     if (paginationRequest && (body.indexRevision !== paginationRequest.indexRevision
         || body.offset !== paginationRequest.offset || body.limit !== paginationRequest.limit)) {
       const error = new Error('Timeline or file activity page changed; reload and retry');
@@ -812,7 +842,6 @@ function api(path, options = {}) {
     }
     return body;
   });
-  return request(true);
 }
 
 function debounce(fn, ms) {
@@ -2531,6 +2560,7 @@ function refreshSearchHighlights(options = {}) {
   } else {
     updateSearchMatchControls();
   }
+  applyPageEventHighlight();
   convergeSelectedEventDetailView();
   if (options.allowPreload !== false) maybePreloadSearchTargets();
 }
@@ -3846,6 +3876,7 @@ function renderInspectorMetadataSection(event, refs, detail = null) {
 }
 
 function renderInspectorRawAction(refs) {
+  if (state.rawRecordAvailable === false) return '';
   return `<button class="smallBtn inspectorRawAction" type="button" data-detail-action="raw" aria-label="${escapeHtml(t('rawRefs'))}">${escapeHtml(t('rawAction', { count: refs.length }))}</button>`;
 }
 
@@ -4361,15 +4392,18 @@ function isRetiredIndexRevisionError(error) {
 }
 
 async function acceptRevisionBearingQueryResponse(data) {
-  if (Number.isSafeInteger(data?.indexRevision)
+  if (isTransportRevision(data?.indexRevision)
       && data.indexRevision === state.indexRevision) return true;
+  if (staticTransport) throw Object.assign(new Error('Index revision retired; reload and retry'), {
+    status: 409, code: 'INDEX_REVISION_RETIRED',
+  });
   if (state.revisionRecoveryPending) state.revisionRecoveryRequested = true;
   else await recoverIndexRevision();
   return false;
 }
 
 async function recoverRetiredIndexRevision(error) {
-  if (!isRetiredIndexRevisionError(error)) return false;
+  if (staticTransport || !isRetiredIndexRevisionError(error)) return false;
   if (state.revisionRecoveryPending) state.revisionRecoveryRequested = true;
   else await recoverIndexRevision();
   return true;
@@ -4966,6 +5000,7 @@ async function exitProjectChooser() {
 
 async function applyAppState(appState) {
   state.historyViewer = Boolean(appState.historyViewer?.fixedScope);
+  state.rawRecordAvailable = appState.staticExport?.raw !== false;
   const totals = appState.totals || {};
   if (appState.locale) {
     const nextLocale = i18n.resolveLocale(appState.locale);
@@ -4977,7 +5012,7 @@ async function applyAppState(appState) {
   applyStaticLocale();
   applySourceConfig(appState);
   state.repoRoot = appState.repoRoot || '';
-  state.indexRevision = Number.isSafeInteger(appState.indexRevision) ? appState.indexRevision : 0;
+  state.indexRevision = isTransportRevision(appState.indexRevision) ? appState.indexRevision : 0;
   state.legacyRawLookup = appState.capabilities?.legacyRawLookup || null;
   state.legacyRawNoticeKey = JSON.stringify([
     state.sourceKind, state.repoRoot, state.indexRevision, appState.generatedAt || '',
@@ -5775,7 +5810,14 @@ async function hydratePiEntryUrl() {
 
 window.addEventListener('popstate', (event) => {
   cancelPiEntryNavigation();
+  pageViewNavigation.cancel();
   piHydratedUrl = '';
+  const pageOwner = currentPageHistoryOwner();
+  pageViewTraversal.claim(location.href, pageOwner);
+  if (pageOwner && state.historyReferenceReady) {
+    restorePageView(pageOwner).catch(showError);
+    return;
+  }
   const saved = event.state?.sessionAnalyzerPiReading;
   piHistoryTraversal.claim(location.href, saved?.owner === piReadingHistoryOwner ? saved : null);
   if (saved?.owner === piReadingHistoryOwner) {
@@ -5853,7 +5895,9 @@ async function openHistoryEvidence(reference, options = {}) {
   state.historyEvidencePending = true;
   renderHistoryEvidence();
   try {
-    const resolved = await api(`/api/history/resolve?ref=${encodeURIComponent(reference)}`, { signal: operation.signal });
+    const resolved = decodeStaticReference(reference)
+      ? await pageApi.resolveRef(reference, { signal: operation.signal })
+      : await api(`/api/history/resolve?ref=${encodeURIComponent(reference)}`, { signal: operation.signal });
     if (!operation.current()) return;
     const target = resolved.target;
     if (!target?.eventId || !target.sessionId || !['main', 'protocol', 'raw'].includes(target.layer)) {
@@ -5997,6 +6041,201 @@ async function returnToHistoryReference() {
   await openHistoryEvidence(original);
 }
 
+function pageViewFragment() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  return ['event', 'search'].includes(params.get('view')) ? params : null;
+}
+
+function currentPageHistoryOwner() {
+  const saved = window.history.state?.sessionAnalyzerPageView;
+  if (saved?.owner === pageViewHistoryOwner) return saved;
+  return pageViewFragment() ? { owner: pageViewHistoryOwner, id: 0 } : null;
+}
+
+function capturePageView() {
+  return {
+    url: location.href,
+    locale: state.locale,
+    scope: readingScopeKey(),
+    mobileView: state.mobileView,
+    selectedSessionId: state.selectedSessionId,
+    search: currentSearchState(),
+    projectSort: state.projectSearchSort,
+    highlight: state.pageEventHighlight,
+    reading: state.searchScope === 'session' && state.selectedSessionId
+      ? captureReadingPosition(el.sessionHeader)
+      : null,
+  };
+}
+
+function commitPageView(previous, fragment) {
+  if (!previous) return;
+  if (previous.url !== location.href) throw pageApiError('NAVIGATION_CANCELLED', 'Navigation changed', 409);
+  const id = ++pageViewPositionId;
+  pageViewPositions.set(id, previous);
+  if (pageViewPositions.size > 40) pageViewPositions.delete(pageViewPositions.keys().next().value);
+  window.history.replaceState({
+    ...window.history.state,
+    sessionAnalyzerPageView: { owner: pageViewHistoryOwner, id },
+  }, '', previous.url);
+  window.history.pushState(null, '', fragment);
+}
+
+function applyPageSearchFields({ q = '', layer = 'main', kind = '', status = '', file = '', codeModeRequest = '' }) {
+  state.pageEventHighlight = null;
+  state.searchQuery = q;
+  state.searchFilters = { file, kind, status, codeModeRequest };
+  state.layerId = layer;
+  el.layerSelect.value = layer;
+  syncSearchInputValue();
+  syncSearchAssistControls();
+  updateProfileApplicabilityUi();
+}
+
+function applyPageEventHighlight() {
+  const marked = state.pageEventHighlight;
+  if (!marked || currentSearchState().q || marked.sessionId !== state.selectedSessionId
+      || marked.layer !== activeLayerId() || marked.eventId !== state.selectedEventId) return false;
+  const terms = searchHighlighter.searchTerms(marked.q);
+  const event = el.timeline.querySelector(`[data-event-id="${CSS.escape(marked.eventId)}"]`);
+  const inspector = state.detailView.type === 'inspector' && state.detailView.eventId === marked.eventId
+    ? el.detail.querySelector('.inspector')
+    : null;
+  const owners = [event, inspector].filter(Boolean);
+  let shown = false;
+  for (const owner of owners) {
+    searchHighlighter.applyVisible(owner, terms);
+    shown = [...owner.querySelectorAll('mark.searchMark')].some((mark) => mark.getClientRects().length) || shown;
+  }
+  return shown;
+}
+
+function assertPageViewCurrent(operation, expectedSessionId) {
+  if (!operation.current() || (expectedSessionId && state.selectedSessionId !== expectedSessionId)) {
+    throw pageApiError('NAVIGATION_CANCELLED', 'Navigation changed', 409);
+  }
+}
+
+async function presentPageEvent(target, { restore = false, operation }) {
+  if (!state.projectSelected || isAnalyzerInteractionDisabled()) {
+    throw pageApiError('INDEX_UNAVAILABLE', 'A selected, indexed project is required', 409);
+  }
+  const previous = restore ? null : capturePageView();
+  applyPageSearchFields({ layer: target.layer });
+  state.mainPresentationId = 'timeline';
+  syncMainPresentationUi();
+  await selectSession(target.sessionId, { mobileView: 'events' });
+  assertPageViewCurrent(operation, target.sessionId);
+  const contextEnd = Math.min(target.total - 1, target.index + 2);
+  if (state.offset <= contextEnd && !await loadTimelineThroughIndex(contextEnd)) {
+    throw pageApiError('NAVIGATION_CANCELLED', 'The Timeline could not be opened', 409);
+  }
+  assertPageViewCurrent(operation, target.sessionId);
+  const nearbyIds = state.currentEvents.slice(Math.max(0, target.index - 1), target.index + 2)
+    .map(({ id }) => id).filter((id) => id !== target.eventId);
+  if (!await navigateToLayerEvent(target.layer, target.eventId, { scroll: false, mobileView: 'events',
+    nearbyIds, expandInline: window.matchMedia('(max-width: 1100px)').matches })) {
+    throw pageApiError('NAVIGATION_CANCELLED', 'The event could not be opened', 409);
+  }
+  assertPageViewCurrent(operation, target.sessionId);
+  const selected = currentTimelineEvent(target.eventId);
+  if (!selected) throw pageApiError('NAVIGATION_CANCELLED', 'The event could not be opened', 409);
+  await ensureEventDetail(selected);
+  assertPageViewCurrent(operation, target.sessionId);
+  const header = el.timeline.querySelector(`[data-event-id="${CSS.escape(target.eventId)}"] .eventHeader`);
+  beginProgrammaticSearchScroll();
+  header?.scrollIntoView({ block: 'center', behavior: 'instant' });
+  let highlight = 'none';
+  if (target.q) {
+    highlight = 'no-hit';
+    if (target.event.hasSearchHit) {
+      state.pageEventHighlight = {
+        sessionId: target.sessionId, layer: target.layer, eventId: target.eventId, q: target.q,
+      };
+      highlight = applyPageEventHighlight() ? 'shown' : 'not-rendered';
+    }
+  }
+  const fragment = new URLSearchParams(target.permalink.slice(1));
+  fragment.set('view', 'event');
+  fragment.set('locale', state.locale);
+  if (target.q) fragment.set('q', target.q);
+  const permalink = `#${fragment}`;
+  commitPageView(previous, permalink);
+  return { sessionId: target.sessionId, eventId: target.eventId, layer: target.layer, permalink, highlight };
+}
+
+async function presentPageSearch(query, { restore = false, operation }) {
+  if (!state.projectSelected || isAnalyzerInteractionDisabled()) {
+    throw pageApiError('INDEX_UNAVAILABLE', 'A selected, indexed project is required', 409);
+  }
+  if (query.sessionId && !state.sessions.some(({ id }) => id === query.sessionId)) {
+    throw pageApiError('UNKNOWN_SESSION', 'Unknown session', 404);
+  }
+  const previous = restore ? null : capturePageView();
+  applyPageSearchFields(query);
+  state.projectSearchSort = 'latest-match-desc';
+  if (query.sessionId) await selectSession(query.sessionId, { mobileView: 'events' });
+  else await setSearchScope('project', { force: true, mobileView: false });
+  assertPageViewCurrent(operation, query.sessionId);
+  if (!query.sessionId && state.projectSearchDataContext !== projectSearchDataContextKey()) {
+    throw pageApiError('NAVIGATION_CANCELLED', 'The project search could not be opened', 409);
+  }
+  if (!query.sessionId) setMobileView('sessions');
+  const { sessionId, ...conditions } = query;
+  const fragment = new URLSearchParams({ view: 'search', locale: state.locale, ...conditions });
+  if (sessionId) fragment.set('session', sessionId);
+  const permalink = `#${fragment}`;
+  commitPageView(previous, permalink);
+  return {
+    conditions: query,
+    total: sessionId ? state.timelineSearchEventCount : state.projectSearchEventTotal,
+    permalink,
+  };
+}
+
+const pageApi = createPageApi({
+  api,
+  beginNavigation: () => pageViewNavigation.start(),
+  presentEvent: presentPageEvent,
+  presentSearch: presentPageSearch,
+});
+globalThis.sessionAnalyzer = pageApi;
+
+async function restorePageView(owner) {
+  const restoringUrl = location.href;
+  const snapshot = owner?.id ? pageViewPositions.get(owner.id) : null;
+  const fragment = pageViewFragment();
+  const locale = snapshot?.locale || fragment?.get('locale');
+  if (locale && locale !== state.locale) await changeLocale(locale);
+  if (restoringUrl !== location.href) return;
+  if (snapshot?.scope === readingScopeKey()) {
+    const operation = pageViewNavigation.start();
+    const current = () => operation.current() && snapshot.url === location.href;
+    state.projectSearchSort = snapshot.projectSort;
+    if (snapshot.reading) {
+      await restoreReadingPosition(snapshot.reading, { current }, { consumeHistory: false, historyCurrent: current, pageNavigation: true });
+      if (current()) {
+        state.pageEventHighlight = snapshot.highlight;
+        applyPageEventHighlight();
+      }
+    } else {
+      applyPageSearchFields(snapshot.search);
+      state.selectedSessionId = snapshot.selectedSessionId;
+      await setSearchScope('project', { force: true, mobileView: false });
+      if (current()) setMobileView(snapshot.mobileView, { scroll: false });
+    }
+    return;
+  }
+  if (fragment?.get('view') === 'event') {
+    await pageApi.openEvent({ permalink: location.hash, q: fragment.get('q') || undefined }, { restore: true });
+  } else if (fragment?.get('view') === 'search') {
+    const query = Object.fromEntries(['q', 'layer', 'kind', 'status', 'file']
+      .filter((name) => fragment.has(name)).map((name) => [name, fragment.get(name)]));
+    if (fragment.has('session')) query.sessionId = fragment.get('session');
+    await pageApi.showSearch(query, { restore: true });
+  }
+}
+
 let historyReferenceExcursion = null;
 window.addEventListener('hashchange', (event) => {
   // A newer navigation may have overtaken this queued fragment notification.
@@ -6007,7 +6246,13 @@ window.addEventListener('hashchange', (event) => {
     historyReferenceExcursion = null;
     return;
   }
+  if (pageViewTraversal.consume(event.newURL, currentPageHistoryOwner())) return;
   if (!state.historyReferenceReady) return;
+  pageViewNavigation.cancel();
+  if (pageViewFragment()) {
+    restorePageView().catch(showError);
+    return;
+  }
   const reference = referenceFromHash(location.hash);
   const originalRef = historyReferenceExcursion?.ref === reference ? historyReferenceExcursion.originalRef : '';
   historyReferenceExcursion = null;
@@ -6051,6 +6296,7 @@ document.addEventListener('click', (event) => {
 });
 for (const input of ['pointerdown', 'wheel', 'touchstart', 'touchmove', 'keydown', 'change']) {
   document.addEventListener(input, (event) => {
+    pageViewNavigation.cancel();
     const busyButton = event.target.closest?.('[data-history-action][aria-busy="true"]');
     if (busyButton && (input === 'pointerdown' || input === 'touchstart'
         || (input === 'keydown' && ['Enter', ' '].includes(event.key)))) return;
@@ -6059,6 +6305,9 @@ for (const input of ['pointerdown', 'wheel', 'touchstart', 'touchmove', 'keydown
 }
 
 async function init() {
+  const requestedLocale = pageViewFragment()?.get('locale');
+  if (requestedLocale) state.locale = i18n.resolveLocale(requestedLocale);
+  await initializeDataTransport();
   setMobileView(state.mobileView, { scroll: false });
   try {
     const appState = await api('/api/state');
@@ -6106,9 +6355,13 @@ async function init() {
     return;
   }
   const reference = new URL(location.href).searchParams.has('piEntry') ? '' : referenceFromHash(location.hash);
-  await loadSessions({ skipSelection: Boolean(reference) });
+  await loadSessions({ skipSelection: Boolean(reference || pageViewFragment()) });
   await hydratePiEntryUrl();
   state.historyReferenceReady = true;
+  if (pageViewFragment()) {
+    await restorePageView();
+    return;
+  }
   const latestReference = referenceFromHash(location.hash);
   if (latestReference && !new URL(location.href).searchParams.has('piEntry')) await openHistoryEvidence(latestReference);
 }
@@ -6244,7 +6497,7 @@ async function loadProjectResults() {
     state.projectSearchDataContext = requestContext;
     state.projectSearchPendingContext = '';
     state.projectResults = data.sessions || [];
-    state.projectResultsRevision = Number.isSafeInteger(data.indexRevision) ? data.indexRevision : 0;
+    state.projectResultsRevision = isTransportRevision(data.indexRevision) ? data.indexRevision : 0;
     state.projectSearchTotal = data.total || 0;
     state.projectSearchEventTotal = data.matchingEventTotal || 0;
     return true;
@@ -6703,6 +6956,7 @@ async function openInheritedSourceSession(button) {
 }
 
 async function selectSession(sessionId, options = {}) {
+  state.pageEventHighlight = null;
   if (!options.piNavigation) cancelPiEntryNavigation();
   if (!options.historyEvidence) leaveHistoryEvidence();
   else resetDetailPane();
@@ -7116,7 +7370,7 @@ async function openTurnLineage(button) {
   if (state.searchScope !== 'session') return false;
   if (button.dataset.navigationSource !== state.sourceKind
       || !sameProjectRoot(interpretProjectPath(button.dataset.navigationProject, { legacyNamespace: true }), state.projectPath || projectDescriptor(state))
-      || Number(button.dataset.navigationRevision) !== state.indexRevision) throw new Error(t('readingTargetUnavailable'));
+      || button.dataset.navigationRevision !== String(state.indexRevision)) throw new Error(t('readingTargetUnavailable'));
   const position = captureReadingPosition(button);
   const ownerEventId = el.detail.contains(button) ? state.detailView.eventId : button.closest('.event[data-event-id]')?.dataset.eventId;
   const navigationId = ++state.readingNavigationId;
@@ -7146,7 +7400,7 @@ async function openTurnLineage(button) {
 async function openCollaborationSession(button) {
   if (button.dataset.navigationSource !== state.sourceKind
       || !sameProjectRoot(interpretProjectPath(button.dataset.navigationProject, { legacyNamespace: true }), state.projectPath || projectDescriptor(state))
-      || Number(button.dataset.navigationRevision) !== state.indexRevision) {
+      || button.dataset.navigationRevision !== String(state.indexRevision)) {
     throw new Error(t('readingTargetUnavailable'));
   }
   const sessionId = button.dataset.openCollaborationSession;
@@ -7209,7 +7463,7 @@ async function restoreReadingDetails(requests) {
 }
 
 async function restoreReadingPosition(position, operation, { historyPosition = position, consumeHistory = true,
-  historyCurrent = () => state.readingHistory.at(-1) === historyPosition, piNavigation = false } = {}) {
+  historyCurrent = () => state.readingHistory.at(-1) === historyPosition, piNavigation = false, pageNavigation = false } = {}) {
   state.searchQuery = position.searchQuery;
   state.searchFilters = { ...position.searchFilters };
   state.layerId = position.layerId;
@@ -7226,7 +7480,7 @@ async function restoreReadingPosition(position, operation, { historyPosition = p
   // Retry failures for the same representation saved at departure.
   for (const { key } of position.detailRequests) delete state.detailErrors[key];
   if (position.historyContext) {
-    const current = () => (piNavigation || state.readingRestoration === operation) && historyCurrent()
+    const current = () => (piNavigation || pageNavigation || state.readingRestoration === operation) && historyCurrent()
       && position.scope === readingScopeKey();
     operation.current = current;
     const opened = await openHistoryEvidence(position.historyContext.ref, {
@@ -8142,12 +8396,15 @@ function hasActiveStructuredEventFilter() {
 
 function displayState(event) {
   if (historyContextEvent(event.id)) return state.historyEvidence.displayOverrides[event.id] || 'summary';
-  if (isNavigationEventRevealed(event)) return 'summary';
+  const reveal = state.navigationEventReveal;
+  if (isNavigationEventRevealed(event)) return reveal.expandInline ? 'expanded' : 'summary';
   const sessionOverrides = state.overrides[state.selectedSessionId] || {};
-  if (sessionOverrides[event.id]) return sessionOverrides[event.id];
+  const nearby = reveal?.sessionId === state.selectedSessionId && reveal.layerId === activeLayerId()
+    && reveal.nearbyIds?.includes(event.id);
+  if (sessionOverrides[event.id]) return nearby && sessionOverrides[event.id] === 'hidden' ? 'collapsed' : sessionOverrides[event.id];
   if (currentSearchTransientExpansionIds().includes(event.id)) return 'expanded';
   const natural = naturalDisplayState(event);
-  if (natural === 'hidden' && state.searchScope === 'session' && hasActiveStructuredEventFilter()) {
+  if (natural === 'hidden' && (nearby || (state.searchScope === 'session' && hasActiveStructuredEventFilter()))) {
     return 'collapsed';
   }
   return natural;
@@ -8415,6 +8672,7 @@ function renderTimelineCardMarkup(event, compactWebLifecycle = isCompactWebLifec
     event.hasSearchHit ? 'searchHit' : '',
     ds === 'hidden' ? 'hiddenByProfile' : '',
     temporaryReveal ? 'temporaryReferenceReveal' : '',
+    isNavigationEventRevealed(event) && state.navigationEventReveal.expandInline ? 'pageNavigationInlineDetail' : '',
     historyExcerptActive() ? 'historyContextRecord' : '',
     presentation ? `code-mode-${cssToken(presentation.variant)}` : '',
     compactWebLifecycle ? 'code-mode-web-lifecycle' : '',
@@ -9905,6 +10163,7 @@ async function navigateToLayerEvent(targetLayerId, targetEventId, options = {}) 
     sessionId,
     layerId: targetLayerId,
     eventId: targetEventId,
+    ...(options.nearbyIds ? { nearbyIds: options.nearbyIds, expandInline: options.expandInline } : {}),
   });
   renderTimeline();
   const selected = currentTimelineEvent(targetEventId) || target;
