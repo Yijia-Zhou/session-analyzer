@@ -1,5 +1,7 @@
 # Internal runtime validation simplification / 内部运行时校验简化
 
+**Completed / 已完成** on 2026-12-06. The owner accepted the final dispositions. A1 and A2 landed on `v0.3.0-development` in `08727285a0e4e3f0afecdac591dd387516bf4bb7`. The merged tree matches the reviewed PR head `a31366fc9ad6f49560d8e755e45e3727947d8666`, and all ten PR CI jobs passed. / 2026-12-06，所有者接受最终裁决。A1 和 A2 已通过所列合并提交进入 `v0.3.0-development`。合并提交的源码树与已审阅的 PR head 一致，PR CI 十项全部通过。[PR #129](https://github.com/Yijia-Zhou/session-analyzer/pull/129) · [CI #427](https://github.com/Yijia-Zhou/session-analyzer/actions/runs/47638036504)
+
 Base / 基线 `853f52331119180aa33ac01330e02f080cd66def` (`v0.3.0-development`).
 
 | Unit / 实施单元 | Scope / 范围 |
@@ -53,6 +55,6 @@ Round 4 merged in #128 at `180e8bd9c94adc6ef651b8284f9ed58db2312d22`. The bounde
 | A4 Synchronous fingerprint walker / 同步 fingerprint 遍历器 | **KEEP_CURRENT_ARCHITECTURE**. Explicit generic resident dispatch still passes the complete Index to the callback and compares it before and after the await. / 显式通用 resident dispatch 仍将完整 Index 传给回调，跨 await 比较输入。 |
 | B Disk PQS directory validation / 磁盘 PQS 目录校验 | **KEEP_CURRENT_ARCHITECTURE**. Recheck manifest, file length and Session ownership after Codex's asynchronous owner validation. Keep checksum and full semantic projection verification before publication. / Codex 异步 owner 校验后重新核对 manifest、文件长度及会话归属。继续在发布前执行 checksum 和完整语义投影校验。 |
 
-Round 3's sanitizer-output and collaboration-navigation checks retain their early rejection for the registered reader's two synthetic limit cases. The qualified cases remain covered in the Detail tests. The deferred decode snapshot, persistent Index, H2 and PQS batch-read candidates stay outside this closeout. See the [scalability plan](../completed/2026-12-01-performance-scalability-master.md) and [persistent Index debt](../tech-debt-tracker.md#4-optional-persistent-index--可选持久索引). / 第三轮保留 sanitizer 输出与 collaboration navigation 校验，确保注册 reader 接纳的两类合成容量边界按原顺序拒绝。Detail 测试继续覆盖限定反例。解码快照、持久 Index、H2 与 PQS 批量读取维持延期，见所链扩展性计划及持久索引技术债。
+Round 3's sanitizer-output and collaboration-navigation checks retain their early rejection for the registered reader's two synthetic limit cases. The qualified cases remain covered in the Detail tests. The deferred decode snapshot, persistent Index, H2 and PQS batch-read candidates stay outside this closeout. See the [scalability plan](2026-12-01-performance-scalability-master.md) and [persistent Index debt](../tech-debt-tracker.md#4-optional-persistent-index--可选持久索引). / 第三轮保留 sanitizer 输出与 collaboration navigation 校验，确保注册 reader 接纳的两类合成容量边界按原顺序拒绝。Detail 测试继续覆盖限定反例。解码快照、持久 Index、H2 与 PQS 批量读取维持延期，见所链扩展性计划及持久索引技术债。
 
-The local final report is `tmp/internal-runtime-validation-simplification/closeout/REPORT.zh-CN.md`. Archive this plan after the final candidate is accepted and the owner has processed the result. / 本地最终报告见所列路径。最终候选通过验收并由所有者处理后归档本计划。
+The local final report remains at `tmp/internal-runtime-validation-simplification/closeout/REPORT.zh-CN.md`. The local reports and measurement evidence remain under `tmp/internal-runtime-validation-simplification/`. The retained and deferred decisions above complete the scope of this plan. / 本地最终报告、各轮报告及量测证据保留于所列路径。上述保留和延期裁决完成本计划的范围。
