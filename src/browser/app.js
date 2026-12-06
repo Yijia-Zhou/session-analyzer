@@ -348,6 +348,7 @@ const el = {
   searchField: document.querySelector('.searchField'),
   searchLayerShortcut: document.getElementById('searchLayerShortcut'),
   searchLayerShortcutValue: document.getElementById('searchLayerShortcutValue'),
+  searchLayerHint: document.getElementById('searchLayerHint'),
   searchFilterRows: document.getElementById('searchFilterRows'),
   searchMetricsPanel: document.getElementById('searchMetricsPanel'),
   searchResultsSection: document.getElementById('searchResultsSection'),
@@ -359,6 +360,13 @@ const el = {
   searchStatusSelect: document.getElementById('searchStatusSelect'),
   searchFileInput: document.getElementById('searchFileInput'),
   searchFileSuggestions: document.getElementById('searchFileSuggestions'),
+  topbarLayerGroup: document.getElementById('topbarLayerGroup'),
+  topbarLayerLabel: document.getElementById('topbarLayerLabel'),
+  topbarLayerScopeBadge: document.getElementById('topbarLayerScopeBadge'),
+  topbarFoldGroup: document.getElementById('topbarFoldGroup'),
+  topbarFoldLabel: document.getElementById('topbarFoldLabel'),
+  topbarFoldStatusBadge: document.getElementById('topbarFoldStatusBadge'),
+  profileRulesBtn: document.getElementById('profileRulesBtn'),
   profileSelect: document.getElementById('profileSelect'),
   layerSelect: document.getElementById('layerSelect'),
   mainPresentationControl: document.getElementById('mainPresentationControl'),
@@ -588,6 +596,7 @@ function setMobileView(view, options = {}) {
 
 function updateDetailViewChrome() {
   document.body.dataset.detailView = state.detailView?.type || 'profileRules';
+  syncTopbarReadingControls();
 }
 
 function setText(node, text) {
@@ -619,6 +628,9 @@ function applyStaticLocale() {
   }
   setText(document.getElementById('searchScopeHeading'), t('searchScope'));
   setText(document.getElementById('searchLayerHeading'), t('layer'));
+  setText(el.searchLayerHint, t('layerViewerContextHint'));
+  setText(el.topbarLayerLabel, t('layer'));
+  setText(el.topbarFoldLabel, t('foldingShort'));
   setText(document.getElementById('searchFiltersHeading'), t('filters'));
   setText(document.getElementById('searchResultsHeading'), t('searchResultsBreakdown'));
   setText(el.searchClearAllBtn, t('clearAll'));
@@ -710,6 +722,7 @@ function applyStaticLocale() {
   updateProjectChooserHeader();
   updateProjectSwitchControl();
   syncMainPresentationUi();
+  syncTopbarReadingControls();
 }
 
 function readJsonStorage(key, fallback) {
@@ -3171,15 +3184,23 @@ function renderProfileOptions() {
 }
 
 function renderProfileInfoItems() {
+  const dirty = profileDirty();
   const rows = state.profiles.map((profile) => {
-    const active = profile.id === state.profileId ? ' active' : '';
+    const active = profile.id === state.profileId;
+    const custom = !isBuiltinProfile(profile.id);
     const description = profile.description || t('profileInfoMissingDescription');
-    return `<div class="profileInfoItem${active}">
-      <strong>${escapeHtml(profile.name || profile.id)}</strong>
+    const badges = [
+      custom ? `<span class="profileInfoBadge">${escapeHtml(t('customStrategyBadge'))}</span>` : '',
+      active && dirty ? `<span class="profileInfoBadge">${escapeHtml(t('unsavedBadge'))}</span>` : '',
+    ].filter(Boolean).join('');
+    return `<div class="profileInfoItem${active ? ' active' : ''}">
+      <strong><span>${escapeHtml(profile.name || profile.id)}</span>${badges}</strong>
       <p>${escapeHtml(description)}</p>
     </div>`;
   }).join('');
-  return rows || `<div class="profileInfoItem"><p>${escapeHtml(t('profileInfoEmpty'))}</p></div>`;
+  const listHtml = rows || `<div class="profileInfoItem"><p>${escapeHtml(t('profileInfoEmpty'))}</p></div>`;
+  const rulesHint = returnableRulesEventDetailView() ? t('returnFromFoldingRules') : t('editFoldingRules');
+  return `<header class="profileInfoActionHint">${escapeHtml(rulesHint)}</header>${listHtml}`;
 }
 
 function profileInfoLabel() {
@@ -3188,51 +3209,82 @@ function profileInfoLabel() {
   return t('profileInfoLabel', { name: profile.name || profile.id, description });
 }
 
+function positionProfileInfoPopover(slot = profileInfoSlot) {
+  const popover = slot?.querySelector('.profileInfoPopover');
+  if (!popover) return;
+  popover.style.removeProperty('--profile-info-shift-x');
+  if (window.matchMedia('(max-width: 760px)').matches) return;
+  const rect = popover.getBoundingClientRect();
+  if (!rect.width) return;
+  const margin = 8;
+  let shift = 0;
+  if (rect.left < margin) shift = margin - rect.left;
+  else if (rect.right > window.innerWidth - margin) shift = (window.innerWidth - margin) - rect.right;
+  if (shift !== 0) popover.style.setProperty('--profile-info-shift-x', `${Math.round(shift)}px`);
+}
+
 function ensureProfileInfoSlot() {
   if (profileInfoSlot) return profileInfoSlot;
   profileInfoSlot = document.createElement('span');
   profileInfoSlot.className = 'profileInfoSlot';
-  profileInfoSlot.innerHTML = '<button class="profileInfoBtn" type="button">ⓘ</button><div id="profileInfoPopover" class="profileInfoPopover" role="tooltip"></div>';
+  profileInfoSlot.innerHTML = `<button class="profileInfoBtn" type="button"><svg class="profileInfoIcon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"></circle><line x1="12" y1="16" x2="12" y2="11.5"></line><circle cx="12" cy="8" r="0.9" fill="currentColor" stroke="none"></circle></svg></button><div id="profileInfoPopover" class="profileInfoPopover" role="tooltip"></div>`;
+  const infoBtn = profileInfoSlot.querySelector('.profileInfoBtn');
+  const activateInfoSource = () => {
+    if (el.topbarFoldGroup) {
+      el.topbarFoldGroup.removeAttribute('data-profile-info-dismissed');
+      el.topbarFoldGroup.dataset.profileInfoSource = 'info';
+    }
+    positionProfileInfoPopover(profileInfoSlot);
+  };
+  infoBtn?.addEventListener('pointerenter', activateInfoSource);
+  infoBtn?.addEventListener('focusin', activateInfoSource);
+  profileInfoSlot.addEventListener('pointerenter', () => positionProfileInfoPopover(profileInfoSlot));
+  profileInfoSlot.addEventListener('focusin', () => positionProfileInfoPopover(profileInfoSlot));
+  profileInfoSlot.addEventListener('pointerleave', () => {
+    if (!profileInfoSlot.matches(':focus-within') && !el.profileRulesBtn?.matches(':focus-visible')) {
+      el.topbarFoldGroup?.removeAttribute('data-profile-info-dismissed');
+    }
+  });
+  profileInfoSlot.addEventListener('focusout', (event) => {
+    if (!profileInfoSlot.matches(':hover') && !profileInfoSlot.contains(event.relatedTarget)) {
+      el.topbarFoldGroup?.removeAttribute('data-profile-info-dismissed');
+    }
+  });
+  window.addEventListener('resize', () => {
+    if (profileInfoSlot?.matches(':hover, :focus-within') || el.profileRulesBtn?.matches(':hover, :focus-visible')) {
+      positionProfileInfoPopover(profileInfoSlot);
+    }
+  });
   return profileInfoSlot;
 }
 
-function elementVisible(element) {
-  if (!element) return false;
-  const style = window.getComputedStyle(element);
-  return style.display !== 'none'
-    && style.visibility !== 'hidden'
-    && element.getClientRects().length > 0;
-}
-
-function visibleProfilePickerHost(host) {
-  if (!host || !elementVisible(host)) return null;
-  const select = host.querySelector('select');
-  return elementVisible(select) ? host : null;
-}
-
-// Keep exactly one strategy info control and move it to the visible profile picker.
+// Keep the strategy info slot permanently mounted in the topbar picker to avoid width jumps.
 function syncProfileInfoSlot(analyzerDisabled = isAnalyzerInteractionDisabled()) {
-  const detailHost = el.detail?.querySelector('[data-profile-picker-host="detail"]');
   const topbarHost = el.profileSelect?.closest('[data-profile-picker-host="topbar"]');
-  const host = !analyzerDisabled && profileAppliesToActiveLayer() && isBuiltinProfile(state.profileId) && !profileDirty()
-    ? visibleProfilePickerHost(detailHost) || visibleProfilePickerHost(topbarHost)
-    : null;
   const slot = ensureProfileInfoSlot();
   const previousHost = slot.closest('[data-profile-picker-host]');
-  if (previousHost && previousHost !== host) previousHost.classList.remove('hasProfileInfo');
-  if (!host) {
-    if (previousHost) previousHost.classList.remove('hasProfileInfo');
+  if (previousHost && previousHost !== topbarHost) previousHost.classList.remove('hasProfileInfo');
+  if (!topbarHost) {
     slot.remove();
     return;
   }
-  host.appendChild(slot);
-  host.classList.add('hasProfileInfo');
+  if (slot.parentElement !== topbarHost) topbarHost.appendChild(slot);
+  topbarHost.classList.add('hasProfileInfo');
   const button = slot.querySelector('.profileInfoBtn');
   const popover = slot.querySelector('.profileInfoPopover');
-  button.disabled = false;
+  const enabled = !analyzerDisabled && foldingControlsApplicable();
+  button.disabled = !enabled;
   button.setAttribute('aria-label', profileInfoLabel());
   button.setAttribute('aria-describedby', popover.id);
-  popover.innerHTML = renderProfileInfoItems();
+  if (el.profileRulesBtn) {
+    if (enabled) el.profileRulesBtn.setAttribute('aria-describedby', popover.id);
+    else el.profileRulesBtn.removeAttribute('aria-describedby');
+  }
+  if (!enabled && el.topbarFoldGroup) {
+    el.topbarFoldGroup.removeAttribute('data-profile-info-dismissed');
+    el.topbarFoldGroup.removeAttribute('data-profile-info-source');
+  }
+  popover.innerHTML = enabled ? renderProfileInfoItems() : '';
 }
 
 function activeProfileRules() {
@@ -4580,12 +4632,13 @@ function eventPrimaryLine(event) {
 function captureFocusAnchor() {
   const event = currentSelectedEvent();
   if (!event) return { hadSelection: false };
+  const eventView = activeOrReturnableEventDetailView();
   return {
     hadSelection: true,
     eventId: event.id,
     timestamp: event.timestamp || '',
     line: eventPrimaryLine(event),
-    detailType: state.detailView?.type === 'rawRefs' ? 'rawRefs' : 'inspector',
+    detailType: eventView?.type === 'rawRefs' ? 'rawRefs' : 'inspector',
   };
 }
 
@@ -4664,6 +4717,9 @@ async function restoreFocus(anchor, options = {}) {
     return null;
   }
   const loaded = canonicalTimelineEvent(target.id) || target;
+  if (returnableRulesEventDetailView()) {
+    state.detailHistory.pop();
+  }
   if (anchor?.detailType === 'rawRefs') {
     const pending = showRaw(loaded, { replace: true });
     // Our own selection advances intent and may switch the mobile surface.
@@ -4696,26 +4752,104 @@ function hasCurrentSessionOverrides() {
   return Object.keys(sessionOverrides).length > 0;
 }
 
+function foldingControlsApplicable() {
+  return state.searchScope === 'session'
+    && Boolean(state.selectedSessionId)
+    && profileAppliesToActiveLayer();
+}
+
+const topbarSpotlightTimers = new WeakMap();
+
+function pulseTopbarControlGroup(groupEl) {
+  if (!groupEl) return;
+  const previousTimer = topbarSpotlightTimers.get(groupEl);
+  if (previousTimer) clearTimeout(previousTimer);
+  groupEl.removeAttribute('data-spotlight');
+  void groupEl.offsetWidth;
+  groupEl.dataset.spotlight = 'true';
+  const timer = setTimeout(() => {
+    groupEl.removeAttribute('data-spotlight');
+    topbarSpotlightTimers.delete(groupEl);
+  }, 900);
+  topbarSpotlightTimers.set(groupEl, timer);
+}
+
 function updateResetFoldsButton() {
   if (!el.resetFoldsBtn) return;
-  const visible = hasCurrentSessionOverrides();
+  const visible = state.searchScope === 'session'
+    && Boolean(state.selectedSessionId)
+    && hasCurrentSessionOverrides();
   el.resetFoldsBtn.hidden = !visible;
   el.resetFoldsBtn.closest('.foldControls')?.toggleAttribute('data-has-reset-folds', visible);
 }
 
+function syncTopbarReadingControls(analyzerDisabled = isAnalyzerInteractionDisabled()) {
+  updateProfileApplicabilityUi(analyzerDisabled);
+  updateResetFoldsButton();
+}
+
 function updateProfileApplicabilityUi(analyzerDisabled = isAnalyzerInteractionDisabled()) {
-  const applies = profileAppliesToActiveLayer();
+  const projectScope = state.searchScope === 'project';
+  const layer = activeLayerId();
+  const layerApplies = profileAppliesToActiveLayer();
+  const applicable = !projectScope && Boolean(state.selectedSessionId) && layerApplies;
   const controls = el.profileSelect?.closest('.foldControls');
+  if (el.topbarLayerGroup) {
+    el.topbarLayerGroup.toggleAttribute('data-nondefault-layer', layer !== 'main');
+  }
+  if (el.topbarLayerScopeBadge) {
+    el.topbarLayerScopeBadge.hidden = !projectScope;
+    if (projectScope) {
+      el.topbarLayerScopeBadge.textContent = t('projectLayerBadge');
+      el.topbarLayerScopeBadge.dataset.tone = 'accent';
+    } else {
+      el.topbarLayerScopeBadge.removeAttribute('data-tone');
+    }
+  }
   if (el.profileSelect) {
-    el.profileSelect.disabled = analyzerDisabled || !applies;
-    const label = applies
-      ? t('foldingStrategy')
-      : t('fixedProfileRules');
-    el.profileSelect.removeAttribute('title');
+    el.profileSelect.disabled = analyzerDisabled || !applicable;
+    const profile = activeProfile();
+    const label = projectScope
+      ? t('foldingSessionOnlyHint')
+      : (layerApplies ? t('foldingStrategy') : t('fixedProfileRules'));
+    const title = projectScope
+      ? t('foldingSessionOnlyHint')
+      : (!layerApplies
+        ? t('fixedProfileRules')
+        : (profile.description ? `${t('foldingStrategy')}: ${profile.name} — ${profile.description}` : t('foldingStrategy')));
+    el.profileSelect.setAttribute('title', title);
     el.profileSelect.setAttribute('aria-label', label);
   }
+  if (el.topbarFoldStatusBadge) {
+    let statusText = '';
+    let statusTone = 'muted';
+    if (projectScope) {
+      statusText = t('sessionOnlyBadge');
+    } else if (!layerApplies) {
+      statusText = t('fixedRulesBadge');
+    } else if (profileDirty()) {
+      statusText = t('unsavedBadge');
+      statusTone = 'warn';
+    }
+    el.topbarFoldStatusBadge.hidden = !statusText;
+    if (statusText) {
+      el.topbarFoldStatusBadge.textContent = statusText;
+      el.topbarFoldStatusBadge.dataset.tone = statusTone;
+    } else {
+      el.topbarFoldStatusBadge.removeAttribute('data-tone');
+    }
+  }
+  if (el.profileRulesBtn) {
+    const rulesOpen = state.detailView?.type === 'profileRules';
+    el.profileRulesBtn.hidden = !applicable;
+    el.profileRulesBtn.disabled = analyzerDisabled || !applicable;
+    el.profileRulesBtn.setAttribute('aria-pressed', rulesOpen ? 'true' : 'false');
+    el.profileRulesBtn.textContent = t('foldingRulesShort');
+    el.profileRulesBtn.removeAttribute('aria-label');
+    el.profileRulesBtn.removeAttribute('title');
+  }
   syncProfileInfoSlot(analyzerDisabled);
-  controls?.toggleAttribute('data-profile-inactive', !applies);
+  controls?.toggleAttribute('data-profile-inactive', !applicable);
 }
 
 function setAnalyzerDisabled(disabled) {
@@ -4739,7 +4873,7 @@ function setAnalyzerDisabled(disabled) {
   for (const control of controls) {
     control.disabled = analyzerDisabled;
   }
-  updateProfileApplicabilityUi(analyzerDisabled);
+  syncTopbarReadingControls(analyzerDisabled);
   syncSearchScopeUi();
   renderSearchAssistChips();
   updateSearchMatchControls();
@@ -6355,6 +6489,7 @@ async function setSearchScope(scope, options = {}) {
   syncSearchScopeUi();
   syncSearchAssistControls();
   renderSearchAssistChips();
+  syncTopbarReadingControls();
   updateSearchMatchControls();
   if (scope === 'project') {
     requestOwners.timeline.abort();
@@ -7455,13 +7590,17 @@ async function applyMetricAction(metricEl) {
       const previousProfileId = state.profiles.some((profile) => profile.id === state.previousProfileBeforeMetric && profile.id !== targetProfileId)
         ? state.previousProfileBeforeMetric
         : 'narrative';
-      if (await changeProfile(previousProfileId)) state.previousProfileBeforeMetric = '';
+      if (await changeProfile(previousProfileId)) {
+        state.previousProfileBeforeMetric = '';
+        pulseTopbarControlGroup(el.topbarFoldGroup);
+      }
       updateMetricActionStates();
       return;
     }
     const previousProfileId = state.profileId;
     if (await changeProfile(targetProfileId)) {
       state.previousProfileBeforeMetric = previousProfileId;
+      pulseTopbarControlGroup(el.topbarFoldGroup);
     }
     updateMetricActionStates();
     return;
@@ -7479,10 +7618,12 @@ async function applyMetricLayer(targetLayerId) {
       : 'main';
     await changeLayer(previousLayerId);
     state.previousLayerBeforeProtocol = '';
+    pulseTopbarControlGroup(el.topbarLayerGroup);
     return;
   }
   state.previousLayerBeforeProtocol = currentLayerId;
   await changeLayer(targetLayerId);
+  pulseTopbarControlGroup(el.topbarLayerGroup);
 }
 
 function trajectoryStateForCurrentContext() {
@@ -7551,7 +7692,7 @@ async function changeLayer(layerId, options = {}) {
   localStorage.setItem('sessionAnalyzer.layer', state.layerId);
   syncSearchAssistControls();
   renderSearchAssistChips();
-  updateProfileApplicabilityUi();
+  syncTopbarReadingControls();
   if (state.detailView.type === 'profileRules') renderProfileRulesPane();
   // Capture the destination before waiting; a later Session/filter/event choice wins.
   const current = captureFocusRestoreGuard();
@@ -9687,13 +9828,14 @@ function renderInspectorNavigation(event, options = {}) {
   const matches = category.matchesInResult;
   const index = matches.findIndex((candidate) => candidate.id === event.id);
   const position = index >= 0 ? index + 1 : 0;
-  const categorySelect = categories.length > 1
+  const localizedCategoryLabel = (item) => i18n.t(state.locale, 'navigation', item.id) || item.label;
+  const categoryControl = categories.length > 1
     ? `<select class="navSelect" data-navigation-category aria-label="${escapeHtml(t('quickNavigationCategory'))}">${categories.map((item) => (
-      `<option value="${escapeHtml(item.id)}"${item.id === category.id ? ' selected' : ''}>${escapeHtml(i18n.t(state.locale, 'navigation', item.id) || item.label)}</option>`
+      `<option value="${escapeHtml(item.id)}"${item.id === category.id ? ' selected' : ''}>${escapeHtml(`${localizedCategoryLabel(item)} (${item.matchesInResult.length})`)}</option>`
     )).join('')}</select>`
-    : '';
+    : `<span class="navCategorySingle">${escapeHtml(localizedCategoryLabel(category))}</span>`;
   return `<nav class="eventNavigator" aria-label="${escapeHtml(t('eventQuickNavigation'))}">
-    ${categorySelect}
+    ${categoryControl}
     <button class="navBtn" type="button" data-detail-action="navigate-event" data-nav-direction="prev"${index <= 0 ? ' disabled' : ''}>${escapeHtml(t('previous'))}</button>
     <span class="navPosition">${escapeHtml(`${position}/${matches.length}`)}</span>
     <button class="navBtn" type="button" data-detail-action="navigate-event" data-nav-direction="next"${index < 0 || index >= matches.length - 1 ? ' disabled' : ''}>${escapeHtml(t('next'))}</button>
@@ -9965,6 +10107,18 @@ function isSelectedEventDetailView(view = state.detailView) {
   return view?.type === 'inspector' || view?.type === 'rawRefs';
 }
 
+function returnableRulesEventDetailView() {
+  if (state.detailView?.type !== 'profileRules' || state.detailView?.returnToEvent !== true) return null;
+  const topHistory = state.detailHistory[state.detailHistory.length - 1];
+  return isSelectedEventDetailView(topHistory) ? topHistory : null;
+}
+
+function activeOrReturnableEventDetailView() {
+  return isSelectedEventDetailView(state.detailView)
+    ? state.detailView
+    : returnableRulesEventDetailView();
+}
+
 function detailViewOrigin(type, eventId, options = {}) {
   if (options.origin) return options.origin;
   if (options.replace && state.detailView?.type === type && state.detailView?.eventId === eventId) {
@@ -9993,13 +10147,14 @@ function eventForDetailView(view = state.detailView) {
 }
 
 function convergeSelectedEventDetailView(options = {}) {
-  if (!isSelectedEventDetailView()) return false;
+  const eventView = activeOrReturnableEventDetailView();
+  if (!eventView) return false;
   const item = selectedEventInCurrentTimeline();
   if (!item) {
     closeDetailView();
     return true;
   }
-  if (state.detailView.origin !== DETAIL_VIEW_ORIGIN_SEARCH) return false;
+  if (eventView.origin !== DETAIL_VIEW_ORIGIN_SEARCH) return false;
   const query = currentSearchState().q;
   if (!query) {
     closeDetailView();
@@ -10014,7 +10169,7 @@ function convergeSelectedEventDetailView(options = {}) {
 }
 
 function pushDetailView(nextView) {
-  if (state.detailView) {
+  if (state.detailView && !(state.detailView.type === 'profileRules' && state.detailView.returnToEvent === true)) {
     const previousView = nextView.origin === DETAIL_VIEW_ORIGIN_USER
       && isSelectedEventDetailView(state.detailView)
       && state.detailView.eventId === nextView.eventId
@@ -10163,23 +10318,33 @@ function renderDetailShell({
 }
 
 function renderProfileRulesPane(options = {}) {
+  const topHistory = state.detailHistory[state.detailHistory.length - 1];
+  const keepEventReturn = (options.preserveEventReturn === true || state.detailView?.returnToEvent === true)
+    && state.searchScope === 'session'
+    && profileAppliesToActiveLayer()
+    && isSelectedEventDetailView(topHistory);
   if (!options.preserveTimelinePresentation) {
     clearContextReveal({ render: false });
     invalidateDetailSelection();
-    state.detailView = { type: 'profileRules' };
+    state.detailView = keepEventReturn
+      ? { type: 'profileRules', returnToEvent: true, eventId: String(topHistory.eventId || '') }
+      : { type: 'profileRules' };
     const clearedTemporaryReveal = reconcileDetailViewState();
-    state.selectedEventId = '';
-    state.navigationCategoryId = '';
-    state.navigationCategoryManualId = '';
+    if (!state.selectedEventId) {
+      state.navigationCategoryId = '';
+      state.navigationCategoryManualId = '';
+    }
     if (clearedTemporaryReveal) renderTimeline();
   }
   if (options.reveal === true) setMobileView('detail', { scroll: false });
   updateSelectedTimelineEvent();
+  updateDetailViewChrome();
   if (state.searchScope === 'project') {
     el.detail.innerHTML = '';
     state.searchSurfaceContexts.detail = '';
     return;
   }
+  const canReturnToEvent = Boolean(returnableRulesEventDetailView());
   if (!profileAppliesToActiveLayer()) {
     const layer = activeLayerId();
     const fixedRuleText = layer === 'protocol'
@@ -10191,7 +10356,7 @@ function renderProfileRulesPane(options = {}) {
       actions: `<button class="smallBtn" type="button" data-detail-action="view-main-layer">${escapeHtml(t('viewMainTimeline'))}</button>`,
       headerClass: 'profileDetailHeader',
       closeable: false,
-      backable: false,
+      backable: canReturnToEvent,
       refreshSearch: options.refreshSearch !== false,
       body: `<section class="profileRules profileRulesInactive">
         <div class="notice info">
@@ -10210,6 +10375,9 @@ function renderProfileRulesPane(options = {}) {
   const draft = state.profileDraft || cloneProfile(profile);
   const dirty = profileDirty();
   const status = dirty ? t('unsavedPreview') : '';
+  const activeDisplayName = dirty && isBuiltinProfile(profile.id)
+    ? nextCustomProfileName(profile.id)
+    : profile.name;
   const profileOptions = state.profiles.map((item) => {
     const name = dirty && item.id === state.profileId && isBuiltinProfile(item.id)
       ? nextCustomProfileName(item.id)
@@ -10376,6 +10544,7 @@ function renderProfileRulesPane(options = {}) {
     </span>`
     : '';
   const actions = `<div class="profileActionStack">
+      <span class="profileActiveNameBadge">${escapeHtml(activeDisplayName)}</span>
       <div class="profilePickerCompact" data-profile-picker-host="detail">
         <select data-profile-picker aria-label="${escapeHtml(t('strategy'))}">${profileOptions}</select>
       </div>
@@ -10387,7 +10556,7 @@ function renderProfileRulesPane(options = {}) {
     actions,
     headerClass: 'profileDetailHeader',
     closeable: false,
-    backable: false,
+    backable: canReturnToEvent,
     refreshSearch: options.refreshSearch !== false,
     body: `<section class="profileRules">
       ${draft.description ? `<p class="profileStrategyDescription">${escapeHtml(draft.description)}</p>` : ''}
@@ -10623,8 +10792,8 @@ function setProfileId(profileId, options = {}) {
   el.profileSelect.value = state.profileId;
   resetSearchTransientExpansions();
   resetProfileDraft();
-  syncProfileInfoSlot();
   clearCurrentSessionOverrides();
+  syncTopbarReadingControls();
   renderTimeline();
   updateMetricActionStates();
   if (!options.keepScroll) resetTimelineScroll();
@@ -10637,7 +10806,8 @@ async function changeProfile(profileId) {
   const focusAnchor = captureFocusAnchor();
   if (profileDirty() && !(await resolveDirtyProfileBeforeSwitch(profileId))) {
     el.profileSelect.value = state.profileId;
-    renderProfileRulesPane();
+    if (state.detailView.type === 'profileRules') renderProfileRulesPane();
+    else syncTopbarReadingControls();
     return false;
   }
   setProfileId(profileId, { keepScroll: true });
@@ -10738,9 +10908,9 @@ function saveProfileDraft(name = '') {
   localStorage.setItem('sessionAnalyzer.profile', state.profileId);
   el.profileSelect.innerHTML = renderProfileOptions();
   el.profileSelect.value = state.profileId;
-  syncProfileInfoSlot();
   resetProfileDraft();
   clearCurrentSessionOverrides();
+  syncTopbarReadingControls();
   renderTimeline();
   renderProfileRulesPane();
 }
@@ -10748,6 +10918,7 @@ function saveProfileDraft(name = '') {
 function cancelProfileDraft() {
   clearContextReveal({ render: false });
   resetProfileDraft();
+  syncTopbarReadingControls();
   renderTimeline();
   renderProfileRulesPane();
 }
@@ -11143,14 +11314,69 @@ el.detail.addEventListener('change', (event) => {
   }
   const select = event.target.closest('[data-navigation-category]');
   if (!select) return;
+  const wasFocused = document.activeElement === select;
   state.navigationCategoryId = select.value;
   state.navigationCategoryManualId = select.value;
   const item = currentSelectedEvent();
-  if (item) showInspector(item, { replace: true, origin: DETAIL_VIEW_ORIGIN_USER });
+  if (item) {
+    showInspector(item, { replace: true, origin: DETAIL_VIEW_ORIGIN_USER });
+    if (wasFocused) el.detail.querySelector('[data-navigation-category]')?.focus({ preventScroll: true });
+  }
 });
 
 el.profileSelect.addEventListener('change', () => {
   changeProfile(el.profileSelect.value).catch(showError);
+});
+
+el.profileRulesBtn?.addEventListener('click', () => {
+  if (isAnalyzerInteractionDisabled() || !foldingControlsApplicable()) return;
+  if (el.topbarFoldGroup) el.topbarFoldGroup.dataset.profileInfoDismissed = 'true';
+  if (state.detailView?.type === 'profileRules') {
+    if (returnableRulesEventDetailView()) {
+      backDetailView();
+      return;
+    }
+    if (window.matchMedia('(max-width: 760px)').matches) {
+      setMobileView('detail');
+    }
+    el.detail?.querySelector('[data-profile-kind], [data-profile-condition], [data-profile-fallback], [data-profile-picker]')?.focus();
+    return;
+  }
+  state.eventSelectionIntentId += 1;
+  const currentEventView = { ...state.detailView };
+  state.detailHistory.push(currentEventView);
+  state.detailView = { type: 'profileRules', returnToEvent: true, eventId: String(currentEventView.eventId || '') };
+  renderProfileRulesPane({ reveal: true, preserveEventReturn: true });
+});
+
+el.profileRulesBtn?.addEventListener('pointerenter', () => {
+  if (el.profileRulesBtn.disabled || el.profileRulesBtn.hidden) return;
+  if (el.topbarFoldGroup) {
+    el.topbarFoldGroup.removeAttribute('data-profile-info-dismissed');
+    el.topbarFoldGroup.dataset.profileInfoSource = 'rules';
+  }
+  positionProfileInfoPopover(profileInfoSlot);
+});
+
+el.profileRulesBtn?.addEventListener('focusin', () => {
+  if (el.profileRulesBtn.disabled || el.profileRulesBtn.hidden || !el.profileRulesBtn.matches(':focus-visible')) return;
+  if (el.topbarFoldGroup) {
+    el.topbarFoldGroup.removeAttribute('data-profile-info-dismissed');
+    el.topbarFoldGroup.dataset.profileInfoSource = 'rules';
+  }
+  positionProfileInfoPopover(profileInfoSlot);
+});
+
+el.profileRulesBtn?.addEventListener('pointerleave', () => {
+  if (!el.profileRulesBtn.matches(':focus-visible')) {
+    el.topbarFoldGroup?.removeAttribute('data-profile-info-dismissed');
+  }
+});
+
+el.profileRulesBtn?.addEventListener('blur', () => {
+  if (!el.profileRulesBtn.matches(':hover')) {
+    el.topbarFoldGroup?.removeAttribute('data-profile-info-dismissed');
+  }
 });
 
 el.layerSelect.addEventListener('change', () => {
@@ -11477,6 +11703,7 @@ el.searchLayerShortcut?.addEventListener('click', () => {
   }
   hideSearchAssist();
   el.layerSelect?.focus();
+  pulseTopbarControlGroup(el.topbarLayerGroup);
   try {
     el.layerSelect?.showPicker?.();
   } catch {
@@ -11502,18 +11729,29 @@ document.addEventListener('keydown', (event) => {
     hideSearchAssist({ restoreFocus: el.searchAssist?.dataset.mode === 'parameters' });
     return;
   }
-  if (event.altKey && event.key === 'ArrowRight') {
-    const i = state.profiles.findIndex((profile) => profile.id === state.profileId);
-    const next = state.profiles[(i + 1) % state.profiles.length];
-    if (next) {
-      changeProfile(next.id).catch(showError);
-    }
+  if (
+    event.key === 'Escape'
+    && el.topbarFoldGroup
+    && el.topbarFoldGroup.dataset.profileInfoDismissed !== 'true'
+    && (
+      profileInfoSlot?.matches(':hover, :focus-within')
+      || el.profileRulesBtn?.matches(':hover, :focus-visible')
+    )
+  ) {
+    event.preventDefault();
+    el.topbarFoldGroup.dataset.profileInfoDismissed = 'true';
+    return;
   }
-  if (event.altKey && event.key === 'ArrowLeft') {
+  if (event.altKey && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
+    if (isAnalyzerInteractionDisabled() || !foldingControlsApplicable() || !state.profiles.length) return;
+    const step = event.key === 'ArrowRight' ? 1 : -1;
     const i = state.profiles.findIndex((profile) => profile.id === state.profileId);
-    const next = state.profiles[(i - 1 + state.profiles.length) % state.profiles.length];
+    const baseIndex = i >= 0 ? i : 0;
+    const next = state.profiles[(baseIndex + step + state.profiles.length) % state.profiles.length];
     if (next) {
-      changeProfile(next.id).catch(showError);
+      changeProfile(next.id).then((changed) => {
+        if (changed) pulseTopbarControlGroup(el.topbarFoldGroup);
+      }).catch(showError);
     }
   }
 });
