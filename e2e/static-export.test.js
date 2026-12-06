@@ -5,7 +5,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { profileStaticExport } = require('../scripts/static-export-browser-profile');
 const { createStaticExportFixture } = require('../scripts/static-export-fixture');
+const { FORMAT: METADATA_FORMAT } = require('../src/shared/static-metadata');
 const { staticReferenceFromEvent } = require('../src/shared/static-reference');
 const { startStaticSite } = require('./static-site-helpers');
 
@@ -91,7 +93,7 @@ test('exported viewer runs from a subpath with only static files', { timeout: 12
 test('the browser exposes export locale options and hides omitted raw actions', { timeout: 120000 }, async (t) => {
   const fixture = await createStaticExportFixture();
   t.after(() => fs.rm(fixture.directory, { recursive: true, force: true }));
-  const site = await startStaticSite(t, fixture, { locales: ['en'], raw: false });
+  const site = await startStaticSite(t, fixture, { locales: ['en'], raw: false, maxFileBytes: 6_000 });
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await openPage(t, browser, site, 'zh-CN');
@@ -102,4 +104,15 @@ test('the browser exposes export locale options and hides omitted raw actions', 
   await page.evaluate((target) => window.sessionAnalyzer.openEvent(target), { sessionId, eventId: events[0].id });
   await waitForSelectedEvent(page, events[0].id);
   assert.equal(await page.locator('#detail [data-detail-action="raw"]').count(), 0);
+
+  await t.test('the browser profiler reads a sharded session list', async () => {
+    const { dataVersion } = site.transport.config;
+    const listPath = path.join(site.out, 'data', dataVersion, 'sessions.en.json');
+    assert.equal(JSON.parse(await fs.readFile(listPath, 'utf8')).format, METADATA_FORMAT);
+    const profile = await profileStaticExport({ site: site.out, common: 'common-term', rare: 'rare-static-needle',
+      maxFirstScreenBytes: 5 * 1024 * 1024 });
+    assert.equal(profile.dataVersion, dataVersion);
+    assert.deepEqual(profile.benchmarks.map(({ cpuRate }) => cpuRate), [1, 1, 4, 4]);
+    assert.ok(profile.gates.every(({ passed }) => passed));
+  });
 });

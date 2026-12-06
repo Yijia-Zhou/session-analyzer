@@ -7,6 +7,7 @@ const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { parseArgs } = require('node:util');
 const { chromium } = require('playwright');
+const { loadStaticTransport } = require('../src/browser/static-transport');
 const { HARD_FILE_BYTES, MAX_FILES } = require('../src/static-export-files');
 
 const PREFIX = '/preview/';
@@ -44,16 +45,16 @@ function createProfileServer(realSite) {
   });
 }
 
-async function readExport(site) {
-  const readJson = filename => fs.readFile(path.join(site, filename), 'utf8').then(JSON.parse);
-  const config = await readJson('static-config.json');
-  if (!/^[a-z0-9][a-z0-9_-]{0,95}$/i.test(config.dataVersion) || !['en', 'zh-CN'].includes(config.defaultLocale)) {
-    throw new Error('Invalid static export configuration.');
-  }
-  const { sessions } = await readJson(path.join('data', config.dataVersion, `sessions.${config.defaultLocale}.json`));
+async function readExport(url) {
+  const transport = await loadStaticTransport(url);
+  if (!transport) throw new Error('The site has no static-config.json.');
+  const { config } = transport;
+  const { sessions } = await transport.request('/api/sessions');
   const largest = sessions.reduce((selected, candidate) => !selected || candidate.bytes > selected.bytes ? candidate : selected, null);
   if (!largest) throw new Error('The exported site has no sessions.');
-  return { config, largest, report: await readJson('export-report.json') };
+  const response = await fetch(new URL('export-report.json', url));
+  if (!response.ok) throw new Error(`Unable to load export-report.json (${response.status}).`);
+  return { config, largest, report: await response.json() };
 }
 
 async function initialTimeline(page, url, largest) {
@@ -127,13 +128,13 @@ function gate(metric, measured, limit) {
 
 async function profileStaticExport({ site, common, rare, maxFirstScreenBytes }) {
   const realSite = await fs.realpath(site);
-  const { config, largest, report } = await readExport(realSite);
   const server = createProfileServer(realSite);
   let browser;
   try {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const url = new URL(PREFIX, `http://127.0.0.1:${server.address().port}`);
+    const { config, largest, report } = await readExport(url);
     browser = await chromium.launch();
     const benchmarks = [];
     for (const cpuRate of [1, 4]) {

@@ -26,7 +26,7 @@ The static transport is selected at the browser API boundary. It makes same-orig
 | Source locators and evidence / 来源位置与证据 | Normalize relative filenames and physical snapshot or dependency digests where present. Compare frozen anchor targets by source coordinate. / 归一相对文件名及存在的本机快照、依赖摘要。按来源坐标比较冻结锚点。 |
 | Image preview / 图像预览 | Retrieve the relative static asset and compare bytes and MIME type. / 取回静态文件并比较字节与 MIME 类型。 |
 | `readAround` | Compare the normalized fields and both continuation sequences, with independent cursor encodings. / 比较归一化字段和两个方向的续读序列，分别使用两侧游标。 |
-| Errors / 错误 | Compare the HTTP status, code and message for shared failures. Check static-only disabled routes separately. Indexing and live-source failures belong to the server. / 共同错误比较状态码、代码和消息。另校验仅静态禁用的路由。索引和实时来源失败属于服务器。 |
+| Errors / 错误 | Compare the HTTP status, code and message for shared failures. Check static-only disabled routes separately. Indexing and live-source failures belong to the server. At the legacy Raw capacity boundary, a live index can reach its byte limit earlier than the frozen index because its keys contain physical paths. / 共同错误比较状态码、代码和消息。另校验仅静态禁用的路由。索引和实时来源失败属于服务器。旧版 Raw 查询接近容量上限时，实时索引的键含本机路径，可能比冻结索引更早用尽字节预算。 |
 
 ## Page API and links / 页面 API 与链接
 

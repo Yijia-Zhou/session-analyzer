@@ -10,6 +10,7 @@ The baseline is `54ea760b3f42b2eac07e4f6c2c7f6e265a4d04dc`, the remote head of `
 - Load search chunks on demand with bounded caching. The baseline uses different text admission paths for the resident/packed and streaming query stores. Keep both semantics, verify on the synthetic pack, and reserve a future candidate index if transport measurements warrant it. / 按需加载检索分片并限制缓存。基线路径中的常驻或紧凑存储与流式存储有不同文本处理方式。保留两种语义并使用合成包核验。若后续传输量测需要，再考虑候选索引。
 - A static event reference identifies a session, layer and physical JSONL source position. Keep it independent of the source directory, runtime index revision and deployment path. The current local `er2` context includes location and filesystem metadata. A future `er3` could bind project and source identity to content hashes of source-relative files. Compatibility and issuance of a new reference require a separate change. / 静态事件引用依据会话、层及物理 JSONL 来源位置，与本机来源目录、运行时索引修订及部署路径无关。现有本地 `er2` 的上下文含位置和文件系统元数据。未来可让 `er3` 基于来源相对路径的内容摘要绑定项目与来源身份。新版本引用的签发与兼容另行实现。
 - Keep the current search UI. `showSearch` accepts the same visible fields in both scopes and rejects `tool` before changing state. `openEvent` leaves adjacent events visible and reports whether the hit is rendered. An adjacent `readAround` cursor has a positive continuation count even when the initial window asked for zero on that side. An oversized record reports its event identity and byte cost. / 复用现有搜索界面。`showSearch` 在两种范围接收同一组可见条件，遇到 `tool` 时在更改状态前拒绝。`openEvent` 保留相邻事件并报告命中是否已显示。即使初始 `readAround` 窗口某一侧请求零条，仍可用正数续读条数的游标翻页。超限记录报告事件标识和字节开销。
+- On baseline `54ea760`, `history serve` starts for a valid recorded root without matching sessions. `history status` returns HTTP 200 with `coverage.sessionCount=0` and `coverage.indexing="complete"`. The Phase B `export-static` command exits with status 1 for the same input and leaves the destination untouched. / 基线 `54ea760` 上，合法的记录项目根没有匹配会话时，`history serve` 仍会启动。`history status` 返回 HTTP 200，报告零个会话及索引完成。阶段 B 的 `export-static` 对同一输入以状态码 1 退出，并保留输出路径原状。
 
 ## Verification plan / 验证计划
 
@@ -37,8 +38,8 @@ CI compares the Node 24 Linux and Windows tree hashes for the same fixture. Git 
 Bootstrap npm 12.0.2 outside the checkout as described in the [development guide](../../development.md). The following commands run from the checkout. Set the recorded project root independently of the physical source directory. / 按[开发说明](../../development.md)在仓库之外安装 npm 12.0.2。下列命令从工作副本运行。日志记录中的项目根与磁盘上的来源目录分别配置。
 
 ```powershell
-$codexHome = '<frozen source directory>'
-$recordedRoot = '<absolute project root as recorded in the log>'
+$codexHome = 'C:\path\to\unpacked-release\codex-home'
+$recordedRoot = '/research-session-logs'
 $site = '<new static output directory>'
 npm ci --strict-allow-scripts
 npm run build
@@ -49,7 +50,7 @@ node scripts/static-export-browser-profile.js --site $site --common '<frequent t
 py -m http.server --bind 127.0.0.1 --directory $site 8080
 ```
 
-Open `http://127.0.0.1:8080/`. Confirm scope and counts, compare representative hits and detail in both languages, follow a fixed link in a fresh tab, and save the report. For a Windows-style recorded root, select Windows project path semantics. Supply the same path configuration to export and parity checks if the frozen source needs one. / 打开 `http://127.0.0.1:8080/` 核对范围与数量，在两种语言中抽查命中和详情，并用新标签页打开固定链接，保存报告。日志中的项目根为 Windows 形式时，选择 Windows 路径语义。使用路径配置的冻结来源，导出和一致性检查须传同一配置。
+Open `http://127.0.0.1:8080/`. Expect 77 sessions in the intended package, including 12 main sessions and 65 subagent sessions. Compare representative hits and detail in both languages, follow a fixed link in a fresh tab, and save the report. For a Windows-style recorded root, select Windows project path semantics. Supply the same path configuration to export and parity checks if the frozen source needs one. / 打开 `http://127.0.0.1:8080/`。预期公开包选中 77 个会话，包含 12 个主会话和 65 个子代理会话。在两种语言中抽查命中和详情，用新标签页打开固定链接，并保存报告。日志中的项目根为 Windows 形式时，选择 Windows 路径语义。使用路径配置的冻结来源，导出和一致性检查须传同一配置。
 
 | Local results to fill / 本地待回填 | Value / 数值 |
 | --- | --- |
@@ -76,6 +77,8 @@ The first cross-platform tree artifacts gave different digests. Independent anal
 
 The second Chromium run passed reading/presentation and search/loading. Its remaining Page API failures showed that Chromium can return rectangles for text inside a closed `details` disclosure. Visible highlighting now also checks disclosure state. The test asserts that the folded Code Mode trace stays closed and unmarked. / 第二次 Chromium 运行通过阅读呈现和搜索加载组。页面 API 剩余失败表明 Chromium 可能为折叠 `details` 中的文字返回几何矩形。修订也检查折叠状态，测试断言折叠的 Code Mode trace 保持关闭且未被标记。
 
+The next [CI run](https://github.com/Yijia-Zhou/session-analyzer/actions/runs/47686319678) passed all three Chromium groups, Linux and Windows package checks, and the cross-platform tree hash comparison. A temporary draft-only CI step ran the scale profiler with the same pinned browser. Its exact reviewed diff is recorded in commit `044469f`. / 下一轮 [CI](https://github.com/Yijia-Zhou/session-analyzer/actions/runs/47686319678) 通过三组 Chromium 测试、Linux 与 Windows 安装包检查及跨平台目录摘要对比。仅针对草稿 PR 的临时 CI 步骤使用同一锁定浏览器完成规模量测，审阅差异记录在提交 `044469f`。
+
 ### Phase B scale run / 阶段 B 规模导出
 
 An instrumented development export of the 77-session fixture produced 112,573 Timeline rows across all three layers, 1,451 files and 2,153,131,058 bytes. The largest file was 5,242,827 bytes. Details accounted for 1,282,011,302 bytes, query data for 635,012,717 bytes, Raw payloads for 203,679,450 bytes and deduplicated images for 905,612 bytes. The run took 1,066,942 ms, before the shared per-session lookup optimization. There were no export warnings. The full site exceeds the 1 GB GitHub Pages published-site limit. Verify aggregate size on the actual frozen source before choosing a host. / 一次 77 会话规模合成导出生成三层共 112,573 条时间线记录、1,451 个文件及 2,153,131,058 字节。最大文件为 5,242,827 字节。详情、查询、原始载荷及去重图片分别为 1,282,011,302、635,012,717、203,679,450 及 905,612 字节。该次量测早于会话查找共享优化，耗时 1,066,942 毫秒，无导出警告。该完整站点超出 GitHub Pages 的 1 GB 发布站点上限，选择托管前需量测真实冻结来源的总量。[GitHub Pages limits / GitHub Pages 上限](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
@@ -83,6 +86,17 @@ An instrumented development export of the 77-session fixture produced 112,573 Ti
 A Node filesystem transport probe counted 1,764,653 uncompressed bytes for the shell and opening-page request set. It read the largest Timeline page in about 234 ms. Common-term search returned 17,190 events at 8.65 s cold and 6.22 s warm, and the rare term returned one event at 5.16 s cold and 4.56 s warm. These are descriptive Node observations. Browser transfer, paint and throttle data belong to the separate Chromium profile. / Node 文件系统传输探针计算页面壳与首屏请求集共 1,764,653 未压缩字节，最大时间线首屏约 234 毫秒。常见词匹配 17,190 条事件，冷热耗时 8.65 秒与 6.22 秒。罕见词匹配一条，冷热耗时 5.16 秒与 4.56 秒。这些为 Node 基准值，浏览器传输、绘制和 CPU 降速另用 Chromium 量测。
 
 The scale fixture's 200 seeded parity queries passed with no differences across Chinese and English text, tools, files and status filters. All 1,442 manifest-listed data files matched both size and SHA-256. A repeat scale run with reusable verified source lookups wrote 2,153,134,133 bytes in about 771 seconds. A packaged CLI smoke also exported all five Sessions in the small synthetic input. / 规模合成包的 200 条固定种子查询均一致，覆盖中英文文本、工具、文件与状态筛选。清单中的 1,442 个数据文件均通过大小及 SHA-256 核验。重用已验证来源查找后，第二次规模导出约 771 秒，输出 2,153,134,133 字节。安装包中的 CLI 也成功导出小型合成输入中的五个会话。
+
+The native Chromium profile exported 77 Sessions and 112,573 Timeline rows to 1,451 files and 2,153,135,442 bytes. The first screen requested 13 resources, totaling 4,550,883 uncompressed body bytes and 4,554,783 transfer bytes. It passed the 5 MiB first-screen gate. The largest file passed the 20 MiB gate at 5,242,827 bytes, and the file count passed the 20,000-file gate. / 锁定 Chromium 的 CI 量测导出 77 个会话及 112,573 条时间线记录，共 1,451 个文件、2,153,135,442 字节。首屏请求 13 个资源，未压缩正文为 4,550,883 字节，传输量为 4,554,783 字节，通过 5 MiB 首屏门槛。最大文件 5,242,827 字节，通过 20 MiB 门槛。总文件数也通过 20,000 个文件的门槛。[Chromium profile / Chromium 量测](https://github.com/Yijia-Zhou/session-analyzer/actions/runs/47686877907/job/146200345857)
+
+| CPU rate / CPU 降速 | Query / 查询 | Largest Timeline / 最大会话首页 (ms) | Cold search / 冷搜 (s) | Warm search / 热搜 (s) | Hits / 命中 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1× | `common-term` | 417 | 9.63 | 9.53 | 17,190 |
+| 1× | `rare-static-needle` | 400 | 5.28 | 5.20 | 1 |
+| 4× | `common-term` | 1,575 | 31.61 | 31.76 | 17,190 |
+| 4× | `rare-static-needle` | 1,655 | 17.37 | 17.53 | 1 |
+
+Each row uses a fresh browser context. Timeline timing ends at the first visible event after selecting the largest Session. The warm search immediately repeats the cold query in the same context. Timings are reference values. The browser profiler reads export metadata through the same static transport as the viewer, including when the Session list is sharded. / 每行使用新的浏览器上下文。最大会话的首页耗时从选择该会话计至首条事件可见。同一上下文在冷搜结束后立即重复查询，得到热搜耗时。耗时仅作参考。浏览器量测与查看器共用静态传输层读取导出元数据，也支持分片的会话清单。
 
 ### Route inventory / 路由清单
 
