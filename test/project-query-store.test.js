@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createHash, Hash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
@@ -192,6 +193,38 @@ test('ProjectQueryStore validates exact Index session ownership and counted stor
     () => validateProjectQueryStore(store, ['session-1']),
     { code: 'PROJECT_QUERY_STORE_CONTRACT_VIOLATION' },
   );
+});
+
+test('projection v1 batches short fields with exactly their independently framed UTF-8 bytes', (t) => {
+  const [event] = fixtureSession().logicalEvents;
+  event.preview = '\ud800';
+  event.searchText = '\udc00';
+  const session = { id: 'utf8', logicalEvents: [event], rawEvents: [] };
+  const names = ['界'.repeat(8192), 'é'.repeat(8192), '😀'.repeat(4096)];
+  const tokens = [
+    'project-query-projection-v1', 'main', 1,
+    'main-1', '2026-08-16T00:00:00.000Z', 0, 'tool', 'command', 'failed', 'shell',
+    'Command', '', 'command', event.preview, event.searchText,
+    3, '/repo/source.js', '/repo/touched.js', '/repo/raw.jsonl', 1, '/repo/touched.js',
+    1, names.length, ...names, 'declared_source', 'protocol', 0, 'raw', 0,
+  ];
+  const expected = Buffer.concat(tokens.flatMap((token) => {
+    const bytes = Buffer.from(String(token), 'utf8');
+    return [Buffer.from(String(bytes.length) + ':', 'ascii'), bytes];
+  }));
+  const digest = createHash('sha256').update(expected).digest('base64url');
+  const updates = [];
+  const original = Hash.prototype.update;
+  t.mock.method(Hash.prototype, 'update', function (data, encoding) {
+    updates.push(Buffer.from(data, encoding));
+    return original.call(this, data, encoding);
+  });
+  assert.equal(projectQueryProjectionDigest(session, () => ({
+    scriptOperation: true, declaredRequestNames: names, requestEvidence: 'declared_source',
+  })), digest);
+  assert.deepEqual(Buffer.concat(updates), expected);
+  assert.ok(updates.length < tokens.length, 'short fields share hash updates');
+  assert.ok(updates.every((part) => part.length <= 32 * 1024), 'bounded in UTF-8 bytes');
 });
 
 test('ProjectQueryStore projection digest is derived from encoded row facts', () => {

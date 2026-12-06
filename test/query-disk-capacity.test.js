@@ -8,8 +8,8 @@ const path = require('node:path');
 const {
   buildProjectQueryStore, createProjectQueryStoreBuilder, disposeProjectQueryStore,
   PROJECT_QUERY_CHUNK_MAX_BYTES,
-  projectQueryProjectionDigest, projectQueryProjectionDigestForSession,
-  scanProjectQueryShard, validateProjectQueryStoreForCommit,
+  projectQueryProjectionDigest, projectQueryProjectionDigestAsync, projectQueryProjectionDigestForSession,
+  scanProjectQueryShard, validateProjectQueryStore, validateProjectQueryStoreForCommit,
 } = require('../src/project-query-store');
 const { withQueryStoreBuildScope, readSingleDiskText, TEXT_BYTES } = require('../src/project-query-disk');
 const { matchText } = require('../src/history-search-text');
@@ -129,6 +129,52 @@ test('adaptive spill preserves existing memory rows, projection digests and stru
   const hits = await query.filterSessions(index, { q: 'needle', layer: 'main', file: 'src/capacity.js' });
   assert.equal(hits.matchingEventTotal, 2);
   assert.equal((await query.filterSessions(index, { q: 'needle', layer: 'main', status: 'failed' })).total, 0);
+});
+
+test('materialized, packed and disk projections preserve v1 at UTF-16 slice and UTF-8 read boundaries', async (t) => {
+  const session = {
+    id: 'utf8',
+    logicalEvents: [{
+      id: 'm', layer: 'main', preview: 'x'.repeat(65535) + '😀',
+      searchText: 'y'.repeat(262143) + '😀\udc00',
+    }],
+    rawEvents: [{ rawId: 'r', preview: '界'.repeat(8193), searchText: '' }],
+  };
+  // Recorded with the unbatched writer at 066ab424, independent of both store builders.
+  const digest = 'zxXImtSjlGmf7iFAxXsMckPx2ZS4ZKMO7ju-80bUMbY';
+  assert.equal(projectQueryProjectionDigest(session), digest);
+  assert.equal(await projectQueryProjectionDigestAsync(session), digest);
+  for (const memoryRows of [10, 0]) {
+    const store = buildProjectQueryStore([session], { memoryRows, tempRoot: tempRoot(t) });
+    t.after(() => disposeProjectQueryStore(store));
+    assert.equal(store.schemaVersion, memoryRows === 0 ? 3 : 2);
+    assert.equal(store.shardsBySessionId.get(session.id).projectionDigest, digest);
+    validateProjectQueryStore(store, [session.id]);
+    await validateProjectQueryStoreForCommit(store, [session.id]);
+  }
+});
+
+test('commit yields inside a lazy text range and observes abort before reading its remainder', async (t) => {
+  const session = capacitySession('lazy', 1, 'next field', ['main']);
+  session.logicalEvents[0].preview = 'x'.repeat(2 * TEXT_BYTES + 1);
+  const store = buildProjectQueryStore([session], { memoryRows: 0, tempRoot: tempRoot(t) });
+  t.after(() => disposeProjectQueryStore(store));
+  const page = store.shardsBySessionId.get(session.id).main.pages[0];
+  const controller = new AbortController();
+  const reason = new Error('stop after the first text chunk');
+  let textBytesRead = 0;
+  const read = fs.readSync;
+  t.mock.method(fs, 'readSync', function (fd, buffer, offset, length, position) {
+    const count = read(fd, buffer, offset, length, position);
+    if (position < page.start) {
+      if (!textBytesRead) setImmediate(() => controller.abort(reason));
+      textBytesRead += count;
+    }
+    return count;
+  });
+  await assert.rejects(validateProjectQueryStoreForCommit(store, [session.id], { signal: controller.signal }),
+    error => error === reason);
+  assert.equal(textBytesRead, TEXT_BYTES);
 });
 
 test('disk manifest depends on values rather than V8 object or string representations', async (t) => {
