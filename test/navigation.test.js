@@ -115,6 +115,33 @@ test('leaving a temporary target for another event or profile removes stale targ
   }
 });
 
+test('returnToEvent rules overlay preserves temporary target selection while plain rules cleanup removes it', () => {
+  const reveal = { sourceEventId: 'source', event: { id: 'temporary-target' } };
+  const history = [
+    { type: 'inspector', eventId: 'source' },
+    { type: 'inspector', eventId: 'temporary-target' },
+  ];
+  const overlayResult = navigation.reconcileTemporaryEventReveal({
+    reveal,
+    detailView: { type: 'profileRules', returnToEvent: true, eventId: 'temporary-target' },
+    history,
+  });
+  assert.equal(overlayResult.reveal, reveal);
+  assert.equal(overlayResult.cleared, false);
+  assert.equal(overlayResult.selectedEventId, 'temporary-target');
+  assert.deepEqual(overlayResult.history, history);
+
+  const plainRulesResult = navigation.reconcileTemporaryEventReveal({
+    reveal,
+    detailView: { type: 'profileRules' },
+    history,
+  });
+  assert.equal(plainRulesResult.reveal, null);
+  assert.equal(plainRulesResult.cleared, true);
+  assert.equal(plainRulesResult.selectedEventId, '');
+  assert.deepEqual(plainRulesResult.history.map((view) => view.eventId), ['source']);
+});
+
 test('enclosing operation affordance is gated by presentation relevance without translating relation data', () => {
   const nested = {
     id: 'nested',

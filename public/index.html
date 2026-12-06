@@ -65,7 +65,10 @@
               </section>
               <section class="searchAssistSection" data-search-assist-section="layer" aria-labelledby="searchLayerHeading">
                 <button id="searchLayerShortcut" class="searchLayerShortcut" type="button">
-                  <strong id="searchLayerHeading">Layer</strong>
+                  <span class="searchLayerShortcutCopy">
+                    <strong id="searchLayerHeading">Layer</strong>
+                    <span id="searchLayerHint" class="searchLayerShortcutHint">Changes the whole viewer context</span>
+                  </span>
                   <span class="searchLayerShortcutSelection">
                     <span id="searchLayerShortcutValue">Main timeline</span>
                     <span class="searchLayerShortcutArrow" aria-hidden="true">›</span>
@@ -124,16 +127,31 @@
           </div>
         </div>
         <div class="topbarDetailControls">
-          <select id="layerSelect" aria-label="Layer">
-            <option value="main">Main timeline</option>
-            <option value="protocol">Protocol layer</option>
-            <option value="raw">Raw records</option>
-          </select>
-          <div class="foldControls">
-            <div class="profilePickerCompact profilePickerTopbar" data-profile-picker-host="topbar">
-              <select id="profileSelect" aria-label="Folding strategy"></select>
+          <div id="topbarLayerGroup" class="topbarControlGroup topbarLayerGroup">
+            <div class="topbarControlMeta">
+              <label id="topbarLayerLabel" class="topbarControlLabel" for="layerSelect">Layer</label>
+              <span id="topbarLayerScopeBadge" class="topbarControlStatus" hidden></span>
             </div>
-            <button id="resetFoldsBtn" class="ghostBtn" type="button" hidden>Reset folds</button>
+            <select id="layerSelect" aria-label="Layer">
+              <option value="main">Main timeline</option>
+              <option value="protocol">Protocol layer</option>
+              <option value="raw">Raw records</option>
+            </select>
+          </div>
+          <div id="topbarFoldGroup" class="topbarControlGroup topbarFoldGroup">
+            <div class="topbarControlMeta">
+              <label id="topbarFoldLabel" class="topbarControlLabel" for="profileSelect">Folding</label>
+              <div class="topbarControlActions">
+                <span id="topbarFoldStatusBadge" class="topbarControlStatus" hidden></span>
+                <button id="profileRulesBtn" class="topbarMetaAction" type="button" aria-pressed="true">Rules</button>
+              </div>
+            </div>
+            <div class="foldControls">
+              <div class="profilePickerCompact profilePickerTopbar" data-profile-picker-host="topbar">
+                <select id="profileSelect" aria-label="Folding strategy"></select>
+              </div>
+              <button id="resetFoldsBtn" class="ghostBtn" type="button" hidden>Reset folds</button>
+            </div>
           </div>
         </div>
       </div>
