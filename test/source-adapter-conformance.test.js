@@ -801,3 +801,20 @@ test('shared adapter boundary rejects envelope drift and malformed structured re
       && /must be a data property/.test(error.message),
   );
 });
+
+test('shared adapter checks the envelope before structure and rejects accessors without reading them', () => {
+  const event = eventFixture();
+  const detail = detailFixture(event);
+  Object.defineProperty(detail.meta, 'unsafe', { enumerable: true, get() { assert.fail('read an accessor'); } });
+  detail.rawRefs = [];
+  assert.throws(() => conformStructuredLogicalDetail(detail, event), {
+    code: 'LOGICAL_DETAIL_CONTRACT_VIOLATION',
+    path: 'detail.rawRefs',
+  });
+  detail.rawRefs = event.rawRefs;
+  assert.throws(() => conformStructuredLogicalDetail(detail, event), {
+    code: 'LOGICAL_DETAIL_CONTRACT_VIOLATION',
+    path: 'detail.meta',
+    message: /must be a data property/,
+  });
+});

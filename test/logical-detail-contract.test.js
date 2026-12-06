@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  DEFAULT_STRUCTURE_LIMITS,
   DETAIL_METADATA_FACTS,
   DETAIL_PURPOSES,
   DETAIL_RESPONSIBILITIES,
@@ -483,4 +484,37 @@ test('type-aware sanitizer preserves semantic and evidence shapes', () => {
   assert.match(sanitized.title, /embedded data URL omitted/);
   assert.match(sanitized.inspectorSections[0].value.payload, /embedded data URL omitted/);
   assert.equal(validateStructuredLogicalDetailDto(sanitized), sanitized);
+});
+
+test('standalone sanitizer validates its input before applying custom string budgets', () => {
+  const dto = detailDto({
+    meta: { values: Array(DEFAULT_STRUCTURE_LIMITS.maxArrayItems + 1).fill('x') },
+  });
+  const unusedBudget = { valueOf() { assert.fail('input validation must precede string budget conversion'); } };
+  assert.throws(() => sanitizeStructuredLogicalDetailDto(dto, { maxStringChars: unusedBudget }), {
+    code: 'LOGICAL_DETAIL_CONTRACT_VIOLATION',
+    path: 'detail.meta.values',
+    message: /exceeds maximum array length/,
+  });
+
+  const options = { maxArrayItems: dto.meta.values.length, maxStringChars: 2, maxTotalStringChars: 3 };
+  const sanitized = sanitizeStructuredLogicalDetailDto(dto, options);
+  assert.equal(validateStructuredLogicalDetailDto(sanitized, options), sanitized);
+  assert.match(sanitized.title, /^Fi\n/);
+  assert.equal(sanitized.meta.values[0], 'x');
+  assert.match(sanitized.meta.values[1], /large detail value omitted/);
+});
+
+test('standalone sanitizer enforces output structural limits after adding optional envelope keys', () => {
+  const dto = detailDto();
+  delete dto.title;
+  delete dto.subtype;
+  delete dto.sourceLocator;
+  const options = { path: 'fixture', maxObjectEntries: Object.keys(dto).length };
+  assert.equal(validateStructuredLogicalDetailDto(dto, options), dto);
+  assert.throws(() => sanitizeStructuredLogicalDetailDto(dto, options), {
+    code: 'LOGICAL_DETAIL_CONTRACT_VIOLATION',
+    path: 'fixture',
+    message: /exceeds maximum object size/,
+  });
 });
