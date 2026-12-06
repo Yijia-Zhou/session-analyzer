@@ -123,6 +123,25 @@ function rowsForSession(session, layer, presentationForEvent) {
 
 function createProjectionDigestWriter() {
   const hash = createHash('sha256');
+  const batchBytes = 32 * 1024;
+  let pending = '';
+  let pendingBytes = 0;
+  function flush() {
+    if (!pendingBytes) return;
+    hash.update(pending, 'utf8');
+    pending = '';
+    pendingBytes = 0;
+  }
+  function writeShort(text) {
+    const bytes = Buffer.byteLength(text, 'utf8');
+    const prefix = String(bytes) + ':';
+    const size = prefix.length + bytes;
+    if (size > batchBytes - pendingBytes) flush();
+    // The ASCII prefix also prevents adjacent values' unpaired surrogates
+    // from combining when Node encodes the batch.
+    pending += prefix + text;
+    pendingBytes += size;
+  }
   function* parts(value) {
     if (value && typeof value.parts === 'function') { yield* value.parts(); return; }
     const text = typeof value === 'string' ? value : String(value);
@@ -134,6 +153,7 @@ function createProjectionDigestWriter() {
     }
   }
   function* writeSteps(value) {
+    flush();
     const bytes = value && typeof value.parts === 'function'
       ? value.byteLength : Buffer.byteLength(typeof value === 'string' ? value : String(value), 'utf8');
     hash.update(String(bytes) + ':', 'utf8');
@@ -144,7 +164,15 @@ function createProjectionDigestWriter() {
       if (processed >= 262144) { processed = 0; yield; }
     }
   }
-  const write = (value) => { for (const unused of writeSteps(value)) { /* synchronous oracle */ } };
+  function isShortScalar(value) {
+    // A UTF-16 code unit contributes at most three UTF-8 bytes. Leave room
+    // for the decimal prefix inside the 32 KiB batch.
+    return typeof value === 'number' || (typeof value === 'string' && value.length <= 8192);
+  }
+  function write(value) {
+    if (isShortScalar(value)) writeShort(String(value));
+    else for (const unused of writeSteps(value)) { /* synchronous oracle */ }
+  }
   function* rowValues(row) {
     for (const key of ['eventId', 'timestamp', 'physicalLayerOrdinal', 'kind', 'subtype',
       'status', 'toolName', 'sourceLabel', 'recordType', 'payloadType', 'preview', 'searchText']) yield row[key];
@@ -154,7 +182,12 @@ function createProjectionDigestWriter() {
     yield row.declaredRequestNames.length; yield* row.declaredRequestNames;
     yield row.requestEvidence;
   }
-  function* writeRowSteps(row) { for (const value of rowValues(row)) yield* writeSteps(value); }
+  function* writeRowSteps(row) {
+    for (const value of rowValues(row)) {
+      if (isShortScalar(value)) writeShort(String(value));
+      else yield* writeSteps(value);
+    }
+  }
   write('project-query-projection-v1');
   return {
     writeLayer(layer, rowCount) { write(layer); write(rowCount); },
@@ -164,7 +197,7 @@ function createProjectionDigestWriter() {
       signal?.throwIfAborted();
       for (const unused of writeRowSteps(row)) { await yieldToEventLoop(); signal?.throwIfAborted(); }
     },
-    finish() { return hash.digest('base64url'); },
+    finish() { flush(); return hash.digest('base64url'); },
   };
 }
 
