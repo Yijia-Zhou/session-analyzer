@@ -1,5 +1,7 @@
 'use strict';
 
+const { materializeCheckingReadOnlyCallbacks } = require('./helpers/materialization-read-only');
+
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -101,7 +103,7 @@ test('rewritten subagent context stays Raw-only across compact, cache reuse, str
     const index = await build({ ...options, previousIndex });
     if (build === previousBuild) assert.equal(index.totals.reusedFileCount, 1);
     const session = build === codex.buildSourceBackedIndex
-      ? await materializeSessionForIndex(index, index.sessionsById.get(CHILD)) : index.sessionsById.get(CHILD);
+      ? await materializeCheckingReadOnlyCallbacks(index, index.sessionsById.get(CHILD)) : index.sessionsById.get(CHILD);
     assert.equal(session.counts.userMessages, 0);
     assert.equal(session.counts.turns, 1);
     assert.equal(session.counts.assistantMessages, 1);

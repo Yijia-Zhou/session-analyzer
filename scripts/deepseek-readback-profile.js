@@ -16,109 +16,6 @@ function option(name, fallback) {
   return process.argv.find((value) => value.startsWith(`--${name}=`))?.slice(name.length + 3) ?? fallback;
 }
 
-function fingerprintProfileFrom(value) {
-  if (value === 'on') return true;
-  if (value === 'off') return false;
-  throw new Error('fingerprint-profile must be on or off');
-}
-
-const FINGERPRINT_PROFILE_INVOCATIONS = Object.freeze([
-  'private_capture/materialization_context',
-  'private_capture/indexed_session',
-  'private_capture/materialized_session',
-  'private_recheck/materialization_context',
-  'private_recheck/indexed_session',
-  'private_recheck/materialized_session',
-  'projection_recheck/materialized_session',
-]);
-
-const FINGERPRINT_PROFILE_METRICS = ['elapsedMs', 'yieldWaitMs', 'activeComputeMs'];
-const FINGERPRINT_PROFILE_COUNTERS = [
-  'visitTaskCount', 'writeTaskCount', 'byteTaskCount', 'iteratorTaskCount', 'firstObjectVisitCount',
-  'repeatedReferenceCount', 'ownPropertyCount', 'mapEntryCount', 'setEntryCount',
-  'writeTokenCount', 'textValueUtf8Bytes', 'textPrefixBytes', 'binaryHashBytes',
-  'operationCount', 'chunkCount', 'yieldCount', 'hashInputBytes', 'hashUpdateCallCount', 'textHashUpdateCallCount',
-];
-const FINGERPRINT_PROFILE_FIELDS = [
-  'role', ...FINGERPRINT_PROFILE_METRICS, ...FINGERPRINT_PROFILE_COUNTERS,
-];
-
-function fingerprintAttributionFrom(summaries) {
-  assert.ok(Array.isArray(summaries), 'fingerprint profile must be an array');
-  assert.equal(
-    summaries.length,
-    FINGERPRINT_PROFILE_INVOCATIONS.length,
-    'fingerprint profile must contain exactly seven invocations',
-  );
-  const invocations = summaries.map((summary, index) => {
-    const expected = FINGERPRINT_PROFILE_INVOCATIONS[index];
-    assert.ok(summary && typeof summary === 'object', `fingerprint profile invocation ${index} is invalid`);
-    assert.equal(summary.role, expected, `unexpected fingerprint profile invocation ${index}`);
-    assert.deepEqual(
-      Object.keys(summary).sort(),
-      [...FINGERPRINT_PROFILE_FIELDS].sort(),
-      `fingerprint profile invocation ${index} has unexpected fields`,
-    );
-    const invocation = { ...summary };
-    for (const metric of FINGERPRINT_PROFILE_METRICS) {
-      assert.ok(
-        Number.isFinite(summary[metric]) && summary[metric] >= 0,
-        `fingerprint profile invocation ${index} has invalid ${metric}`,
-      );
-    }
-    for (const counter of FINGERPRINT_PROFILE_COUNTERS) {
-      assert.ok(
-        Number.isSafeInteger(summary[counter]) && summary[counter] >= 0,
-        `fingerprint profile invocation ${index} has invalid ${counter}`,
-      );
-    }
-    assert.ok(
-      Math.abs(invocation.elapsedMs - invocation.yieldWaitMs - invocation.activeComputeMs) <= 1e-7,
-      `fingerprint profile invocation ${index} has invalid wall-time accounting`,
-    );
-    assert.equal(
-      invocation.operationCount,
-      invocation.visitTaskCount + invocation.writeTaskCount + invocation.byteTaskCount
-        + invocation.iteratorTaskCount,
-      `fingerprint profile invocation ${index} has invalid operation accounting`,
-    );
-    assert.equal(
-      invocation.chunkCount,
-      Math.floor(invocation.operationCount / 4_096) + 1,
-      `fingerprint profile invocation ${index} has invalid chunk accounting`,
-    );
-    assert.equal(
-      invocation.yieldCount,
-      invocation.chunkCount,
-      `fingerprint profile invocation ${index} has invalid yield accounting`,
-    );
-    assert.equal(
-      invocation.hashInputBytes,
-      invocation.textPrefixBytes + invocation.textValueUtf8Bytes + invocation.binaryHashBytes,
-      `fingerprint profile invocation ${index} has invalid hash-input accounting`,
-    );
-    assert.equal(
-      invocation.hashUpdateCallCount,
-      invocation.textHashUpdateCallCount + invocation.byteTaskCount,
-      `fingerprint profile invocation ${index} has invalid hash-update accounting`,
-    );
-    assert.ok(
-      invocation.writeTokenCount >= invocation.writeTaskCount,
-      `fingerprint profile invocation ${index} has invalid write accounting`,
-    );
-    return invocation;
-  });
-  const totals = Object.fromEntries([...FINGERPRINT_PROFILE_METRICS, ...FINGERPRINT_PROFILE_COUNTERS].map((metric) => [
-    metric,
-    invocations.reduce((sum, invocation) => sum + invocation[metric], 0),
-  ]));
-  assert.ok(
-    Math.abs(totals.elapsedMs - totals.yieldWaitMs - totals.activeComputeMs) <= 1e-7,
-    'fingerprint profile totals have invalid wall-time accounting',
-  );
-  return { invocations, totals };
-}
-
 function sizesFrom(value) {
   const sizes = value.split(',').map(Number);
   if (!sizes.length || sizes.length > 4 || sizes.some((size) => !Number.isInteger(size) || size < 100 || size > 50_000 || size % 2)) {
@@ -205,17 +102,16 @@ async function writeFixture(root, dataRows, compression, shape = 'tool-dense') {
   return { repoRoot, sourceHome, file, plainBytes, artifactBytes, frameCount };
 }
 
-async function worker(dataRows, compression, shape = 'tool-dense', options = { fingerprintProfile: false }) {
+async function worker(dataRows, compression, shape = 'tool-dense') {
   if (compression === 'zstd' && typeof zstdCompressSync !== 'function') throw new Error('This profile needs built-in Zstd compression (Node 22.15+).');
   const { createServer } = require('../server');
   const { materializeSessionForIndex, buildEventDetailForSession } = require('../src/source-adapters');
-  const fingerprintProfile = options?.fingerprintProfile === true;
   const tempParent = path.resolve(os.tmpdir());
   const root = await fsp.mkdtemp(path.join(tempParent, 'session-analyzer-readback-profile-'));
   let server;
   const memory = [];
-  const fingerprintSummaries = fingerprintProfile ? [] : null;
-  let fingerprintAttribution;
+  const projectionChunks = [];
+  let materializationCpuMs;
   const checkpoint = (stage) => memory.push({ stage, ...process.memoryUsage(), maxRSSKiB: process.resourceUsage().maxRSS });
   let materializationCalls = 0;
   let collectingCold = false;
@@ -237,18 +133,21 @@ async function worker(dataRows, compression, shape = 'tool-dense', options = { f
       materializeSession: async (index, indexedSession, options) => {
         materializationCalls += 1;
         if (!collectingCold) return materializeSessionForIndex(index, indexedSession, options);
+        const cpuStart = process.cpuUsage();
         materializationStart = performance.now();
         let session;
-        const materializationOptions = { ...options, onMaterializationPhase: collector.onPhase };
-        if (fingerprintProfile) {
-          materializationOptions.onFingerprintProfile = (summary) => fingerprintSummaries.push(summary);
-        }
+        const materializationOptions = {
+          ...options,
+          onMaterializationPhase: collector.onPhase,
+          onProjectionChunk: (chunk) => projectionChunks.push(chunk),
+        };
         try {
           session = await materializeSessionForIndex(index, indexedSession, materializationOptions);
         } finally {
           materializationEnd = performance.now();
+          const cpu = process.cpuUsage(cpuStart);
+          materializationCpuMs = (cpu.user + cpu.system) / 1_000;
         }
-        if (fingerprintProfile) fingerprintAttribution = fingerprintAttributionFrom(fingerprintSummaries);
         rawEventCount = session.rawEvents.length;
         logicalEventCount = session.logicalEvents.length;
         return session;
@@ -308,6 +207,16 @@ async function worker(dataRows, compression, shape = 'tool-dense', options = { f
     assert.equal(rawEventCount, dataRows + 1);
     assert.equal(logicalEventCount, shape === 'tool-dense' ? dataRows / 2 : dataRows);
     checkpoint('afterColdDetail');
+    assert.ok(projectionChunks.length >= 3);
+    for (const [index, chunk] of projectionChunks.entries()) {
+      assert.equal(chunk.phase, 'materialized_projection');
+      assert.equal(chunk.chunkIndex, index);
+      assert.ok(Number.isSafeInteger(chunk.rowCount) && chunk.rowCount >= 0);
+    }
+    const projectionRows = projectionChunks.reduce((total, chunk) => total + chunk.rowCount, 0);
+    assert.equal(projectionRows, rawEventCount + logicalEventCount);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    checkpoint('afterColdDetailIdle');
     assert.equal(materializationCalls, 1);
     const pairs = Array.from({ length: 12 }, (_, i) => 1 + Math.floor(i * (dataRows / 2 - 2) / 12));
     const distinct = [];
@@ -332,7 +241,7 @@ async function worker(dataRows, compression, shape = 'tool-dense', options = { f
     return {
       dataRows, physicalRows: dataRows + 1, logicalToolEvents: shape === 'tool-dense' ? dataRows / 2 : 0, compression,
       shape, physicalRecordCount: dataRows + 1, rawEventCount, logicalEventCount, uncompressedBytes: fixture.plainBytes,
-      coldAttribution: attribution, ...(fingerprintProfile ? { fingerprintAttribution } : {}),
+      coldAttribution: attribution, materializationCpuMs, projectionRows, projectionCheckpoints: projectionChunks.length,
       materializationCallsBeforeColdDetail: 0, materializationCallsAfterColdDetail: 1,
       plainBytes: fixture.plainBytes, artifactBytes: fixture.artifactBytes, frameCount: fixture.frameCount,
       indexMs: rounded(indexMs), coldDetailMs: rounded(coldDetailMs),
@@ -353,12 +262,11 @@ async function main() {
   const sizes = sizesFrom(option('sizes', '10000,50000'));
   const compressions = compressionsFrom(option('compression', 'plain,zstd'));
   const shapes = shapesFrom(option('shape', 'tool-dense,message-dense'));
-  const fingerprintProfile = fingerprintProfileFrom(option('fingerprint-profile', 'off'));
   if (process.argv.includes('--worker')) {
     assert.equal(sizes.length, 1);
     assert.equal(compressions.length, 1);
     assert.equal(shapes.length, 1);
-    process.stdout.write(`${JSON.stringify(await worker(sizes[0], compressions[0], shapes[0], { fingerprintProfile }))}\n`);
+    process.stdout.write(`${JSON.stringify(await worker(sizes[0], compressions[0], shapes[0]))}\n`);
     return;
   }
   const repositorySha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: path.join(__dirname, '..'), encoding: 'utf8', windowsHide: true }).trim();
@@ -371,7 +279,7 @@ async function main() {
     for (const shape of shapes) {
       for (const compression of compressions) {
         process.stderr.write(`Measuring ${size} rows / ${shape} / ${compression}\n`);
-        const output = execFileSync(process.execPath, [__filename, '--worker', `--sizes=${size}`, `--compression=${compression}`, `--shape=${shape}`, `--fingerprint-profile=${fingerprintProfile ? 'on' : 'off'}`], {
+        const output = execFileSync(process.execPath, [__filename, '--worker', `--sizes=${size}`, `--compression=${compression}`, `--shape=${shape}`], {
           encoding: 'utf8', timeout: 600_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
         });
         results.push(JSON.parse(output));
@@ -393,9 +301,6 @@ module.exports = {
   eventTarget,
   worker,
   shapesFrom,
-  fingerprintProfileFrom,
-  fingerprintAttributionFrom,
-  FINGERPRINT_PROFILE_INVOCATIONS,
 };
 
 if (require.main === module) main().catch((error) => { process.stderr.write(`${error.stack || error}\n`); process.exitCode = 1; });

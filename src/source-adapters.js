@@ -552,115 +552,6 @@ function invokeReadOnlyMaterializationValidator({
   }
 }
 
-async function invokeReadOnlyMaterializationValidatorAsync({
-  callback,
-  args,
-  guardedValues,
-  label,
-  signal,
-  onChunk,
-  onPhase,
-  onFingerprintProfile,
-  reusableGuardedValueIndex,
-}) {
-  const notifyPhase = (phase, state) => {
-    try {
-      onPhase?.({ phase, state });
-    } catch {
-      // Profiling hooks are observational and must never affect validation.
-    }
-  };
-  const fingerprints = [];
-  notifyPhase('materialized_private_fingerprint_capture', 'start');
-  try {
-    for (const [index, value] of guardedValues.entries()) {
-      fingerprints.push(await captureGraphFingerprintAsync(value, {
-        signal,
-        onChunk,
-        phase: 'materialized_private_validator_capture',
-        onFingerprintProfile,
-        profileRole: ['private_capture/materialization_context', 'private_capture/indexed_session', 'private_capture/materialized_session'][index],
-      }));
-    }
-  } catch (error) {
-    if (error?.name === 'AbortError') throw error;
-    throw materializationContractViolation(
-      `${label} inputs could not be fingerprinted`,
-      error,
-      true,
-    );
-  } finally {
-    notifyPhase('materialized_private_fingerprint_capture', 'end');
-  }
-  let callbackRejected = false;
-  let callbackError;
-  let callbackResult;
-  notifyPhase('materialized_private_callback', 'start');
-  try {
-    callbackResult = callback(args);
-  } catch (error) {
-    callbackRejected = true;
-    callbackError = error;
-  } finally {
-    notifyPhase('materialized_private_callback', 'end');
-  }
-  if (!callbackRejected && callbackResult !== undefined) {
-    try {
-      if (callbackResult instanceof Promise) callbackResult.catch(() => {});
-    } catch {
-      // The return value is already a contract violation; suppressing is best-effort only.
-    }
-    callbackRejected = true;
-    callbackError = new Error(`${label} must return undefined synchronously`);
-  }
-  let inputsUnchanged = false;
-  notifyPhase('materialized_private_fingerprint_recheck', 'start');
-  try {
-    inputsUnchanged = true;
-    for (let index = 0; index < guardedValues.length; index += 1) {
-      if (!await graphFingerprintMatchesAsync(guardedValues[index], fingerprints[index], {
-        signal,
-        onChunk,
-        phase: 'materialized_private_validator_recheck',
-        onFingerprintProfile,
-        profileRole: ['private_recheck/materialization_context', 'private_recheck/indexed_session', 'private_recheck/materialized_session'][index],
-      })) {
-        inputsUnchanged = false;
-        break;
-      }
-    }
-  } catch (error) {
-    if (error?.name === 'AbortError') throw error;
-    throw materializationContractViolation(
-      `${label} left inputs unverifiable`,
-      callbackRejected ? callbackError : error,
-      true,
-    );
-  } finally {
-    notifyPhase('materialized_private_fingerprint_recheck', 'end');
-  }
-  if (!inputsUnchanged) {
-    throw materializationContractViolation(
-      `${label} must not mutate inputs`,
-      callbackRejected ? callbackError : undefined,
-      callbackRejected,
-    );
-  }
-  if (callbackRejected) {
-    throw materializationContractViolation(
-      `${label} rejected: ${callbackErrorText(callbackError)}`,
-      callbackError,
-      true,
-    );
-  }
-  if (!Number.isSafeInteger(reusableGuardedValueIndex)
-      || reusableGuardedValueIndex < 0
-      || reusableGuardedValueIndex >= fingerprints.length) {
-    throw new TypeError('Reusable guarded fingerprint index is invalid');
-  }
-  return fingerprints[reusableGuardedValueIndex];
-}
-
 function abortError(signal) {
   if (signal?.reason instanceof Error) return signal.reason;
   const error = new Error('The operation was aborted');
@@ -1536,41 +1427,39 @@ async function materializeSessionWithAdapterOwned(index, indexedSession, adapter
     } finally {
       notifyProjectionPhase(options, 'materialized_canonical_validation', 'end');
     }
-    let materializedFingerprint;
+    throwIfAborted(options.signal);
+    // Registered adapter callbacks and shared projection read these inputs
+    // without modifying them. Adapter conformance tests enforce that contract.
+    const privateValidationLabel = 'Adapter materialized private-state validation';
     notifyProjectionPhase(options, 'materialized_private_validation', 'start');
     try {
-      materializedFingerprint = await invokeReadOnlyMaterializationValidatorAsync({
-        callback: adapter.validateMaterializedPrivateState,
-        args: {
-          materializationContext,
-          indexedSession,
-          session: materializedSession,
-        },
-        guardedValues: [materializationContext, indexedSession, materializedSession],
-        label: 'Adapter materialized private-state validation',
-        signal: options.signal,
-        onChunk: options.onProjectionChunk,
-        onPhase: options.onMaterializationPhase || options.onProjectionPhase,
-        onFingerprintProfile: options.onFingerprintProfile,
-        reusableGuardedValueIndex: 2,
+      const { validateMaterializedPrivateState } = adapter;
+      const result = validateMaterializedPrivateState({
+        materializationContext,
+        indexedSession,
+        session: materializedSession,
       });
+      if (result !== undefined) {
+        try {
+          if (result instanceof Promise) result.catch(() => {});
+        } catch {
+          // The return value is already invalid; suppressing is best-effort only.
+        }
+        throw new Error(`${privateValidationLabel} must return undefined synchronously`);
+      }
+    } catch (error) {
+      throwIfAborted(options.signal);
+      throw materializationContractViolation(
+        `${privateValidationLabel} rejected: ${callbackErrorText(error)}`,
+        error,
+        true,
+      );
     } finally {
       notifyProjectionPhase(options, 'materialized_private_validation', 'end');
     }
-    notifyProjectionPhase(options, 'materialized_fingerprint_reuse', 'start');
-    try {
-      throwIfAborted(options.signal);
-      if (!materializedFingerprint) {
-        throw materializationContractViolation(
-          'Materialized Session could not be fingerprinted before query projection',
-        );
-      }
-    } finally {
-      notifyProjectionPhase(options, 'materialized_fingerprint_reuse', 'end');
-    }
+    throwIfAborted(options.signal);
+
     let materializedProjectionDigest;
-    let projectionRejected = false;
-    let projectionError;
     notifyProjectionPhase(options, 'materialized_projection', 'start');
     try {
       materializedProjectionDigest = await projectQueryProjectionDigestAsync(
@@ -1579,49 +1468,16 @@ async function materializeSessionWithAdapterOwned(index, indexedSession, adapter
         { signal: options.signal, onChunk: options.onProjectionChunk },
       );
     } catch (error) {
-      projectionRejected = true;
-      projectionError = error;
-    } finally {
-      notifyProjectionPhase(options, 'materialized_projection', 'end');
-    }
-    let projectionInputsUnchanged = false;
-    notifyProjectionPhase(options, 'materialized_fingerprint_recheck', 'start');
-    try {
-      projectionInputsUnchanged = await graphFingerprintMatchesAsync(
-        materializedSession,
-        materializedFingerprint,
-        {
-          signal: options.signal,
-          onChunk: options.onProjectionChunk,
-          phase: 'materialized_fingerprint_recheck',
-          onFingerprintProfile: options.onFingerprintProfile,
-          profileRole: 'projection_recheck/materialized_session',
-        },
-      );
-    } catch (fingerprintError) {
-      if (fingerprintError?.name === 'AbortError') throw fingerprintError;
-      throw materializationContractViolation(
-        'Query projection left the Materialized Session unverifiable',
-        projectionRejected ? projectionError : fingerprintError,
-        true,
-      );
-    } finally {
-      notifyProjectionPhase(options, 'materialized_fingerprint_recheck', 'end');
-    }
-    if (!projectionInputsUnchanged) {
-      throw materializationContractViolation(
-        'Query projection must not mutate the Materialized Session',
-        projectionRejected ? projectionError : undefined,
-        projectionRejected,
-      );
-    }
-    if (projectionRejected) {
-      if (projectionError?.name === 'AbortError') throw projectionError;
+      if (error?.name === 'AbortError') throw error;
       throw materializationContractViolation(
         'Materialized Session query projection could not be reconstructed',
-        projectionError,
+        error,
         true,
       );
+    } finally {
+      notifyProjectionPhase(options, 'materialized_projection', 'end');
+      // A cancellation observed here takes precedence over projection failure.
+      throwIfAborted(options.signal);
     }
     notifyProjectionPhase(options, 'materialized_final_admission_check', 'start');
     try {

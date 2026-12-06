@@ -7,12 +7,11 @@ const MATERIALIZATION_COVERAGE_LIMIT_MS = 5;
 const TOP_LEVEL = [
   'materialized_pre_adapter_validation', 'adapter_materialization',
   'materialized_post_adapter_ownership', 'materialized_canonical_validation',
-  'materialized_private_validation', 'materialized_fingerprint_reuse',
-  'materialized_projection', 'materialized_fingerprint_recheck',
+  'materialized_private_validation',
+  'materialized_projection',
   'materialized_final_admission_check',
 ];
 const DEEPSEEK = ['deepseek_materialization_source_read', 'deepseek_materialization_reconstruction'];
-const PRIVATE = ['materialized_private_fingerprint_capture', 'materialized_private_callback', 'materialized_private_fingerprint_recheck'];
 
 // This collector stores only timing metadata. Callback errors are retained and
 // reported after the request, because production deliberately swallows observers.
@@ -83,10 +82,8 @@ function coldAttribution(collector, materializationStart, materializationEnd, de
   const materializationTopLevelMs = exact(phases, TOP_LEVEL);
   const adapter = phases.find((span) => span.phase === 'adapter_materialization');
   const adapterMaterializationMs = exact(adapter.children, DEEPSEEK);
-  const privatePhase = phases.find((span) => span.phase === 'materialized_private_validation');
-  const nestedValidationMs = exact(privatePhase.children, PRIVATE);
   for (const span of phases) {
-    const leaves = span === adapter || span === privatePhase ? span.children : [span];
+    const leaves = span === adapter ? span.children : [span];
     assert.ok(leaves.every((leaf) => leaf.children.length === 0), 'unexpected nested phase topology');
   }
   const sum = (values) => Object.values(values).reduce((total, value) => total + value, 0);
@@ -102,7 +99,7 @@ function coldAttribution(collector, materializationStart, materializationEnd, de
     materializationMs, detailConstructionMs, httpOuterResidualMs: Math.max(0, httpOuterResidualMs),
     materializationAccountedMs, materializationCoverageLimitMs: MATERIALIZATION_COVERAGE_LIMIT_MS,
     materializationTopLevelMs, materializationResidualMs: Math.max(0, materializationResidualMs),
-    adapterMaterializationMs, nestedValidationMs, durationEvents,
+    adapterMaterializationMs, durationEvents,
   };
 }
 
@@ -119,5 +116,5 @@ function assertMaterializationCoverage(attribution, limitMs = MATERIALIZATION_CO
 
 module.exports = {
   createPhaseCollector, coldAttribution, assertMaterializationCoverage,
-  MATERIALIZATION_COVERAGE_LIMIT_MS, TOP_LEVEL, DEEPSEEK, PRIVATE,
+  MATERIALIZATION_COVERAGE_LIMIT_MS, TOP_LEVEL, DEEPSEEK,
 };

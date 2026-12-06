@@ -1869,9 +1869,7 @@ const MATERIALIZATION_TOP_LEVEL_PHASES = Object.freeze([
   'materialized_post_adapter_ownership',
   'materialized_canonical_validation',
   'materialized_private_validation',
-  'materialized_fingerprint_reuse',
   'materialized_projection',
-  'materialized_fingerprint_recheck',
   'materialized_final_admission_check',
 ]);
 

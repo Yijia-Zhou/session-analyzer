@@ -143,7 +143,7 @@ accepted-prefix parse with explicit bounded seed capture
   -> delete temporary seeds and transient attribution diagnostics
   -> project the public Materialized Session
   -> canonical and private-state validation
-  -> fingerprint capture/recheck and query-projection digest equality
+  -> query-projection digest equality
   -> Materialized Session cache admission
 ```
 

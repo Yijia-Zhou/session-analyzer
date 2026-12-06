@@ -5,7 +5,10 @@ const assert = require('node:assert/strict');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { buildEventDetailForSession } = require('../src/source-adapters');
+const { buildEventDetailForSession, getSourceAdapter } = require('../src/source-adapters');
+const { checkUnchanged, materializeCheckingReadOnlyCallbacks } = require('./helpers/materialization-read-only');
+const { projectQueryProjectionDigest, projectQueryProjectionDigestAsync } = require('../src/project-query-store');
+const { disposeIndexResources } = require('../src/index-resources');
 const {
   buildHydratedEventDetail,
   buildIndex,
@@ -33,7 +36,7 @@ async function candidateIndex(t, nestedIds = ['nested-a']) {
     { type: 'response_item', timestamp: '2026-07-14T00:00:05.000Z', payload: { type: 'function_call_output', call_id: 'wait-a', turn_id: 'turn-a', output: 'Script completed\nwait-output-token' } },
   ];
   await fsp.writeFile(path.join(dir, `rollout-${id}.jsonl`), `${records.map(JSON.stringify).join('\n')}\n`, 'utf8');
-  return { id, index: await buildIndex({ repoRoot, codexHome }) };
+  return { id, repoRoot, codexHome, index: await buildIndex({ repoRoot, codexHome }) };
 }
 
 function timeline(index, id, filters = {}) {
@@ -104,6 +107,41 @@ test('candidate A counts and searches one operation plus nested activity while w
   assert.equal(Object.hasOwn(detail.presentation, 'codeModeDeclaredRequests'), false);
   assert.equal(Object.hasOwn(declaredShell.events[0].presentationFacts, 'variant'), false);
   assert.equal(Object.hasOwn(declaredShell.events[0].presentationFacts, 'resultAssociation'), false);
+});
+
+test('registered Codex declared-request projection reads the same graph concurrently and on rejection', async (t) => {
+  const { id, repoRoot, codexHome } = await candidateIndex(t);
+  const index = await getSourceAdapter('codex').buildIndex({ repoRoot, sourceHome: codexHome });
+  t.after(() => disposeIndexResources(index));
+  const indexed = index.sessionsById.get(id);
+  const session = await materializeCheckingReadOnlyCallbacks(index, indexed);
+  const event = session.logicalEvents.find((item) => item.kind === 'code_mode_operation');
+  assert.ok(event);
+  const adapter = getSourceAdapter('codex');
+  const present = adapter.query.projectQueryPresentation;
+  const check = checkUnchanged({ indexed, session, event }, 'Repeated Codex projection');
+  try {
+    assert.deepEqual(present(session, event), {
+      scriptOperation: false, declaredRequestNames: ['shell_command'], requestEvidence: 'declared_source',
+    });
+    assert.equal(projectQueryProjectionDigest(session, present), indexed.queryProjectionDigest);
+    assert.deepEqual(await Promise.all([
+      projectQueryProjectionDigestAsync(session, present),
+      projectQueryProjectionDigestAsync(session, present),
+    ]), [indexed.queryProjectionDigest, indexed.queryProjectionDigest]);
+  } finally {
+    check();
+  }
+
+  const rejection = new Error('event id read failed');
+  const invalidEvent = { ...event, get id() { throw rejection; } };
+  const invalidSession = { ...session, logicalEvents: [...session.logicalEvents, invalidEvent] };
+  const checkRejectedProjection = checkUnchanged(invalidSession, 'Rejected Codex projection');
+  try {
+    await assert.rejects(projectQueryProjectionDigestAsync(invalidSession, present), (error) => error === rejection);
+  } finally {
+    checkRejectedProjection();
+  }
 });
 
 test('large nested link directories retain exact destinations and leave the command and result readable', async t => {

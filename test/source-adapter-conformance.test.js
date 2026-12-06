@@ -23,6 +23,8 @@ const { CANONICAL_SCHEMA_VERSION } = require('../src/shared/canonical-schema');
 const { disposeIndexResources } = require('../src/index-resources');
 const { createOpenCodeFixture, messageRow, TIME } = require('./helpers/opencode-fixture');
 
+const { checkUnchanged, materializeCheckingReadOnlyCallbacks } = require('./helpers/materialization-read-only');
+
 const CODEX_FIXTURE_HOME = path.join(__dirname, 'fixtures', 'codex-home');
 const CODEX_FIXTURE_REPO = 'G:\\vibe\\term-agent';
 const DEEPSEEK_FIXTURE_HOME = path.join(__dirname, 'fixtures', 'deepseek-harness', 'sessions');
@@ -199,12 +201,30 @@ async function assertAdapterIndexConforms(index, expectedPurposes) {
     ]);
   }
   const purposes = new Set();
+  const adapter = getSourceAdapter(index.sourceKind);
+  let checkedPrivateRejection = false;
   let detailCount = 0;
   let fallbackCount = 0;
   let fallbackReadbackVerified = false;
 
   for (const indexedSession of index.sessions) {
-    const session = await materializeSessionForIndex(index, indexedSession);
+    const session = await materializeCheckingReadOnlyCallbacks(index, indexedSession);
+    if (!checkedPrivateRejection && !indexedSession.forkStorageMode) {
+      const invalidPrivateState = {
+        codex: { fields: { _shell: null }, error: /shell must be a string/ },
+        'deepseek-harness': { fields: { _forkSegmentsByRawId: new Map() }, error: /must not retain fork segments/ },
+      }[index.sourceKind];
+      if (invalidPrivateState) {
+        const args = { indexedSession, session: { ...session, ...invalidPrivateState.fields } };
+        const check = checkUnchanged(args, 'Rejected private-state validation');
+        try {
+          assert.throws(() => adapter.validateMaterializedPrivateState(args), invalidPrivateState.error);
+        } finally {
+          check();
+        }
+        checkedPrivateRejection = true;
+      }
+    }
     assert.equal(indexedSession.rawEventCount, session.rawEvents.length);
     assert.equal(indexedSession.logicalEventCount, session.logicalEvents.length);
     for (const event of session.logicalEvents) {
@@ -701,7 +721,8 @@ test('responsibility conformance separates conditional semantics from fixture co
 
 test('Code Mode composites carry outer content and renderer-local request/result/traceability purposes', async (t) => {
   const index = await buildCodeModeFixtureIndex(t);
-  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  const indexed = index.sessions[0];
+  const session = await materializeCheckingReadOnlyCallbacks(index, indexed);
   const event = session.logicalEvents.find((candidate) => candidate.kind === 'code_mode_operation');
   assert.ok(event);
   const detail = await buildEventDetailForSession(index, session, event.id, event.layer);
@@ -780,19 +801,4 @@ test('shared adapter boundary rejects envelope drift and malformed structured re
     (error) => error.code === 'LOGICAL_DETAIL_CONTRACT_VIOLATION'
       && /must be a data property/.test(error.message),
   );
-});
-
-
-test('shared fingerprint diagnostics also observe strict Codex admission without changing results', async () => {
-  const index = await getSourceAdapter('codex').buildIndex({ repoRoot: CODEX_FIXTURE_REPO, sourceHome: CODEX_FIXTURE_HOME });
-  assert.ok(index.sessions.length > 0);
-  const baseline = await materializeSessionForIndex(index, index.sessions[0]);
-  const summaries = [];
-  const observed = await materializeSessionForIndex(index, index.sessions[0], {
-    onFingerprintProfile: (summary) => summaries.push(summary),
-  });
-  assert.deepEqual(observed, baseline);
-  assert.equal(summaries.length, 7);
-  assert.equal(summaries[0].role, 'private_capture/materialization_context');
-  assert.equal(summaries[6].role, 'projection_recheck/materialized_session');
 });
