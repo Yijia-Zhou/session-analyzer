@@ -68,7 +68,16 @@ Package smoke packs the project, installs the tarball into a fresh temporary pro
 
 ## Validation scope / 验证范围
 
-Use development tests, CI and review to enforce read-only behavior and implementation conventions for fixed repository callbacks. Before adding a whole-graph runtime check, identify the independent guarantee it protects. Run runtime checks at source and external input boundaries and wherever ownership, cross-representation equality, privacy, capacity, cancellation or revision safety requires them. / 固定仓库回调的只读性与实现约定由开发测试、CI 和审查保障。引入运行时全图检查前，先明确它保护的独立保证。来源与外部输入边界，以及归属、跨表示等值、隐私、容量、取消或 revision 安全所需的检查，均在运行时执行。
+<a id="runtime-validation-principles"></a>
+
+### Runtime validation principles / 运行时校验原则
+
+- **Validate at meaningful boundaries.** Retain runtime checks for external inputs, source evidence, ownership, cross-representation consistency, privacy, resource limits, cancellation and revision safety. / **在关键边界进行校验。** 保留外部输入、来源证据、归属、跨表示一致性、隐私、资源限制、取消及 revision 安全所需的运行时检查。
+- **Enforce internal implementation conventions during development.** When a check only verifies read-only behavior or another implementation convention of a fixed repository-owned callback or helper, prefer development tests, CI and review. When moving a check to development, use focused tests that exercise the actual implementation. / **在开发阶段验证内部实现约定。** 如果检查仅用于验证仓库内固定回调或辅助函数的只读性等实现约定，优先使用开发测试、CI 和审查。将检查移到开发阶段时，用聚焦测试覆盖实际实现。
+- **Reuse validation when its assumptions still hold.** Before adding, removing or moving a check, identify the guarantee it provides, how that guarantee could fail under supported conditions, and whether an existing boundary provides equivalent protection. Reuse an earlier validation only when it covers the same facts and its assumptions still hold on the relevant call paths and at the point of use. Keep a recheck when it detects changes between the checks or preserves required rejection timing. / **在校验前提仍成立时复用结果。** 新增、移除或移动检查前，明确它提供的保障、该保障在受支持条件下可能怎样失效，以及已有边界是否提供等价保护。只有当先前校验覆盖同一事实，且其前提在相关调用路径和使用时点仍然成立时，才复用结果。若复查能发现两次检查之间发生的变化，或确保在规定时点拒绝，则保留该检查。
+- **Weigh recurring cost and complexity.** Consider execution frequency, traversal scope, latency and memory. Compare the recurring cost of keeping the check with the implementation and maintenance cost of changing it. Require benefits proportionate to any new defensive mechanism or trust tracking. / **权衡持续开销和复杂度。** 考虑执行频率、遍历范围、时延和内存。比较保留检查的持续开销与修改检查的实施及维护成本。新增防御机制或信任追踪应带来相称收益。
+
+### Local validation / 本地验证
 
 For pi reader characterization, run `node scripts/pi-session-profile.js` with other suites paused. Fresh child processes measure a synthetic 4 MiB linear session and a 1,000-entry shared prefix with 16 leaves: physical/projected counts, cold indexing/materialization, first/repeated Detail and project search, memory snapshots and process maximum RSS. `--reader-root=<checkout>` selects another reader checkout. These are descriptive single samples, not timing gates or real-corpus capacity guarantees. / pi reader 量测时暂停其他套件，运行所列脚本。独立新进程测量合成 4 MiB 线性会话及 1,000 条共享前缀、16 个叶的分支树：物理／投影数量、冷索引／物化、首次／重复详情及项目搜索、内存快照及进程最大 RSS。参数可选择另一 reader checkout。结果为描述性单样本，不是时延门槛或真实语料容量保证。
 
