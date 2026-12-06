@@ -44,6 +44,7 @@ When changing product behavior or repository structure:
 - Do not commit real transcript data or unsanitized exports/fixtures; use minimized synthetic or sanitized fixtures. / 不提交真实转录数据或未脱敏导出／fixture；使用最小化合成或脱敏 fixture。
 - Browser assets are generated: edit source, rebuild and test locally, but omit `public/assets/app.js` and `public/vendor/highlightjs/highlight.min.js` changes from ordinary development PRs. Restore only these paths before committing; rebuild before the next preview. Release PRs to `main` and same-repository `main` backmerges commit matching assets. See [asset workflow](docs/design-docs/browser-asset-workflow.md). / 浏览器资产为生成文件：修改源码后在本地构建并测试，但普通开发 PR 不提交上述两个文件的变更。提交前仅恢复这两个路径，下次预览前重新构建。面向 `main` 的发布 PR 与同仓库 `main` 回灌提交匹配资产。详见[资产流程](docs/design-docs/browser-asset-workflow.md)。
 - Keep machine identifiers such as `kind`, `status`, `layer`, `rawRefs`, and `sourceLocator` stable and untranslated. / 保持 `kind`、`status`、`layer`、`rawRefs`、`sourceLocator` 等机器标识稳定，不翻译。
+- Validate at meaningful boundaries and retain runtime checks that provide independent guarantees. Prefer development tests, CI and review for fixed internal implementation conventions. Follow the [runtime validation principles](docs/development.md#runtime-validation-principles). / 在关键边界校验，保留提供独立保障的运行时检查。固定内部实现约定优先由开发测试、CI 和审查保障。遵循[运行时校验原则](docs/development.md#runtime-validation-principles)。
 
 ## Local server startup
 
