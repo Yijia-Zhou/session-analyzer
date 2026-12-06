@@ -187,6 +187,51 @@ async function buildCodeModeFixtureIndex(t) {
   return getSourceAdapter('codex').buildIndex({ repoRoot, sourceHome: home });
 }
 
+const QUERY_TERM = /[\p{L}\p{N}]{3,}/u;
+
+async function assertMaterializedQueries(index, session, query) {
+  const checkUnchangedByQueries = checkUnchanged(session, 'Materialized Session queries');
+  const main = session.logicalEvents.filter((event) => event.layer === 'main');
+  const hitOffset = main.findIndex((event) => QUERY_TERM.test(event.preview || ''));
+  assert.ok(hitOffset >= 0, 'fixture must expose searchable Main text');
+  const first = { layer: 'main', offset: 0, limit: 1 };
+  const later = { ...first, offset: 1 };
+  const hit = { ...first, offset: hitOffset, q: main[hitOffset].preview.match(QUERY_TERM)[0] };
+  const miss = { ...first, q: 'ABSENT_CONFORMANCE_SEARCH_08A2' };
+  try {
+    const [plainPage, laterPage, hitPage, missPage] = await Promise.all(
+      [first, later, hit, miss].map((filters) => query.getTimelineAsync(index, session, filters)),
+    );
+    const mainIds = main.map((event) => event.id);
+    assert.equal(plainPage.total, mainIds.length);
+    assert.deepEqual(plainPage.events.map((event) => event.id), mainIds.slice(0, 1));
+    assert.deepEqual(laterPage.events.map((event) => event.id), mainIds.slice(1, 2));
+    assert.ok(hitPage.searchEventCount > 0);
+    assert.equal(hitPage.events[0].id, mainIds[hitOffset]);
+    assert.equal(hitPage.events[0].hasSearchHit, true);
+    assert.ok(hitPage.events[0].snippet);
+    assert.equal(missPage.searchEventCount, 0);
+    assert.deepEqual(missPage.events, plainPage.events);
+    assert.deepEqual(hitPage, query.getTimeline(index, session, hit));
+    assert.deepEqual(await query.getTimelineAsync(index, session, first), plainPage);
+
+    for (const layer of ['main', 'protocol', 'raw']) {
+      const page = query.getTimeline(index, session, { ...first, layer });
+      const event = page.events[0];
+      if (event) assert.deepEqual(query.getEvent(index, session, event.id, { layer }), event);
+      const suggestions = query.sessionFileSuggestions(index, session, { layer });
+      assert.deepEqual(query.sessionFileSuggestions(index, session, { layer }), suggestions);
+      if (layer === 'main' && suggestions.length) {
+        const file = suggestions[0].file;
+        const activity = query.getFileActivity(index, session, file);
+        assert.deepEqual(query.getFileActivity(index, session, file), activity);
+      }
+    }
+  } finally {
+    checkUnchangedByQueries();
+  }
+}
+
 async function assertAdapterIndexConforms(index, expectedPurposes) {
   assert.equal(await validateIndexCheckingReadOnlyCallbacks(index), index.sourceKind);
   assert.ok(index.projectQueryStore, `${index.sourceKind} must install the shared project query store`);
@@ -202,12 +247,18 @@ async function assertAdapterIndexConforms(index, expectedPurposes) {
   const purposes = new Set();
   const adapter = getSourceAdapter(index.sourceKind);
   let checkedPrivateRejection = false;
+  let checkedQueries = false;
   let detailCount = 0;
   let fallbackCount = 0;
   let fallbackReadbackVerified = false;
 
   for (const indexedSession of index.sessions) {
     const session = await materializeCheckingReadOnlyCallbacks(index, indexedSession);
+    if (!checkedQueries
+        && session.logicalEvents.some((event) => event.layer === 'main' && QUERY_TERM.test(event.preview || ''))) {
+      await assertMaterializedQueries(index, session, adapter.query);
+      checkedQueries = true;
+    }
     if (!checkedPrivateRejection && !indexedSession.forkStorageMode) {
       const invalidPrivateState = {
         codex: { fields: { _shell: null }, error: /shell must be a string/ },
@@ -272,6 +323,7 @@ async function assertAdapterIndexConforms(index, expectedPurposes) {
     }
   }
 
+  assert.ok(checkedQueries, `${index.sourceKind} fixture must exercise materialized queries`);
   assert.ok(detailCount > 0, `${index.sourceKind} fixture must expose logical details`);
   assert.equal(
     fallbackReadbackVerified,

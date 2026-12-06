@@ -1413,6 +1413,22 @@ test('logical timeline consumption enforces index to session to event ownership'
   );
 });
 
+test('explicit Session queries reject an invalid off-page event even with a snapshot ID', async () => {
+  const index = makeCanonicalIndex('claude-code');
+  const session = index.sessions[0];
+  session.materializationSnapshotId = 'synthetic-snapshot';
+  const [event] = session.logicalEvents;
+  session.logicalEvents.push({ ...event, id: 'invalid-event', layer: 'protocol', rawRefs: null });
+  const query = createSessionQuery();
+  const filters = { layer: 'main', q: 'needle', limit: 1 };
+  const invalid = { code: 'CANONICAL_CONTRACT_VIOLATION', message: /invalid-event.*rawRefs/ };
+  assert.throws(() => query.getTimeline(index, session, filters), invalid);
+  await assert.rejects(query.getTimelineAsync(index, session, filters), invalid);
+  assert.throws(() => query.getEvent(index, session, event.id), invalid);
+  assert.throws(() => query.getFileActivity(index, session, 'src/fixture.js'), invalid);
+  assert.throws(() => query.sessionFileSuggestions(index, session), invalid);
+});
+
 test('file suggestions reject a session owned by another source', () => {
   const index = makeCanonicalIndex('claude-code');
   index.sessions[0].sourceKind = 'codex';

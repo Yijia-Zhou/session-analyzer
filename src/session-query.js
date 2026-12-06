@@ -456,16 +456,15 @@ function createSessionQuery(options = {}) {
     };
   }
 
+  // Both callers validate the original event before filtering or projecting it.
   function logicalEventDto(
     event,
-    q,
-    locale = defaultLocale,
+    locale,
     presentationContexts,
     presentationFacts,
-    expectedSourceKind = '',
+    searchMatch,
   ) {
-    const eventSourceKind = validateCanonicalLogicalEventShape(event, expectedSourceKind);
-    const hasSearchHit = q ? eventHasSearchHit(event, q) : false;
+    const hasSearchHit = searchMatch ? searchMatch.hit : false;
     const presentationContext = presentationContexts?.get(event.id);
     const preview = event.deliveredAssistantMessage?.complete === false
       && !event.deliveredAssistantMessage.excerpt
@@ -474,7 +473,7 @@ function createSessionQuery(options = {}) {
     return sanitizeLogicalEventDto({
       id: event.id,
       schemaVersion: event.schemaVersion,
-      sourceKind: eventSourceKind,
+      sourceKind: event.sourceKind,
       timestamp: event.timestamp,
       turnId: event.turnId,
       recordType: '',
@@ -501,7 +500,7 @@ function createSessionQuery(options = {}) {
       sourceLocator: event.sourceLocator,
       rawRefs: event.rawRefs,
       channels: event.channels,
-      snippet: hasSearchHit ? eventSearchSnippet(event, q) : '',
+      snippet: hasSearchHit ? searchMatch.snippet : '',
       ...(presentationContext ? { presentationContext } : {}),
       ...(presentationFacts ? { presentationFacts } : {}),
     });
@@ -922,7 +921,7 @@ function createSessionQuery(options = {}) {
       if (onPage) {
         // Request-local annotations: concurrent searches must not mutate the
         // revision-owned Materialized Session or reuse another query's match.
-        page.push(searchMatch ? { ...event, searchMatch } : event);
+        page.push({ event, searchMatch });
       }
     }
     const presentationContexts = layer === 'main' && page.length
@@ -938,18 +937,23 @@ function createSessionQuery(options = {}) {
       layer,
       eventKinds: eventKindCatalog([session], { locale }),
       facets: layer === 'main' ? presentationFacets([session], { locale, filters }) : [],
-      events: layer === 'raw' ? page.map(({ searchText, searchMatch, ...dto }) => ({
-        ...dto,
-        hasSearchHit: searchMatch?.hit || false,
-        snippet: searchMatch?.snippet || '',
-      })) : page.map((event) => logicalEventDto(
-        event,
-        filters.q,
-        locale,
-        presentationContexts,
-        sessionPresentationFactsForEvent(session, event),
-        session.sourceKind,
-      )),
+      events: page.map(({ event, searchMatch }) => {
+        if (layer === 'raw') {
+          const { searchText, ...dto } = event;
+          return {
+            ...dto,
+            hasSearchHit: searchMatch?.hit || false,
+            snippet: searchMatch?.snippet || '',
+          };
+        }
+        return logicalEventDto(
+          event,
+          locale,
+          presentationContexts,
+          sessionPresentationFactsForEvent(session, event),
+          searchMatch,
+        );
+      }),
     };
   }
 
@@ -1007,11 +1011,9 @@ function createSessionQuery(options = {}) {
       : null;
     return logicalEventDto(
       event,
-      '',
       locale,
       presentationContexts,
       sessionPresentationFactsForEvent(session, event),
-      session.sourceKind,
     );
   }
 
