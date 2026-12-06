@@ -42,6 +42,14 @@ The [2026-09-29 follow-up](../design-docs/claude-2.1.283-compatibility.md) captu
 
 ## Tracked items / 跟踪条目
 
+<a id="opencode-retirement-cleanup-test"></a>
+
+### 35. OpenCode retirement cleanup test timing / OpenCode 退役清理测试时序
+
+Deferred. In the first #128 Ubuntu Node 24 run, the test did not observe snapshot-directory removal within its polling window after the retired HTTP request returned `409 INDEX_REVISION_RETIRED` and the underlying read was released. The same commit passed on rerun. Two alternating local runs each on the baseline and candidate also passed. The affected request did not reach the changed query or DTO code. / 延期。#128 首轮 Ubuntu Node 24 中，退役 HTTP 请求已返回 `409 INDEX_REVISION_RETIRED` 并放行底层读取，测试仍未在轮询窗口内观察到快照目录删除。同一提交重跑通过，基线与候选在本机交替各复跑两次也均通过。受影响请求未执行本次变更的查询或 DTO 代码。[CI run](https://github.com/Yijia-Zhou/session-analyzer/actions/runs/47629222842) · [Lifecycle test / 生命周期测试](../../test/opencode-lifecycle.test.js)
+
+Reopen if CI repeats the failure or a supported cleanup path leaks resources. Capture underlying work settlement, release of the final resource lease and the filesystem cleanup outcome so the test can distinguish delayed completion from a resource leak. / CI 再现失败或受支持的清理路径发生资源泄漏时重新处理。记录底层工作结算、最后一个资源 lease 释放以及文件系统清理结果，以便区分迟到完成和资源泄漏。
+
 <a id="deepseek-code-mode-directory-capacity"></a>
 
 ### 34. DeepSeek Code Mode directory capacity / DeepSeek Code Mode 目录容量
