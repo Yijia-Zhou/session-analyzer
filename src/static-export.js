@@ -18,6 +18,7 @@ const { snapshotStaticQuery, projectSearchTextMode } = require('./static-query-s
 const { HARD_FILE_BYTES, EXPORT_FORMAT, sha256, compareText, inputFingerprint, checkOutputDirectory,
   installOutput, createStaticWriter } = require('./static-export-files');
 const { stableJson, portableProjection, portableSourcePath, portableStatePayload } = require('./shared/static-projection');
+const { STATIC_EXPORT_MARKER } = require('./shared/static-metadata');
 const { sourceFile, staticReferenceFromEvent } = require('./shared/static-reference');
 const { SUPPORTED_LOCALES } = require('./shared/i18n');
 
@@ -103,6 +104,7 @@ async function copyBrowserAssets(writer, title) {
     if (relative === 'index.html') {
       const htmlTitle = String(title).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       contents = contents.toString('utf8')
+        .replace(/<head>/i, `<head>\n    <meta name="${STATIC_EXPORT_MARKER}" content="1">`)
         .replace(/\b(src|href)="\/(?!\/)/g, '$1="./')
         .replace(/<title>[^<]*<\/title>/, () => `<title>${htmlTitle}</title>`);
     }

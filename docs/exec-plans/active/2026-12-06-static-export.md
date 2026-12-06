@@ -70,11 +70,15 @@ Independent review is recorded with the exact staged base and diff, separating s
 
 Local evidence before CI included a full Node run (3,366 passed, two skipped), build and asset verification, package smoke, focused checks after review, and matching synthetic tree hashes on Linux under two process locales and time zones. CI supplies Windows and pinned Chromium evidence. / CI 前的本地证据包括全量 Node 测试（3,366 通过、两项跳过）、构建及资产校验、安装包 smoke、审阅后聚焦检查，以及 Linux 下两种进程区域及时区的合成导出目录摘要一致。Windows 与锁定 Chromium 由 CI 提供证据。
 
+The first CI run passed Node and package tests on both platforms. Chromium exposed a startup regression from probing the static manifest in the live viewer. The follow-up gives only generated entry documents the static marker and keeps compound Page API locale pinning separate from ordinary requests. Its exact reviewed diff is recorded in the follow-up commit. / 首次 CI 的双平台 Node 与安装包检查通过。Chromium 发现实时查看器启动时尝试读取静态清单的回归。修订只在导出入口设置静态标记，并把页面 API 的固定语言限定在组合查询。确切受审差异记录在修订提交中。
+
 ### Phase B scale run / 阶段 B 规模导出
 
 An instrumented development export of the 77-session fixture produced 112,573 Timeline rows across all three layers, 1,451 files and 2,153,131,058 bytes. The largest file was 5,242,827 bytes. Details accounted for 1,282,011,302 bytes, query data for 635,012,717 bytes, Raw payloads for 203,679,450 bytes and deduplicated images for 905,612 bytes. The run took 1,066,942 ms, before the shared per-session lookup optimization. There were no export warnings. The full site exceeds the 1 GB GitHub Pages published-site limit. Verify aggregate size on the actual frozen source before choosing a host. / 一次 77 会话规模合成导出生成三层共 112,573 条时间线记录、1,451 个文件及 2,153,131,058 字节。最大文件为 5,242,827 字节。详情、查询、原始载荷及去重图片分别为 1,282,011,302、635,012,717、203,679,450 及 905,612 字节。该次量测早于会话查找共享优化，耗时 1,066,942 毫秒，无导出警告。该完整站点超出 GitHub Pages 的 1 GB 发布站点上限，选择托管前需量测真实冻结来源的总量。[GitHub Pages limits / GitHub Pages 上限](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
 
 A Node filesystem transport probe counted 1,764,653 uncompressed bytes for the shell and opening-page request set. It read the largest Timeline page in about 234 ms. Common-term search returned 17,190 events at 8.65 s cold and 6.22 s warm, and the rare term returned one event at 5.16 s cold and 4.56 s warm. These are descriptive Node observations. Browser transfer, paint and throttle data belong to the separate Chromium profile. / Node 文件系统传输探针计算页面壳与首屏请求集共 1,764,653 未压缩字节，最大时间线首屏约 234 毫秒。常见词匹配 17,190 条事件，冷热耗时 8.65 秒与 6.22 秒。罕见词匹配一条，冷热耗时 5.16 秒与 4.56 秒。这些为 Node 基准值，浏览器传输、绘制和 CPU 降速另用 Chromium 量测。
+
+The scale fixture's 200 seeded parity queries passed with no differences across Chinese and English text, tools, files and status filters. All 1,442 manifest-listed data files matched both size and SHA-256. A repeat scale run with reusable verified source lookups wrote 2,153,134,133 bytes in about 771 seconds. A packaged CLI smoke also exported all five Sessions in the small synthetic input. / 规模合成包的 200 条固定种子查询均一致，覆盖中英文文本、工具、文件与状态筛选。清单中的 1,442 个数据文件均通过大小及 SHA-256 核验。重用已验证来源查找后，第二次规模导出约 771 秒，输出 2,153,134,133 字节。安装包中的 CLI 也成功导出小型合成输入中的五个会话。
 
 ### Route inventory / 路由清单
 

@@ -1,6 +1,7 @@
 'use strict';
 
 const FORMAT = 'session-analyzer-metadata-v1';
+const STATIC_EXPORT_MARKER = 'session-analyzer-static-export';
 
 async function readStaticMetadata(first, load, signal) {
   if (first?.format !== FORMAT || typeof first.first !== 'string') return first;
@@ -34,4 +35,4 @@ async function readStaticMetadata(first, load, signal) {
   return value;
 }
 
-module.exports = { FORMAT, readStaticMetadata };
+module.exports = { FORMAT, STATIC_EXPORT_MARKER, readStaticMetadata };

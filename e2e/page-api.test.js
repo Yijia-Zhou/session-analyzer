@@ -172,5 +172,6 @@ for (const mode of ['server', 'static']) {
     const origin = new URL(url).origin;
     assert(requests.every((request) => request.origin === origin));
     assert.equal(requests.some((request) => request.pathname.startsWith('/api/')), mode === 'server');
+    assert.equal(requests.some((request) => request.pathname.endsWith('/static-config.json')), mode === 'static');
   });
 }

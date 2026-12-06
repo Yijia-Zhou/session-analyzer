@@ -61,6 +61,7 @@ const { sameProjectRoot } = require('../shared/project-root');
 const { interpretProjectPath, PROJECT_PATH_VERSION } = require('../shared/project-path');
 const { queryPagination } = require('../shared/query-pagination');
 const { loadStaticTransport } = require('./static-transport');
+const { STATIC_EXPORT_MARKER } = require('../shared/static-metadata');
 
 let staticTransport = null;
 let staticTransportProbe = null;
@@ -72,10 +73,11 @@ function isTransportRevision(value) {
 async function initializeDataTransport() {
   staticTransportProbe ||= loadStaticTransport(document.baseURI);
   staticTransport = await staticTransportProbe;
-  if (!staticTransport) return;
+  if (!staticTransport) throw Object.assign(new Error('Static export configuration is missing'), { code: 'STATIC_EXPORT_INVALID' });
   const { dataVersion, locales, title } = staticTransport.config;
   window.sessionAnalyzerStaticImagePrefix = `./data/${dataVersion}/`;
   if (title) document.title = title;
+  document.documentElement.toggleAttribute('data-static-export-locales', locales.length > 1);
   for (const option of el.localeSelect?.options || []) option.hidden = !locales.includes(option.value);
 }
 
@@ -776,13 +778,13 @@ function abortableDelay(ms, signal) {
 }
 
 function api(path, options = {}) {
-  const init = { ...options };
+  const { preserveLocale, ...init } = options;
   let requestPath = path;
   let paginationRequest = null;
   const method = String(init.method || 'GET').toUpperCase();
   if (method === 'GET') {
     const url = new URL(path, window.location.origin);
-    if (!url.searchParams.has('locale')) url.searchParams.set('locale', state.locale);
+    if (!preserveLocale || !url.searchParams.has('locale')) url.searchParams.set('locale', state.locale);
     if (/^\/api\/sessions\/[^/]+\/(timeline|file-activity)$/.test(url.pathname)) {
       paginationRequest = {
         ...queryPagination({ offset: url.searchParams.get('offset'), limit: url.searchParams.get('limit') },
@@ -798,6 +800,18 @@ function api(path, options = {}) {
     init.body = JSON.stringify(options.body);
     init.headers = { 'content-type': 'application/json', ...(options.headers || {}) };
   }
+  const validatePage = (body) => {
+    if (paginationRequest && (body.indexRevision !== paginationRequest.indexRevision
+        || body.offset !== paginationRequest.offset || body.limit !== paginationRequest.limit)) {
+      const error = new Error('Timeline or file activity page changed; reload and retry');
+      error.status = 409;
+      error.code = body.indexRevision !== paginationRequest.indexRevision
+        ? 'INDEX_REVISION_RETIRED' : 'INVALID_PAGINATION_RESPONSE';
+      throw error;
+    }
+    return body;
+  };
+  if (staticTransport) return staticTransport.request(requestPath, init).then(validatePage);
   const request = (allowBusyRetry) => fetch(requestPath, init).then(async (res) => {
     let body;
     try {
@@ -828,20 +842,9 @@ function api(path, options = {}) {
       error.sessionFallback = body?.sessionFallback;
       throw error;
     }
-    return body;
+    return validatePage(body);
   });
-  const response = staticTransport ? staticTransport.request(requestPath, init) : request(true);
-  return response.then((body) => {
-    if (paginationRequest && (body.indexRevision !== paginationRequest.indexRevision
-        || body.offset !== paginationRequest.offset || body.limit !== paginationRequest.limit)) {
-      const error = new Error('Timeline or file activity page changed; reload and retry');
-      error.status = 409;
-      error.code = body.indexRevision !== paginationRequest.indexRevision
-        ? 'INDEX_REVISION_RETIRED' : 'INVALID_PAGINATION_RESPONSE';
-      throw error;
-    }
-    return body;
-  });
+  return request(true);
 }
 
 function debounce(fn, ms) {
@@ -6194,7 +6197,7 @@ async function presentPageSearch(query, { restore = false, operation }) {
 }
 
 const pageApi = createPageApi({
-  api,
+  api: (path, options) => api(path, { ...options, preserveLocale: true }),
   beginNavigation: () => pageViewNavigation.start(),
   presentEvent: presentPageEvent,
   presentSearch: presentPageSearch,
@@ -6307,7 +6310,7 @@ for (const input of ['pointerdown', 'wheel', 'touchstart', 'touchmove', 'keydown
 async function init() {
   const requestedLocale = pageViewFragment()?.get('locale');
   if (requestedLocale) state.locale = i18n.resolveLocale(requestedLocale);
-  await initializeDataTransport();
+  if (document.querySelector(`meta[name="${STATIC_EXPORT_MARKER}"]`)) await initializeDataTransport();
   setMobileView(state.mobileView, { scroll: false });
   try {
     const appState = await api('/api/state');

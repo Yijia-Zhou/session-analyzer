@@ -285,6 +285,13 @@ button:hover,
   display: none;
 }
 
+html[data-static-export-locales] .localeControl {
+  display: block;
+  grid-column: 1 / -1;
+  justify-self: end;
+  min-width: 7rem;
+}
+
 .searchbar input,
 .searchbar select,
 .searchbar button {

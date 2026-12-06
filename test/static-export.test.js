@@ -75,6 +75,8 @@ test('export is reproducible after relocation and never publishes the exporter h
   assert.deepEqual(beforeFiles, await readTree(after));
   assert.equal(original.fileCount, beforeFiles.length);
   assert.equal(original.totalBytes, beforeFiles.reduce((total, entry) => total + entry.bytes, 0));
+  assert.match(await fs.readFile(path.join(before, 'index.html'), 'utf8'), /name="session-analyzer-static-export"/);
+  assert.doesNotMatch(await fs.readFile(path.join(__dirname, '../public/index.html'), 'utf8'), /name="session-analyzer-static-export"/);
   const versionDir = `data/${original.dataVersion}/`;
   const manifest = JSON.parse(await fs.readFile(path.join(before, versionDir, 'manifest.json'), 'utf8'));
   assert.deepEqual(manifest.files, beforeFiles.filter((entry) => entry.path.startsWith(versionDir) && entry.path !== `${versionDir}manifest.json`)
