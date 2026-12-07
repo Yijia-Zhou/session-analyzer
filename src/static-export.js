@@ -9,6 +9,7 @@ const { promisify } = require('node:util');
 const { version: packageVersion } = require('../package.json');
 const { loadPathConfig } = require('./cli');
 const { createHistoryService } = require('./history-service');
+const { historyReadTextParts } = require('./history-presentation');
 const { projectSelection } = require('./project-path-context');
 const { buildEventDetailForSession, materializeSessionForIndex, queryForIndex, readImagePreviewForSession,
   resolveLegacyRawOwnerForIndex, turnLineageForIndex, legacyRawLookupCapabilityForIndex } = require('./source-adapters');
@@ -22,19 +23,21 @@ const { STATIC_EXPORT_MARKER } = require('./shared/static-metadata');
 const { sourceFile, staticReferenceFromEvent } = require('./shared/static-reference');
 const { SUPPORTED_LOCALES } = require('./shared/i18n');
 const { readEventDetailForDelivery } = require('./shared/logical-detail-contract');
+const { createStaticAgentText } = require('./static-agent-text');
 
 const checkoutRoot = path.resolve(__dirname, '..');
 const publicRoot = path.join(checkoutRoot, 'public');
 // Increment when the same released package version can produce different data bytes.
 const DATA_REVISION = 2;
 const layers = ['main', 'protocol', 'raw'];
-const defaults = { maxFileBytes: 5 * 1024 * 1024, locales: ['en', 'zh-CN'], title: 'Session Analyzer', raw: true };
+const defaults = { maxFileBytes: 5 * 1024 * 1024, locales: ['en', 'zh-CN'], title: 'Session Analyzer', raw: true, agentText: false };
 const supportedImages = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif' };
 const imageRoute = /^\/api\/sessions\/([^/?#]+)\/events\/([^/?#]+)\/image-previews\/([^/?#]+)$/;
 
 const help = `Usage: session-analyzer export-static --source codex --codex-home <path> --repo <recorded project root> --out <directory>
   [--project-path-semantics posix|windows] [--path-config <file>] [--locales en,zh-CN]
   [--max-file-bytes <bytes>] [--no-raw] [--title <text>] [--force]
+  [--agent-text [--agent-cases <JSON file>] [--package-url <URL> --package-sha256 <digest>]]
 
 Build the browser assets before exporting from a source checkout. Serve the result over HTTP.
 --force replaces a previous export. --no-raw omits Raw routes and files; it does not redact transcripts.`;
@@ -43,7 +46,8 @@ function parseStaticExportArgs(argv) {
   const options = { ...defaults };
   const values = { '--source': 'source', '--codex-home': 'codexHome', '--repo': 'repo', '--out': 'out',
     '--project-path-semantics': 'projectPathSemantics', '--path-config': 'pathConfig', '--locales': 'locales',
-    '--max-file-bytes': 'maxFileBytes', '--title': 'title' };
+    '--max-file-bytes': 'maxFileBytes', '--title': 'title', '--agent-cases': 'agentCases',
+    '--package-url': 'packageUrl', '--package-sha256': 'packageSha256' };
   const seen = new Set();
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -52,6 +56,7 @@ function parseStaticExportArgs(argv) {
     seen.add(flag);
     if (flag === '--force') options.force = true;
     else if (flag === '--no-raw') options.raw = false;
+    else if (flag === '--agent-text') options.agentText = true;
     else if (Object.hasOwn(values, flag)) {
       const value = argv[index + 1];
       if (!value?.trim() || value.startsWith('--')) throw new Error(`Missing value for ${flag}.`);
@@ -77,7 +82,30 @@ function validateOptions(options) {
   if (!Number.isSafeInteger(options.maxFileBytes) || options.maxFileBytes < 1 || options.maxFileBytes > HARD_FILE_BYTES) {
     throw new Error(`--max-file-bytes must be a positive integer up to ${HARD_FILE_BYTES}.`);
   }
+  if (!options.agentText && (options.agentCases || options.packageUrl !== undefined || options.packageSha256 !== undefined)) {
+    throw new Error('--agent-cases and package metadata require --agent-text.');
+  }
+  if (options.packageUrl !== undefined || options.packageSha256 !== undefined) {
+    const url = typeof options.packageUrl === 'string' ? URL.parse(options.packageUrl) : null;
+    if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password
+      || typeof options.packageSha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(options.packageSha256)) {
+      throw new Error('--package-url must be an absolute HTTP(S) URL without credentials and requires a 64-digit --package-sha256.');
+    }
+    options = { ...options, packageUrl: url.href.replaceAll('\\', '%5C'), packageSha256: options.packageSha256.toLowerCase() };
+  }
   return { ...options, locales: SUPPORTED_LOCALES.filter((locale) => options.locales.includes(locale)) };
+}
+
+async function readAgentCases(filename) {
+  if (!filename) return undefined;
+  const cases = JSON.parse((await fs.readFile(filename, 'utf8')).replace(/^\uFEFF/u, ''));
+  if (!Array.isArray(cases) || cases.some((entry) => !entry || typeof entry !== 'object' || Array.isArray(entry)
+      || Object.keys(entry).some((key) => !['title', 'sessionIds'].includes(key)) || typeof entry.title !== 'string' || !entry.title.trim()
+      || !Array.isArray(entry.sessionIds) || !entry.sessionIds.length
+      || entry.sessionIds.some((id) => typeof id !== 'string' || !id.trim()))) {
+    throw new Error('--agent-cases must contain a JSON array of {title, sessionIds} entries with nonempty titles and session IDs.');
+  }
+  return cases.length ? cases.map(({ title, sessionIds }) => ({ title: title.trim(), sessionIds: [...new Set(sessionIds)] })) : undefined;
 }
 
 async function checkBrowserAssets() {
@@ -188,16 +216,16 @@ function omittedPatchLines(detail) {
   return omitted;
 }
 
-async function exportSession({ index, indexed, writer, config, sourceHome, catalog, serverRevision, rawLookup }) {
+async function exportSession({ index, indexed, writer, config, sourceHome, catalog, serverRevision, rawLookup, agentText, children }) {
   const session = await materializeSessionForIndex(index, indexed, { indexRevision: serverRevision });
   if (!session) throw new Error(`Unable to materialize indexed session ${indexed.id}.`);
   return withFrozenCodexSourceRows(index, session, (rawRows, readOptions) => exportMaterializedSession({
-    index, indexed, session, writer, config, sourceHome, catalog, serverRevision, rawLookup, rawRows, readOptions,
+    index, indexed, session, writer, config, sourceHome, catalog, serverRevision, rawLookup, rawRows, readOptions, agentText, children,
   }));
 }
 
 async function exportMaterializedSession({ index, indexed, session, writer, config, sourceHome, catalog,
-  serverRevision, rawLookup, rawRows, readOptions }) {
+  serverRevision, rawLookup, rawRows, readOptions, agentText, children }) {
   const query = queryForIndex(index);
   const sessionKey = sha256(session.id).slice(0, 24);
   const prefix = `s/${sessionKey}`;
@@ -250,16 +278,18 @@ async function exportMaterializedSession({ index, indexed, session, writer, conf
   }
 
   const foundAnchors = new Set();
+  const agentEvents = agentText ? new Map() : null;
   let eventCount = 0;
   for (const locale of config.locales) {
+    const defaultLocale = locale === config.defaultLocale;
     const layerEntries = manifest.query[locale] = {};
     const details = new Map();
     for (const layer of layers) {
       const { timeline, rows } = snapshotStaticQuery(index, session, { layer, locale });
       for (const row of rows) {
         const { dto } = row;
-        if (locale === config.defaultLocale) {
-          const reference = staticReferenceFromEvent(session.id, dto);
+        const reference = defaultLocale ? staticReferenceFromEvent(session.id, dto) : '';
+        if (defaultLocale) {
           if (reference && foundAnchors.has(reference)) throw new Error(`Ambiguous fixed-link anchor for ${session.id}/${dto.id}.`);
           if (reference) foundAnchors.add(reference);
           eventCount += 1;
@@ -271,7 +301,9 @@ async function exportMaterializedSession({ index, indexed, session, writer, conf
           await exportDetailView(entry, dto.id, layer, options, 'folded');
         }
         details.set(JSON.stringify([layer, dto.id]), entry);
-        if (locale === config.defaultLocale && layer !== 'raw') {
+        if (defaultLocale && layer !== 'raw') {
+          if (agentEvents) agentEvents.set(dto.id, { id: dto.id, timestamp: dto.timestamp, kind: dto.kind, layer, ref: reference,
+            parts: historyReadTextParts(dto, entry.default), detailUnavailable: Boolean(entry.defaultError) });
           const relation = turnLineageForIndex(index, session.id, dto.id, serverRevision);
           for (const kind of ['parent', 'root']) {
             // All exported owners and destinations receive full Detail and source
@@ -287,6 +319,17 @@ async function exportMaterializedSession({ index, indexed, session, writer, conf
       layerEntries[layer] = { ...project(timeline), chunks, rowCount: rows.length, pageChunks };
     }
     manifest.details[locale] = await writer.blocks('detail', details, 'detail', { keyed: true, deduplicate: true });
+  }
+
+  if (agentText) {
+    const events = session.logicalEvents.map(({ id }) => {
+      const event = agentEvents.get(id);
+      if (!event) throw new Error(`Missing exported Logical Event ${session.id}/${id} for the text surface.`);
+      return event;
+    });
+    const { id, title, agentNickname } = indexed;
+    const parentSessionId = indexed.parentSessionId || indexed.attachedThread?.parentSessionId;
+    await agentText.writeSession({ session: { id, title, agentNickname, parentSessionId, children }, sessionKey, events });
   }
 
   if (config.capabilities.raw) {
@@ -336,6 +379,8 @@ function exportStaticSite(input) {
 
 async function exportFrozenSite(input) {
   const options = validateOptions({ ...defaults, ...input });
+  const cases = await readAgentCases(options.agentCases);
+  const packageInfo = options.packageUrl ? { url: options.packageUrl, sha256: options.packageSha256 } : undefined;
   const sourceConfigs = options.pathConfig ? await loadPathConfig(options.pathConfig) : undefined;
   const sourceHome = path.resolve(sourceConfigs?.codex?.home || options.codexHome);
   const output = await checkOutputDirectory(options.out, { force: options.force, repoRoot: checkoutRoot,
@@ -348,7 +393,8 @@ async function exportFrozenSite(input) {
   }));
   const dataVersion = sha256(stableJson({ format: EXPORT_FORMAT, packageVersion, dataRevision: DATA_REVISION,
     inputDigest, project: project.path, projectKey: project.key,
-    portableRules, locales: options.locales, raw: options.raw, maxFileBytes: options.maxFileBytes, title: options.title }));
+    portableRules, locales: options.locales, raw: options.raw, maxFileBytes: options.maxFileBytes, title: options.title,
+    ...(options.agentText && { agentText: { version: 1, cases, packageInfo } }) }));
   const dataRoot = `data/${dataVersion}`;
   const service = await createHistoryService({ ...options, sourceConfigs, pathConfig: undefined });
   let stage;
@@ -360,14 +406,29 @@ async function exportFrozenSite(input) {
         const details = diagnostics.samples.map(({ code, path, message }) => `${code}: ${path}: ${message}`).join('\n');
         throw new Error(details ? `${reason}\n${details}` : reason);
       }
+      for (const entry of cases || []) {
+        for (const id of entry.sessionIds) {
+          if (!index.sessionsById.has(id)) throw new Error(`Case entry refers to a session outside the export: ${id}`);
+        }
+      }
+      const sessions = [...index.sessions].sort((left, right) => compareText(left.id, right.id));
+      const children = new Map();
+      if (options.agentText) for (const session of sessions) {
+        const parent = session.parentSessionId || session.attachedThread?.parentSessionId;
+        if (!parent) continue;
+        if (!children.has(parent)) children.set(parent, []);
+        children.get(parent).push(session.id);
+      }
       const config = { schemaVersion: 1, dataVersion, locales: options.locales, defaultLocale: options.locales[0], title: options.title,
-        capabilities: { raw: options.raw, overlay: false, agentText: false }, projectSearchTextMode: projectSearchTextMode(index) };
+        capabilities: { raw: options.raw, overlay: false, agentText: options.agentText }, projectSearchTextMode: projectSearchTextMode(index) };
       const rawLookup = legacyRawLookupCapabilityForIndex(index).status !== 'unavailable';
       const catalog = { sessions: dictionaries(), logicalEventCounts: dictionaries(), legacyRefSessions: dictionaries(),
         legacyRawFiles: dictionaries(), detailFailures: dictionaries() };
       await fs.mkdir(path.dirname(output.target), { recursive: true });
       stage = await fs.mkdtemp(path.join(path.dirname(output.target), '.sa-export-'));
       const writer = createStaticWriter(stage, dataRoot, options.maxFileBytes);
+      const agentText = options.agentText ? createStaticAgentText({ writer, dataVersion, maxFileBytes: options.maxFileBytes,
+        title: options.title, packageInfo, cases }) : null;
       await copyBrowserAssets(writer, options.title);
       await writer.json('static-config.json', config, 'config', { data: false });
       let eventCount = 0;
@@ -383,10 +444,10 @@ async function exportFrozenSite(input) {
         const projectFiles = {};
         for (const layer of layers) projectFiles[layer] = (await get('/api/file-suggestions', { layer })).files;
         await writer.json('project-files.json', projectFiles, 'index');
-        const sessions = [...index.sessions].sort((left, right) => compareText(left.id, right.id));
         for (const indexed of sessions) eventCount += await exportSession({ index, indexed, writer, config,
-          sourceHome, catalog, serverRevision, rawLookup });
+          sourceHome, catalog, serverRevision, rawLookup, agentText, children: children.get(indexed.id) || [] });
       });
+      if (agentText) await agentText.finish();
       await writer.json('catalog.json', catalog, 'index');
       const files = [...writer.entries.values()].filter((entry) => entry.path.startsWith(`${dataRoot}/`))
         .sort((left, right) => compareText(left.path, right.path))

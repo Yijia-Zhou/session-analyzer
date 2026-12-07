@@ -136,7 +136,7 @@ function createStaticWriter(root, dataRoot, targetBytes) {
   const entries = new Map();
   const warnings = [];
 
-  async function write(relative, content, category, { data = true, unit } = {}) {
+  async function write(relative, content, category, { data = true, unit, chunkTarget = data ? targetBytes : null } = {}) {
     const filename = data ? `${dataRoot}/${relative}` : relative;
     if (!validOutputPath(filename)) throw new Error(`Invalid export path: ${filename}`);
     const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content);
@@ -148,7 +148,9 @@ function createStaticWriter(root, dataRoot, targetBytes) {
     }
     if (entries.size >= MAX_FILES) throw new Error(`Static export exceeds ${MAX_FILES} files.`);
     if (bytes.length > HARD_FILE_BYTES) throw new Error(`Static export item ${unit || filename} is ${bytes.length} bytes, above the ${HARD_FILE_BYTES}-byte limit.`);
-    if (data && bytes.length > targetBytes) warnings.push({ code: 'FILE_ABOVE_CHUNK_TARGET', path: filename, bytes: bytes.length, ...(unit ? { unit } : {}) });
+    if (chunkTarget !== null && bytes.length > chunkTarget) {
+      warnings.push({ code: 'FILE_ABOVE_CHUNK_TARGET', path: filename, bytes: bytes.length, ...(unit ? { unit } : {}) });
+    }
     const diskPath = path.join(root, filename);
     await fs.mkdir(path.dirname(diskPath), { recursive: true });
     await fs.writeFile(diskPath, bytes, { flag: 'wx' });
@@ -158,14 +160,17 @@ function createStaticWriter(root, dataRoot, targetBytes) {
 
   async function json(relative, value, category, options) {
     const serialized = stableJson(value);
-    if (options?.data === false || Buffer.byteLength(serialized) <= targetBytes || !value || typeof value !== 'object') {
+    const chunkTarget = options?.chunkTarget ?? (options?.data === false ? null : targetBytes);
+    if (chunkTarget === null || Buffer.byteLength(serialized) <= chunkTarget || !value || typeof value !== 'object') {
       return write(relative, serialized, category, options);
     }
-    const prefix = `${category === 'manifest' ? 'inventory' : 'meta'}/${sha256(relative).slice(0, 24)}`;
+    const directory = options?.data === false ? path.posix.join(path.posix.dirname(relative), 'meta')
+      : category === 'manifest' ? 'inventory' : 'meta';
+    const prefix = `${directory}/${sha256(relative).slice(0, 24)}`;
     const partPath = (index) => `${prefix}/${index.toString(36)}.json`;
     // Account for a fully padded next pointer and the enclosing JSON fields.
     const framingBytes = Buffer.byteLength(stableJson({ next: partPath(MAX_FILES), records: [] }));
-    const available = Math.max(0, targetBytes - framingBytes);
+    const available = Math.max(0, chunkTarget - framingBytes);
     let part = [];
     let partBytes = 0;
     let index = 0;
@@ -173,7 +178,7 @@ function createStaticWriter(root, dataRoot, targetBytes) {
     async function flush(hasNext) {
       const next = hasNext ? JSON.stringify(partPath(index + 1)) : 'null';
       await write(partPath(index), `{"next":${next},"records":[${part.join(',')}]}`, category,
-        part.length === 1 ? { unit: relative } : undefined);
+        { ...options, ...(part.length === 1 ? { unit: relative } : {}) });
       index += 1;
       part = [];
       partBytes = 0;

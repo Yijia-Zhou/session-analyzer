@@ -48,6 +48,7 @@
     "src/history-cli.js",
     "src/static-export.js",
     "src/static-export-files.js",
+    "src/static-agent-text.js",
     "src/static-query-snapshot.js",
     "src/frozen-export-context.js",
     "src/history-browser-open.js",

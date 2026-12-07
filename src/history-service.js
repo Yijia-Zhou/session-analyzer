@@ -12,7 +12,7 @@ const { hasIndexResources, retainIndexResources, withIndexResourceBuildScope,
   withIndexResources, disposeIndexResources } = require('./index-resources');
 const { createSourceDiagnostics } = require('./source-diagnostics');
 const { classifyRetrievalArtifact, mayContainRetrievalArtifact, mayContainCodexRetrievalCall } = require('./history-artifacts');
-const { createHistoryPresentation, detailText } = require('./history-presentation');
+const { createHistoryPresentation, historyDetailPurpose, historyDetailPart } = require('./history-presentation');
 const { fitReadText } = require('./history-read-budget');
 const { groupedSearch, validateGroups } = require('./history-search-groups');
 const { MAX_BODY_BYTES, historyError } = require('./history-server');
@@ -709,14 +709,13 @@ async function createHistoryService(options = {}) {
           text = JSON.stringify(await readIndexedRawRecord(index, hydrated, event.rawId));
           representation = 'raw_record_json';
         } else {
-          if (r.l === 'raw' || (part === 'message' && !['user_message', 'assistant_message'].includes(event.kind))) {
+          const purpose = historyDetailPurpose(r.l, event.kind, part);
+          if (!purpose) {
             values.push({ part, available: false }); continue;
           }
           detail ||= await buildEventDetailForSession(index, hydrated, eventId(event), r.l);
-          const purpose = part === 'message' ? 'content' : part;
-          const sections = [...(detail?.timelineSections || []), ...(detail?.inspectorSections || [])].filter((section) => section.purpose === purpose);
-          if (!sections.length) { values.push({ part, available: false }); continue; }
-          text = input.textFormat === 'text' ? detailText(sections) : JSON.stringify(sections);
+          text = historyDetailPart(detail, purpose, input.textFormat);
+          if (text === undefined) { values.push({ part, available: false }); continue; }
           representation = input.textFormat === 'text' ? 'detail_text' : 'structured_detail_json';
         }
         let from = Math.min(start, text.length);

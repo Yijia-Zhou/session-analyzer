@@ -29,7 +29,8 @@ async function main() {
   const fixture = await createStaticExportFixture();
   try {
     const out = path.join(fixture.directory, 'site');
-    await exportStaticSite({ source: 'codex', codexHome: fixture.codexHome, repo: fixture.repo, projectPathSemantics: 'posix', out });
+    await exportStaticSite({ source: 'codex', codexHome: fixture.codexHome, repo: fixture.repo, projectPathSemantics: 'posix',
+      agentText: true, out });
     const files = await readTree(out);
     if (process.env.STATIC_EXPORT_TREE_ENTRIES) {
       await fs.writeFile(process.env.STATIC_EXPORT_TREE_ENTRIES, `${JSON.stringify(files, null, 2)}\n`);
