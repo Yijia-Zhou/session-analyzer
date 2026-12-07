@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const markdown = require('markdown-it')();
+const MarkdownIt = require('markdown-it');
 const { createStaticExportFixture } = require('../scripts/static-export-fixture');
 const { loadStaticTransport } = require('../src/browser/static-transport');
 const { createHistoryService } = require('../src/history-service');
@@ -17,6 +17,8 @@ const { exportStaticSite, parseStaticExportArgs } = require('../src/static-expor
 
 const packageUrl = 'https://example.org/synthetic.zip';
 const checksum = 'b'.repeat(64);
+const project = { path: '/synthetic/static-export', semantics: 'posix' };
+const markdown = new MarkdownIt();
 
 test('agent text CLI accepts optional paired package metadata and rejects bad publication inputs', () => {
   const args = ['--source', 'codex', '--codex-home', './source', '--repo', '/recorded/project', '--out', './site'];
@@ -40,8 +42,15 @@ test('plain text export matches History read and links the same events from a de
   const child = fixture.sessions.find((session) => session.parent === parent.index);
   const needle = 'synthetic literal text surface check';
   const message = `${needle}\n[untrusted link](https://example.org)\n<script>literal</script>\n\`\`\`\n反例`;
-  await fs.appendFile(path.join(fixture.codexHome, parent.relativeFile), `${JSON.stringify({ timestamp: '2026-01-03T05:00:00Z',
-    type: 'event_msg', payload: { type: 'user_message', message } })}\n`);
+  const records = [
+    { type: 'event_msg', payload: { type: 'user_message', message } },
+    { type: 'response_item', payload: { type: 'function_call', name: 'shell_command', call_id: 'controls-example',
+      arguments: JSON.stringify({ command: 'synthetic-controls' }) } },
+    { type: 'response_item', payload: { type: 'function_call_output', call_id: 'controls-example',
+      output: 'synthetic controls \u0000NUL \u001bESC \u0007BEL \u007fDEL' } },
+  ];
+  await fs.appendFile(path.join(fixture.codexHome, parent.relativeFile), records.map((record, index) =>
+    `${JSON.stringify({ timestamp: `2026-01-03T05:00:0${index}Z`, ...record })}\n`).join(''));
   const agentCases = path.join(fixture.directory, 'cases.json');
   await fs.writeFile(agentCases, `\uFEFF${JSON.stringify([{ title: 'Synthetic case', sessionIds: [parent.id, child.id] }])}`);
   const out = path.join(fixture.directory, 'site');
@@ -56,7 +65,10 @@ test('plain text export matches History read and links the same events from a de
   assert.equal(report.sessionCount, original.sessionCount);
   assert.equal(report.eventCount, original.eventCount);
   const llms = await fs.readFile(path.join(out, 'llms.txt'), 'utf8');
-  assert.match(llms, /history serve/);
+  assert.match(llms, /history serve --source codex --codex-home \$codexHome --repo '\/synthetic\/static-export' --project-path-semantics posix/);
+  assert.match(llms, /extracted `codex-home` directory/);
+  assert.match(llms, /npm version `0\.2\.1` predates these commands/);
+  assert.match(llms, /v0\.3\.0-development\/docs\/development\.md/);
   assert.match(llms, /history search/);
   assert.match(llms, /history read [^`\n]*--text-format text/);
   assert.match(llms, /globalThis\.sessionAnalyzer/);
@@ -68,14 +80,21 @@ test('plain text export matches History read and links the same events from a de
   const index = JSON.parse(await fs.readFile(path.join(out, 'agents/index.json'), 'utf8'));
   assert.equal(index.dataVersion, report.dataVersion);
   assert.equal(index.sessions.length, fixture.sessions.length);
+  assert.ok(llms.includes(`Data version: \`${index.dataVersion}\``));
+  assert.ok(llms.includes(`(\`${parent.id}\`)`));
   assert.ok(index.sessions.every(({ firstBlock }) => llms.includes(firstBlock)));
   const indexedChild = index.sessions.find(({ sessionId }) => sessionId === child.id);
   assert.equal(indexedChild.parentSessionId, parent.id);
   assert.equal(indexedChild.agentNickname, `agent-${child.index + 1}`);
-  assert.ok(index.sessions.find(({ sessionId }) => sessionId === parent.id).childSessionIds.includes(child.id));
+  const indexedParent = index.sessions.find(({ sessionId }) => sessionId === parent.id);
+  assert.ok(indexedParent.childSessionIds.includes(child.id));
   const childText = await fs.readFile(path.join(out, indexedChild.firstBlock), 'utf8');
+  const parentText = await fs.readFile(path.join(out, indexedParent.firstBlock), 'utf8');
   assert.match(childText, /Agent nickname:/);
-  assert.match(childText, /Parent Session:/);
+  const parentDestination = path.posix.relative(path.posix.dirname(indexedChild.firstBlock), indexedParent.firstBlock);
+  const childDestination = path.posix.relative(path.posix.dirname(indexedParent.firstBlock), indexedChild.firstBlock);
+  assert.ok(childText.includes(`- Parent Session: [\`${parent.id}\`](${parentDestination})`));
+  assert.ok(parentText.includes(`[\`${child.id}\`](${childDestination})`));
 
   const site = new URL('https://static.example.test/research/viewer/');
   const transport = await loadStaticTransport(site, { fetchImpl: async (url, { signal } = {}) => {
@@ -101,13 +120,18 @@ test('plain text export matches History read and links the same events from a de
   });
   const seen = [];
   let matched = false;
+  let controls = false;
   for (const block of index.blocks) {
     const bytes = await fs.readFile(path.join(out, block.path));
     assert.equal(bytes.length, block.bytes);
     assert.equal(sha256(bytes), block.sha256);
-    const text = bytes.toString();
-    const ids = [...text.matchAll(/^- Event ID: (.+)$/gm)].map((match) => match[1].replaceAll('\\', ''));
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    assert.doesNotMatch(text, /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u);
+    if (text.includes('synthetic controls \\u0000NUL \\u001bESC \\u0007BEL \\u007fDEL')) controls = true;
+    const ids = [...text.matchAll(/^- Event ID: `([^`]+)`$/gm)].map((match) => match[1]);
     assert.equal(ids.length, block.eventCount);
+    assert.equal([...text.matchAll(/^<a id="event-[a-f0-9]+"><\/a>$/gm)].length, block.eventCount);
+    assert.equal([...text.matchAll(/^- \[Open the event in the viewer\]\(/gm)].length, block.eventCount);
     assert.equal(ids[0] ?? null, block.firstEventId);
     assert.equal(ids.at(-1) ?? null, block.lastEventId);
     if (block.sessionId === parent.id) seen.push(...ids);
@@ -124,6 +148,10 @@ test('plain text export matches History read and links the same events from a de
     matched = true;
   }
   assert.ok(matched);
+  assert.ok(controls, 'the exported result preserves the control characters as visible text');
+  assert.ok(report.agentText.escapedControlCharacters >= 4);
+  assert.ok(report.agentText.eventsWithEscapedControlCharacters >= 1);
+  assert.ok(report.agentText.filesWithEscapedControlCharacters >= 1);
   assert.deepEqual(seen, parentOrder);
   assert.ok(report.categories.agentText > index.blocks.reduce((sum, block) => sum + block.bytes, 0));
 });
@@ -133,7 +161,7 @@ test('UTF-8 text blocks preserve a single oversized event and index shards retai
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const version = 'b'.repeat(64);
   const writer = createStaticWriter(directory, `data/${version}`, 400_000);
-  const surface = createStaticAgentText({ writer, dataVersion: version, maxFileBytes: 400_000, title: 'Bounds' });
+  const surface = createStaticAgentText({ writer, dataVersion: version, maxFileBytes: 400_000, title: 'Bounds', project });
   const session = { id: 'session-with-long-event', title: 'Bounds', children: [] };
   const event = (id, text) => ({ id, layer: 'main', kind: 'user_message', ref: `sf1.synthetic.${id}`, parts: [{ part: 'message', text }] });
   await surface.writeSession({ session, sessionKey: 'safe-key', events: [event('first', '界'.repeat(38_000)),
@@ -154,7 +182,7 @@ test('UTF-8 text blocks preserve a single oversized event and index shards retai
 
   const secondRoot = path.join(directory, 'small');
   const secondWriter = createStaticWriter(secondRoot, `data/${version}`, 700);
-  const smallSurface = createStaticAgentText({ writer: secondWriter, dataVersion: version, maxFileBytes: 700, title: 'Shards' });
+  const smallSurface = createStaticAgentText({ writer: secondWriter, dataVersion: version, maxFileBytes: 700, title: 'Shards', project });
   await smallSurface.writeSession({ session, sessionKey: 'safe-key', events: Array.from({ length: 12 }, (_, i) => event(`small-${i}`, 'short')) });
   await smallSurface.finish();
   const loadSmall = (file) => fs.readFile(path.join(secondRoot, file), 'utf8').then(JSON.parse);
@@ -163,4 +191,80 @@ test('UTF-8 text blocks preserve a single oversized event and index shards retai
   const rebuilt = await readStaticMetadata(pointer, loadSmall);
   assert.equal(rebuilt.blocks.reduce((sum, block) => sum + block.eventCount, 0), 12);
   assert.ok(rebuilt.blocks.every(({ bytes }) => bytes <= 700));
+});
+
+test('raw text preserves identifiers, escapes controls with accurate counts, and keeps titles literal', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'static-agent-text-literal-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const id = 'a-15b9.v3_id:logical:protocol:1';
+  const sessionId = 'a-15b9.v3_id:main';
+  const secondId = 'z-01.v3_id:main';
+  const title = '[02-07](https://example.invalid) *research* `notes` <span>terms</span>';
+  const timestamp = '2026-12-01T11:31:33.708Z';
+  const version = 'c'.repeat(64);
+  const writer = createStaticWriter(directory, `data/${version}`, 5_000_000);
+  const surface = createStaticAgentText({ writer, dataVersion: version, maxFileBytes: 5_000_000,
+    title: 'Case directory', project: { path: "C:\\Cases\\Editors' Notes ‘’‚‛", semantics: 'windows' } });
+  await surface.writeSession({ session: { id: sessionId, title, children: [] }, sessionKey: 'first', events: [
+    { id, timestamp, layer: 'protocol', kind: 'synthetic_result', parts: [{ part: 'result', text: 'a\u0000b\u001bc\u0007d\u007fe\t\r\nnext' }] },
+  ] });
+  await surface.writeSession({ session: { id: secondId, title: '1. Setup [01-01] Intro', children: [] }, sessionKey: 'second', events: [] });
+  assert.deepEqual(await surface.finish(), { escapedControlCharacters: 4, eventsWithEscapedControlCharacters: 1, filesWithEscapedControlCharacters: 1 });
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(await fs.readFile(path.join(directory, 'agents/sessions/first/00001.md')));
+  assert.ok(text.includes(`- Session ID: \`${sessionId}\``));
+  assert.ok(text.includes(`- Event ID: \`${id}\``));
+  assert.ok(text.includes(`- Time: \`${timestamp}\``));
+  assert.ok(text.includes(`- Data version: \`${version}\``));
+  assert.ok(text.includes('a\\u0000b\\u001bc\\u0007d\\u007fe\t\r\n    next'));
+  assert.doesNotMatch(text, /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u);
+  const rendered = new MarkdownIt({ html: true }).render(text);
+  assert.match(rendered, /<h1>\[02-07\]\(https:\/\/example\.invalid\) \*research\* `notes` &lt;span&gt;terms&lt;\/span&gt;<\/h1>/u);
+  assert.doesNotMatch(rendered, /<a href="https:\/\/example\.invalid|<em>research|<span>terms/u);
+  const llms = await fs.readFile(path.join(directory, 'llms.txt'), 'utf8');
+  const targets = markdown.parse(llms, {}).flatMap((token) => token.children || [])
+    .filter((token) => token.type === 'link_open').map((token) => token.attrGet('href'));
+  const entries = targets.filter((target) => target.startsWith('agents/sessions/'));
+  assert.deepEqual(entries, ['agents/sessions/second/00001.md', 'agents/sessions/first/00001.md',
+    'agents/sessions/second/00001.md', 'agents/sessions/first/00001.md']);
+  assert.match(markdown.render(llms), /<li>1\. Setup \[01-01\] Intro: <a href=/u);
+  assert.ok(llms.includes(`(\`${sessionId}\`)`));
+  assert.ok(llms.includes("--repo 'C:\\Cases\\Editors'' Notes ‘‘’’‚‚‛‛' --project-path-semantics windows"));
+});
+
+test('generated History commands preserve scoped path rules for a relocated package', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'static-agent-text-path-rules-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const codexHome = path.join(directory, 'exporter', 'codex-home');
+  const localHome = path.join(directory, 'reader', 'codex-home');
+  const out = path.join(directory, 'site');
+  const repo = '//server/share/project';
+  const scopeDirectory = path.sep === '\\' ? 'review-import' : 'review\\import';
+  const projectPathRules = [{ scope: 'container', path: `sessions/${scopeDirectory}`, interpretation: 'unc' }];
+  const id = '00000000-0000-4000-8000-000000000001';
+  const timestamp = '2026-01-02T09:00:00.000Z';
+  const sessions = path.join(codexHome, 'sessions', scopeDirectory);
+  await fs.mkdir(sessions, { recursive: true });
+  const rows = [
+    { timestamp, type: 'session_meta', payload: { id, cwd: repo, timestamp, cli_version: '0.172.0' } },
+    { timestamp, type: 'event_msg', payload: { type: 'user_message', message: 'Keyword example' } },
+  ];
+  await fs.writeFile(path.join(sessions, `rollout-2026-01-02T09-00-00-${id}.jsonl`), `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`);
+  const pathConfig = path.join(directory, 'export-path-config.json');
+  await fs.writeFile(pathConfig, JSON.stringify({ codex: { home: codexHome, projectPathRules } }));
+  const exportReport = await exportStaticSite({ source: 'codex', codexHome, repo, projectPathSemantics: 'windows', out, pathConfig, agentText: true });
+  assert.equal(exportReport.sessionCount, 1);
+  const llms = await fs.readFile(path.join(out, 'llms.txt'), 'utf8');
+  assert.ok(!llms.includes(codexHome));
+  const command = llms.match(/history serve --source codex --codex-home \$codexHome --repo '([^']+)' --project-path-semantics (windows) --path-config \$pathConfig/u);
+  assert.ok(command);
+  const rules = JSON.parse(llms.match(/\$rules = ConvertFrom-Json -InputObject '([^']+)'/u)[1]);
+  assert.deepEqual(rules.projectPathRules, projectPathRules);
+  await fs.cp(codexHome, localHome, { recursive: true });
+  const localConfig = path.join(directory, 'reader-path-config.json');
+  await fs.writeFile(localConfig, JSON.stringify({ codex: { home: localHome, ...rules } }));
+  const service = await createHistoryService({ source: 'codex', codexHome: localHome, repo: command[1],
+    projectPathSemantics: command[2], pathConfig: localConfig });
+  t.after(() => service.close());
+  const hits = await service.execute('search', { query: 'Keyword example', presentation: 'full' });
+  assert.equal(hits.items[0]?.sessionId, id);
 });

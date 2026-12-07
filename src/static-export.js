@@ -23,7 +23,7 @@ const { STATIC_EXPORT_MARKER } = require('./shared/static-metadata');
 const { sourceFile, staticReferenceFromEvent } = require('./shared/static-reference');
 const { SUPPORTED_LOCALES } = require('./shared/i18n');
 const { readEventDetailForDelivery } = require('./shared/logical-detail-contract');
-const { createStaticAgentText } = require('./static-agent-text');
+const { createStaticAgentText, AGENT_TEXT_REVISION } = require('./static-agent-text');
 
 const checkoutRoot = path.resolve(__dirname, '..');
 const publicRoot = path.join(checkoutRoot, 'public');
@@ -216,18 +216,17 @@ function omittedPatchLines(detail) {
   return omitted;
 }
 
-async function exportSession({ index, indexed, writer, config, sourceHome, catalog, serverRevision, rawLookup, agentText, children }) {
+async function exportSession({ index, indexed, writer, config, sourceHome, catalog, serverRevision, rawLookup, agentText, children, sessionKey }) {
   const session = await materializeSessionForIndex(index, indexed, { indexRevision: serverRevision });
   if (!session) throw new Error(`Unable to materialize indexed session ${indexed.id}.`);
   return withFrozenCodexSourceRows(index, session, (rawRows, readOptions) => exportMaterializedSession({
-    index, indexed, session, writer, config, sourceHome, catalog, serverRevision, rawLookup, rawRows, readOptions, agentText, children,
+    index, indexed, session, writer, config, sourceHome, catalog, serverRevision, rawLookup, rawRows, readOptions, agentText, children, sessionKey,
   }));
 }
 
 async function exportMaterializedSession({ index, indexed, session, writer, config, sourceHome, catalog,
-  serverRevision, rawLookup, rawRows, readOptions, agentText, children }) {
+  serverRevision, rawLookup, rawRows, readOptions, agentText, children, sessionKey }) {
   const query = queryForIndex(index);
-  const sessionKey = sha256(session.id).slice(0, 24);
   const prefix = `s/${sessionKey}`;
   catalog.sessions[session.id] = prefix;
   catalog.logicalEventCounts[session.id] = indexed.logicalEventCount;
@@ -351,7 +350,7 @@ async function exportMaterializedSession({ index, indexed, session, writer, conf
   return eventCount;
 }
 
-function reportFor(writer, sessionCount, eventCount, diagnosticCounts, dataVersion) {
+function reportFor(writer, sessionCount, eventCount, diagnosticCounts, dataVersion, agentText) {
   const entries = [...writer.entries.values()];
   const largestFiles = [...entries].sort((left, right) => right.bytes - left.bytes || compareText(left.path, right.path)).slice(0, 10)
     .map(({ path, bytes }) => ({ path, bytes }));
@@ -366,7 +365,7 @@ function reportFor(writer, sessionCount, eventCount, diagnosticCounts, dataVersi
       totalBytes += bytes;
     }
     report = { format: EXPORT_FORMAT, dataVersion, sessionCount, eventCount, fileCount: files.length, totalBytes, categories,
-      largestFiles, diagnosticCounts, warnings: writer.warnings };
+      largestFiles, diagnosticCounts, warnings: writer.warnings, ...(agentText && { agentText }) };
     const bytes = Buffer.byteLength(stableJson(report));
     if (bytes === reportBytes) return report;
     reportBytes = bytes;
@@ -389,12 +388,12 @@ async function exportFrozenSite(input) {
   const inputDigest = await inputFingerprint(sourceHome);
   const project = projectSelection(options.repo, undefined, options.projectPathSemantics);
   const portableRules = (sourceConfigs?.codex?.projectPathRules || []).map((rule) => ({
-    ...rule, path: portableSourcePath(rule.path, sourceHome),
+    ...rule, path: path.relative(sourceHome, rule.path).split(path.sep).join('/') || '.',
   }));
   const dataVersion = sha256(stableJson({ format: EXPORT_FORMAT, packageVersion, dataRevision: DATA_REVISION,
     inputDigest, project: project.path, projectKey: project.key,
     portableRules, locales: options.locales, raw: options.raw, maxFileBytes: options.maxFileBytes, title: options.title,
-    ...(options.agentText && { agentText: { version: 1, cases, packageInfo } }) }));
+    ...(options.agentText && { agentText: { version: AGENT_TEXT_REVISION, cases, packageInfo } }) }));
   const dataRoot = `data/${dataVersion}`;
   const service = await createHistoryService({ ...options, sourceConfigs, pathConfig: undefined });
   let stage;
@@ -412,6 +411,7 @@ async function exportFrozenSite(input) {
         }
       }
       const sessions = [...index.sessions].sort((left, right) => compareText(left.id, right.id));
+      const sessionKeys = new Map(sessions.map(({ id }) => [id, sha256(id).slice(0, 24)]));
       const children = new Map();
       if (options.agentText) for (const session of sessions) {
         const parent = session.parentSessionId || session.attachedThread?.parentSessionId;
@@ -428,7 +428,7 @@ async function exportFrozenSite(input) {
       stage = await fs.mkdtemp(path.join(path.dirname(output.target), '.sa-export-'));
       const writer = createStaticWriter(stage, dataRoot, options.maxFileBytes);
       const agentText = options.agentText ? createStaticAgentText({ writer, dataVersion, maxFileBytes: options.maxFileBytes,
-        title: options.title, packageInfo, cases }) : null;
+        title: options.title, packageInfo, cases, project, projectPathRules: portableRules, sessionKeys }) : null;
       await copyBrowserAssets(writer, options.title);
       await writer.json('static-config.json', config, 'config', { data: false });
       let eventCount = 0;
@@ -445,15 +445,15 @@ async function exportFrozenSite(input) {
         for (const layer of layers) projectFiles[layer] = (await get('/api/file-suggestions', { layer })).files;
         await writer.json('project-files.json', projectFiles, 'index');
         for (const indexed of sessions) eventCount += await exportSession({ index, indexed, writer, config,
-          sourceHome, catalog, serverRevision, rawLookup, agentText, children: children.get(indexed.id) || [] });
+          sourceHome, catalog, serverRevision, rawLookup, agentText, children: children.get(indexed.id) || [], sessionKey: sessionKeys.get(indexed.id) });
       });
-      if (agentText) await agentText.finish();
+      const textStatistics = await agentText?.finish();
       await writer.json('catalog.json', catalog, 'index');
       const files = [...writer.entries.values()].filter((entry) => entry.path.startsWith(`${dataRoot}/`))
         .sort((left, right) => compareText(left.path, right.path))
         .map(({ path, bytes, sha256 }) => ({ path: path.slice(dataRoot.length + 1), bytes, sha256 }));
       await writer.json('manifest.json', { schemaVersion: 1, dataVersion, files }, 'manifest');
-      const report = reportFor(writer, index.sessions.length, eventCount, diagnostics.counts, dataVersion);
+      const report = reportFor(writer, index.sessions.length, eventCount, diagnostics.counts, dataVersion, textStatistics);
       await writer.json('export-report.json', report, 'report', { data: false });
       return report;
     });

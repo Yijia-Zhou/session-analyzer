@@ -597,6 +597,8 @@ Long Codex diffs display a bounded preview and report omitted lines. When Raw in
 
 Add `--agent-text` to export a JavaScript-free reading surface. `llms.txt` introduces the site and links to its Sessions. `agents/index.json` lists the text blocks and their sizes, checksums and event ranges. The text follows the Session's Main and Protocol Logical Events in order, using the same message, request and result projection as `history read --text-format text`. Each block links back to the viewer in the same export. / 加 `--agent-text` 可生成无需 JavaScript 的阅读入口。`llms.txt` 介绍站点并链接各会话，`agents/index.json` 登记文本块的大小、校验和及事件范围。文本依照会话内 Main 和 Protocol 逻辑事件的顺序排列，消息、请求和结果沿用 `history read --text-format text` 的投影。各块指回同一导出中的查看器。
 
+Copy IDs and times directly from the raw Markdown. Related Sessions included in the export link to each other's first text blocks. Very large child lists are available in the text index. `llms.txt` also includes a PowerShell command with the recorded project root for searching the extracted package using a version that supports the History commands. / 可直接从原始 Markdown 复制 ID 和时间。纳入导出的父子会话相互链接到对方的首个文本块。很长的子会话清单可从文本索引查看。`llms.txt` 也提供填好项目根路径的 PowerShell 命令，可使用支持历史命令的版本查询解压后的包。
+
 Publishers can provide named case entries with `--agent-cases` and a downloadable package with `--package-url` and `--package-sha256` together. The `overlay` capability is reserved for publisher annotations and translations. / 发布方可用 `--agent-cases` 配置具名案例入口，并同时用 `--package-url` 和 `--package-sha256` 提供可下载包的信息。`overlay` 能力留给发布方的注释和译文。[Design / 设计](../design-docs/static-export.md)
 
 ## Metrics / 指标
