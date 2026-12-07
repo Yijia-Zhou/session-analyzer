@@ -1044,6 +1044,20 @@ async function applyProjectPathRules() {
 function renderHomeFields({ configBusy = false, preserveHomeInputs = false, sourceKinds = supportedSourceKindsForUi() } = {}) {
   if (!el.projectHomeFields) return;
   const currentHomes = readHomeDraft();
+  const fields = [...el.projectHomeFields.children];
+  if (fields.length === sourceKinds.length && fields.every((field, i) => field.dataset.sourceHomeField === sourceKinds[i])) {
+    for (const field of fields) {
+      const kind = field.dataset.sourceHomeField;
+      const input = field.querySelector('input');
+      field.querySelector('[data-source-home-label]').textContent = sourceHomeLabel(kind);
+      if (!preserveHomeInputs) {
+        const home = sourceHomeFor(kind);
+        if (input.value !== home) input.value = home;
+      }
+      input.disabled = configBusy;
+    }
+    return;
+  }
   el.projectHomeFields.innerHTML = sourceKinds.map((kind) => {
     const currentHome = preserveHomeInputs && Object.hasOwn(currentHomes, kind)
       ? currentHomes[kind]
@@ -10131,10 +10145,14 @@ function eventDetailView(type, eventId, options = {}) {
   return { type, eventId, origin: detailViewOrigin(type, eventId, options) };
 }
 
+function rulesReturnEvent(view = returnableRulesEventDetailView()) {
+  return view?.detachedContextKey === timelineDataContextKey() ? view.detachedEvent : null;
+}
+
 function selectedEventInCurrentTimeline() {
   const eventId = state.detailView?.eventId || state.selectedEventId;
   if (!eventId) return null;
-  return currentTimelineEvent(eventId) || detachedContextEvent(eventId);
+  return currentTimelineEvent(eventId) || detachedContextEvent(eventId) || rulesReturnEvent();
 }
 
 function eventForDetailView(view = state.detailView) {
@@ -10218,8 +10236,10 @@ function closeDetailView() {
 
 function backDetailView() {
   state.eventSelectionIntentId += 1;
+  const detachedEvent = rulesReturnEvent();
   clearContextReveal({ render: false });
   const previous = state.detailHistory.pop() || { type: 'profileRules' };
+  if (detachedEvent) state.contextParentCache[previous.eventId] = detachedEvent;
   state.detailView = previous;
   const clearedTemporaryReveal = reconcileDetailViewState();
   if (clearedTemporaryReveal) renderTimeline();
@@ -11344,6 +11364,11 @@ el.profileRulesBtn?.addEventListener('click', () => {
   }
   state.eventSelectionIntentId += 1;
   const currentEventView = { ...state.detailView };
+  const detachedEvent = detachedContextEvent(currentEventView.eventId);
+  if (detachedEvent) {
+    currentEventView.detachedContextKey = timelineDataContextKey();
+    currentEventView.detachedEvent = detachedEvent;
+  }
   state.detailHistory.push(currentEventView);
   state.detailView = { type: 'profileRules', returnToEvent: true, eventId: String(currentEventView.eventId || '') };
   renderProfileRulesPane({ reveal: true, preserveEventReturn: true });

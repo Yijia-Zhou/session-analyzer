@@ -1165,10 +1165,18 @@ test('browser keeps home-directory edits while project discovery settles', async
   });
 
   await page.locator('#projectHomeEditor summary').click();
-  await page.locator('#projectCodexHomeInput').fill(typedCodexHome);
+  const input = page.locator('#projectCodexHomeInput');
+  await input.evaluate((node) => { node.focus(); node.select(); });
+  const discovery = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/projects' && !url.searchParams.has('summary');
+  });
   releaseFull();
-  await page.waitForFunction(() => document.querySelectorAll('.projectItem[data-project-root]').length > 0);
-  assert.equal(await page.locator('#projectCodexHomeInput').inputValue(), typedCodexHome);
+  await discovery;
+  await page.waitForFunction(() => document.getElementById('projectList').getAttribute('aria-busy') === 'false');
+  assert.equal(await input.evaluate((node) => document.activeElement === node), true);
+  await page.keyboard.insertText(typedCodexHome);
+  assert.equal(await input.inputValue(), typedCodexHome);
 });
 
 test('browser shows empty-state guidance after project discovery fails', async (t) => {

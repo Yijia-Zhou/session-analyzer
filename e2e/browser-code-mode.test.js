@@ -934,6 +934,15 @@ test('browser nested Code Mode context reveals a distinct parent row without cha
   assert.equal(await page.locator(`#timeline .event[data-event-id="${operation.id}"]`).count(), 0);
   assert.equal(await page.evaluate(() => localStorage.getItem('sessionAnalyzer.overrides')), overridesBefore);
 
+  const inspectorTitle = await page.locator('#detail .detailViewTitle h2').textContent();
+  for (const back of ['#detail [data-detail-action="back"]', '#profileRulesBtn']) {
+    await page.locator('#profileRulesBtn').click();
+    await page.waitForFunction(() => document.body.dataset.detailView === 'profileRules');
+    await page.locator(back).click();
+    assert.equal(await page.locator('body').getAttribute('data-detail-view'), 'inspector');
+    assert.equal(await page.locator('#detail .detailViewTitle h2').textContent(), inspectorTitle);
+  }
+
   await page.locator('[data-detail-action="close"]').click();
   await page.locator('#searchFilterBtn').click();
   await page.locator('#searchStatusSelect').selectOption('');
