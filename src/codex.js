@@ -1371,6 +1371,26 @@ function isDiffMetadataLine(line) {
   return line === '\\ No newline at end of file';
 }
 
+const PATCH_PREVIEW_LINES = 2_000;
+
+function patchPreview(files) {
+  if (!files.length) return null;
+  let remainingLines = PATCH_PREVIEW_LINES;
+  for (const file of files) {
+    let omittedLines = 0;
+    file.hunks = file.hunks.filter((hunk) => {
+      const total = hunk.lines.length;
+      const visible = Math.min(remainingLines, total);
+      remainingLines -= visible;
+      omittedLines += total - visible;
+      hunk.lines.length = visible;
+      return visible > 0 || total === 0;
+    });
+    if (omittedLines) file.omittedLines = omittedLines;
+  }
+  return { type: 'patch', title: 'Patch', files, lineNumbers: files.some((file) => file.lineNumbers) };
+}
+
 function parseUnifiedDiffPatchSection(changes, repoRoot = '') {
   if (!changes || typeof changes !== 'object') return null;
   const files = [];
@@ -1435,7 +1455,7 @@ function parseUnifiedDiffPatchSection(changes, repoRoot = '') {
       files.push(file);
     }
   }
-  return files.length ? { type: 'patch', title: 'Patch', files, lineNumbers: files.some((file) => file.lineNumbers) } : null;
+  return patchPreview(files);
 }
 
 function parsePatchSection(text) {
@@ -1497,9 +1517,8 @@ function parsePatchSection(text) {
     }
   }
   flushFile();
-  if (!files.length) return null;
   for (const item of files) item.lineNumbers = item.hunks.some((hunk) => hunk.lineNumbers);
-  return { type: 'patch', title: 'Patch', files, lineNumbers: files.some((item) => item.lineNumbers) };
+  return patchPreview(files);
 }
 
 function withDetailPurpose(section, purpose) {
@@ -4889,14 +4908,13 @@ function countBy(items, fn) {
 
 function eventKindOptionsFromCounts(counts, locale = i18n.DEFAULT_LOCALE, labelFn = eventKindLabel, matchFields = new Map()) {
   return [...counts.entries()]
-    .sort((a, b) => comparePresentationText(labelFn(a[0], locale), labelFn(b[0], locale))
-      || comparePresentationText(a[0], b[0]))
     .map(([value, count]) => ({
       value,
       label: labelFn(value, locale),
       count,
       ...(matchFields.has(value) ? { matchField: matchFields.get(value) } : {}),
-    }));
+    }))
+    .sort((left, right) => i18n.compareEventKindOptions(left, right, locale));
 }
 
 function eventKindCatalog(sessions, options = {}) {

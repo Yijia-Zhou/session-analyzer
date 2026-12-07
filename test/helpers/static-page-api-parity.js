@@ -35,7 +35,7 @@ async function exhaustiveIds(service, query) {
       await scanProjectQueryShard(index.projectQueryStore, session.id, query.layer || 'main', { includeText: true }, (row) => {
         if (query.kind && row.kind !== query.kind && row.subtype !== query.kind) return;
         if (query.status && row.status !== query.status) return;
-        if (query.tool && !row.toolName.toLowerCase().includes(query.tool.toLowerCase())) return;
+        if (query.tool && !String(row.toolName || '').toLowerCase().includes(query.tool.toLowerCase())) return;
         if (query.file && !row.filterFiles.some((file) => normalizeFile(file).includes(normalizeFile(query.file)))) return;
         ordinal += 1;
         const needle = query.q.toLowerCase();
@@ -87,6 +87,10 @@ async function comparePageApi({ client, origin, normalize, sessionId, service })
     assert.equal(tied.results[0].timestamp, tied.results[1].timestamp);
     assert.notEqual(tied.results[0].sessionId, tied.results[1].sessionId);
     await search({ q: 'common-term', layer: 'main', file: 'src/synthetic.js', kind: 'patch' });
+    const allToolCandidates = await search({ q: 'common-term', layer: 'main', status: 'success' });
+    const matchingTool = await search({ q: 'common-term', layer: 'main', status: 'success', tool: 'shell_command', offset: 1, limit: 3 });
+    assert.ok(matchingTool.total > 1 && matchingTool.total < allToolCandidates.total);
+    await search({ q: 'common-term', layer: 'main', tool: 'absent-synthetic-tool' });
     const protocol = await search({ q: 'fixture-protocol-only-needle', layer: 'protocol' });
     assert.ok(protocol.total > 0);
     const explicit = await search({ q: '共同检索', sessionId, layer: 'main', kind: 'user_message' });

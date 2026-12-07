@@ -389,7 +389,8 @@
         }).join('');
         return `<div class="patchHunk">${header}${lines}</div>`;
       }).join('');
-      return `<article class="patchFile" data-patch-index="${index}" tabindex="-1"><header><button type="button" class="patchPathLink" data-file-activity="${escapeHtml(file.recordedPath ?? file.path ?? '')}" title="${escapeHtml(tr('fileActivity'))}">${renderPatchPath(file.path)}</button><span>${escapeHtml(file.changeType || 'update')}</span><em>+${escapeHtml(file.additions || 0)} / -${escapeHtml(file.deletions || 0)}</em></header>${hunks}</article>`;
+      const omitted = file.omittedLines ? `<footer class="patchHunkHeader">${escapeHtml(tr('patchLinesOmitted', { count: file.omittedLines }))}</footer>` : '';
+      return `<article class="patchFile" data-patch-index="${index}" tabindex="-1"><header><button type="button" class="patchPathLink" data-file-activity="${escapeHtml(file.recordedPath ?? file.path ?? '')}" title="${escapeHtml(tr('fileActivity'))}">${renderPatchPath(file.path)}</button><span>${escapeHtml(file.changeType || 'update')}</span><em>+${escapeHtml(file.additions || 0)} / -${escapeHtml(file.deletions || 0)}</em></header>${hunks}${omitted}</article>`;
     }).join('');
     return `<section class="eventSection patchBlock">${directory}${files}</section>`;
   }

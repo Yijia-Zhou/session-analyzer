@@ -65,6 +65,113 @@ test('static transport keeps deduplicated reads when one caller aborts, then cac
   assert.equal(reads, 1);
 });
 
+function projectSearchFixture({ readShard = async () => {} } = {}) {
+  const sessions = Array.from({ length: 6 }, (_, index) => ({ id: `session-${index}`, title: `Session ${index}` }));
+  const directories = Object.fromEntries(sessions.map(({ id }) => [id, id]));
+  const reads = [];
+  const client = createStaticTransport({ schemaVersion: 1, dataVersion: revisions.active,
+    locales: ['en', 'zh-CN'], defaultLocale: 'en', capabilities: { raw: false } }, {
+    documentUrl: deployment,
+    cacheBytes: 0,
+    async fetchImpl(url, { signal }) {
+      const relative = url.pathname.split(`/data/${revisions.active}/`)[1];
+      reads.push(relative);
+      if (relative === 'catalog.json') return json({ sessions: directories });
+      if (/^sessions\.(?:en|zh-CN)\.json$/.test(relative)) return json({ sessions });
+      const [session, route] = relative.split('/');
+      assert.ok(Object.hasOwn(directories, session));
+      if (route === 'index.json') {
+        const query = Object.fromEntries(['en', 'zh-CN'].map((locale) => [locale, Object.fromEntries(
+          ['main', 'protocol'].map((layer) => [layer, { chunks: [0, 1].map((shard) => `${session}/q/${locale}/${layer}/${shard}.json`) }]),
+        )]));
+        return json({ query });
+      }
+      const match = /\/q\/(en|zh-CN)\/(main|protocol)\/([01])\.json$/.exec(relative);
+      assert.ok(match);
+      const [, locale, layer, shard] = match;
+      await readShard({ session, shard, signal });
+      return json([{
+        dto: { id: `${session}-${shard}`, timestamp: '2026-01-01T00:00:00Z', label: locale },
+        query: { kind: 'user_message', status: 'completed', toolName: 'exec_command', preview: `${layer} needle` },
+      }]);
+    },
+  });
+  return { client, reads, sessionCount: sessions.length };
+}
+
+test('static project search scans bounded parallel shards, reports progress and caches complete responses', async () => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let firstWave;
+  const firstWaveStarted = new Promise((resolve) => { firstWave = resolve; });
+  let activeReads = 0;
+  let peakReads = 0;
+  const { client, reads, sessionCount } = projectSearchFixture({
+    async readShard() {
+      activeReads += 1;
+      peakReads = Math.max(peakReads, activeReads);
+      if (activeReads === 4) firstWave();
+      await held;
+      activeReads -= 1;
+    },
+  });
+  const progress = [];
+  const request = '/api/sessions?q=needle&tool=exec&locale=zh-CN&layer=protocol';
+  const cold = client.request(request, { onProjectSearchProgress: (value) => progress.push(value) });
+  await Promise.race([firstWaveStarted, cold]);
+  assert.equal(activeReads, 4);
+  assert.deepEqual(progress, [{ completed: 0, total: sessionCount }]);
+  release();
+  const result = await cold;
+  assert.equal(peakReads, 4);
+  assert.equal(result.matchingEventTotal, sessionCount * 2);
+  assert.deepEqual(progress, Array.from({ length: sessionCount + 1 }, (_, completed) => ({ completed, total: sessionCount })));
+  const latest = result.sessions[0].searchMatch.latestEvent;
+  assert.deepEqual([latest.label, latest.id, latest.timelineIndex], ['zh-CN', 'session-0-1', 1]);
+
+  const coldReads = reads.length;
+  result.sessions[0].title = 'Caller edited the cold result';
+  const warm = await client.request('/api/sessions?locale=zh-CN&layer=protocol&tool=exec&q=needle&offset=1&limit=10');
+  assert.equal(warm.sessions[0].title, 'Session 0');
+  assert.equal(reads.length, coldReads);
+  await assert.rejects(client.request(`${request}&limit=0`), { status: 400, code: 'INVALID_PAGINATION' });
+
+  const english = await client.request(request.replace('zh-CN', 'en'));
+  assert.equal(english.sessions[0].searchMatch.latestEvent.label, 'en');
+  const filtered = await client.request(`${request}&status=failed`);
+  assert.equal(filtered.matchingEventTotal, 0);
+  assert.ok(reads.length > coldReads);
+});
+
+test('cancelling a static project search detaches all shard reads and leaves no cached partial result', async () => {
+  let firstWave;
+  const firstWaveStarted = new Promise((resolve) => { firstWave = resolve; });
+  const readSignals = [];
+  let hold = true;
+  const { client, sessionCount } = projectSearchFixture({
+    async readShard({ signal }) {
+      if (!hold) return;
+      readSignals.push(signal);
+      if (readSignals.length === 4) firstWave();
+      await new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
+  });
+  const controller = new AbortController();
+  const progress = [];
+  const route = '/api/sessions?q=needle';
+  const request = client.request(route, { signal: controller.signal, onProjectSearchProgress: (value) => progress.push(value) });
+  const cancellation = assert.rejects(request, { name: 'AbortError' });
+  await Promise.race([firstWaveStarted, request]);
+  controller.abort();
+  await cancellation;
+  assert.equal(readSignals.length, 4);
+  assert.ok(readSignals.every(({ aborted }) => aborted));
+  assert.deepEqual(progress, [{ completed: 0, total: sessionCount }]);
+  hold = false;
+  const retry = await client.request(route);
+  assert.equal(retry.matchingEventTotal, sessionCount * 2);
+});
+
 test('static detection and asset paths stay confined to the deployed directory', async () => {
   assert.equal(await loadStaticTransport(deployment, { fetchImpl: async (url) => {
     assert.equal(url.href, `${deployment}static-config.json`);
@@ -132,7 +239,9 @@ test('static route responses match a fixed Codex viewer over a synthetic snapsho
     await compare('/api/sessions', { locale, sort: 'events-desc' });
     await compare('/api/sessions', { locale, q: '共同检索', layer: 'main', kind: 'user_message', limit: 1 });
     await compare('/api/sessions', { locale, q: 'fixture-protocol-only-needle', layer: 'protocol' });
-    await compare('/api/sessions', { locale, q: 'common-term', tool: 'exec', status: 'completed' });
+    const toolMatches = await compare('/api/sessions', { locale, q: 'common-term', tool: 'shell_command', status: 'success' });
+    assert.ok(toolMatches.matchingEventTotal > 0);
+    await compare('/api/sessions', { locale, tool: 'exec', layer: 'main' });
     for (const layer of ['main', 'protocol', 'raw']) {
       await compare('/api/file-suggestions', { locale, layer });
       await compare('/api/file-suggestions', { locale, layer, sessionId });

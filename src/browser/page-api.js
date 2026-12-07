@@ -7,6 +7,8 @@ const { staticReferenceResolution } = require('../shared/static-reference-resolu
 const LAYERS = ['main', 'protocol', 'raw'];
 const SEARCH_FILTERS = ['kind', 'status', 'tool', 'file'];
 const TIMELINE_PAGE_SIZE = 500;
+const SEARCH_CACHE_BYTES = 32 * 1024 * 1024;
+const SEARCH_CACHE_ENTRIES = 8;
 const CONTEXT_COUNT = 5;
 const CONTEXT_BYTES = 256 * 1024;
 const MAX_CONTEXT_BYTES = 1024 * 1024;
@@ -112,6 +114,11 @@ function createPageApi({
   presentEvent,
   presentSearch,
 }) {
+  const searchSnapshots = new Map();
+  const pendingSearches = new Map();
+  let cachedSearchBytes = 0;
+  let pendingSearchBytes = 0;
+
   async function captureContext(signal, locale) {
     const state = await api(withQuery('/api/state', { locale }), { signal });
     if (!state.projectSelected || !state.indexRevision) {
@@ -198,47 +205,116 @@ function createPageApi({
     });
   }
 
+  function rememberSearch(key, snapshot, bytes) {
+    searchSnapshots.set(key, { snapshot, bytes });
+    cachedSearchBytes += bytes;
+    while (cachedSearchBytes > SEARCH_CACHE_BYTES || searchSnapshots.size > SEARCH_CACHE_ENTRIES) {
+      const oldest = searchSnapshots.keys().next().value;
+      cachedSearchBytes -= searchSnapshots.get(oldest).bytes;
+      searchSnapshots.delete(oldest);
+    }
+  }
+
+  function snapshotPage(snapshot, offset, limit) {
+    if (!snapshot) return null;
+    if (offset >= snapshot.total) return { total: snapshot.total, results: [] };
+    const end = Math.min(snapshot.total, offset + limit);
+    return end <= snapshot.matches.length
+      ? { total: snapshot.total, results: snapshot.matches.slice(offset, end) }
+      : null;
+  }
+
+  function sharedSearch(key, run) {
+    if (!pendingSearches.has(key)) {
+      pendingSearches.set(key, run().finally(() => pendingSearches.delete(key)));
+    }
+    return pendingSearches.get(key);
+  }
+
+  async function scanSearch(context, sessionId, filters, offset, limit, cacheKey) {
+    // Retain a compact contiguous prefix. Large searches can still return any
+    // requested window and its exact total without retaining all matching DTOs.
+    const matches = [];
+    const overhead = cacheKey ? cacheKey.length * 2 + 256 : 0;
+    let bytes = pendingSearchBytes + overhead <= SEARCH_CACHE_BYTES ? overhead : 0;
+    let collecting = bytes > 0;
+    pendingSearchBytes += bytes;
+    let total = 0;
+    const results = [];
+    try {
+      let candidates = [{ id: sessionId }];
+      if (!sessionId) {
+        const data = await listSessions({ ...filters, sort: 'latest-match-desc', locale: context.locale });
+        assertRevision(data, context);
+        candidates = data.sessions;
+      }
+      for (const session of candidates) {
+        let start = 0;
+        let page;
+        do {
+          page = await timeline(context, session.id, filters, start);
+          for (const event of page.events) {
+            if (!event.hasSearchHit) continue;
+            const include = total >= offset && results.length < limit;
+            total += 1;
+            if (!collecting && !include) continue;
+            const hit = {
+              sessionId: session.id,
+              sessionTitle: page.session?.title ?? session.title ?? '',
+              eventId: event.id,
+              layer: event.layer,
+              kind: event.kind,
+              status: event.status,
+              timestamp: event.timestamp,
+              snippet: event.snippet || '',
+              permalink: link(session.id, event),
+            };
+            if (include) results.push(hit);
+            if (collecting) {
+              const weight = Object.values(hit).reduce((size, field) => size + (typeof field === 'string' ? field.length * 2 : 0), 128);
+              collecting = pendingSearchBytes + weight <= SEARCH_CACHE_BYTES;
+              if (collecting) {
+                matches.push(hit);
+                bytes += weight;
+                pendingSearchBytes += weight;
+              }
+            }
+          }
+          start += page.events.length;
+        } while (start < page.total);
+      }
+      await assertContext(context);
+      const snapshot = { total, matches };
+      if (bytes) rememberSearch(cacheKey, snapshot, bytes);
+      return { snapshot, window: { total, results }, offset, limit };
+    } finally {
+      pendingSearchBytes -= bytes;
+    }
+  }
+
   async function searchEvents(options = {}) {
     const { sessionId, ...filters } = normalizeSearchOptions(options);
     const offset = boundedInteger(options.offset, 0, 0, Number.MAX_SAFE_INTEGER, 'offset');
     const limit = boundedInteger(options.limit, 20, 1, 100, 'limit');
     const context = await captureContext();
-    let candidates;
-    if (sessionId) {
-      candidates = [{ id: sessionId }];
+    const key = JSON.stringify([context.identity, context.locale, sessionId, filters]);
+    const cached = searchSnapshots.get(key);
+    let page = snapshotPage(cached?.snapshot, offset, limit);
+    if (cached) {
+      searchSnapshots.delete(key);
+      searchSnapshots.set(key, cached);
+      if (page) await assertContext(context);
     } else {
-      const data = await listSessions({ ...filters, sort: 'latest-match-desc', locale: context.locale });
-      assertRevision(data, context);
-      candidates = data.sessions;
+      const search = await sharedSearch(key, () => scanSearch(context, sessionId, filters, offset, limit, key));
+      page = snapshotPage(search.snapshot, offset, limit);
+      if (!page && search.offset === offset && search.limit === limit) page = search.window;
     }
-    let total = 0;
-    const results = [];
-    for (const session of candidates) {
-      let start = 0;
-      let page;
-      do {
-        page = await timeline(context, session.id, filters, start);
-        for (const event of page.events) {
-          if (!event.hasSearchHit) continue;
-          const include = total >= offset && results.length < limit;
-          total += 1;
-          if (include) results.push({
-            sessionId: session.id,
-            sessionTitle: page.session?.title ?? session.title ?? '',
-            eventId: event.id,
-            layer: event.layer,
-            kind: event.kind,
-            status: event.status,
-            timestamp: event.timestamp,
-            snippet: event.snippet || '',
-            permalink: link(session.id, event),
-          });
-        }
-        start += page.events.length;
-      } while (start < page.total);
+    if (!page) {
+      const windowKey = `${key}\n${offset}:${limit}`;
+      const { window } = await sharedSearch(windowKey, () => scanSearch(context, sessionId, filters, offset, limit));
+      page = window;
     }
-    await assertContext(context);
-    return { total, offset, limit, results };
+    return { total: page.total, offset, limit, results: structuredClone(page.results) };
   }
 
   function readTimeline(context, sessionId, filters) {

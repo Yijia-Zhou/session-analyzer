@@ -57,6 +57,12 @@ test('static query projections match packed memory, packed disk and timeline fil
           ['main', 'protocol', 'raw'].map((layer) => [layer, wire(snapshotStaticQuery(index, session, { layer, locale }))]),
         )]));
         const loadRows = (id, layer) => snapshots.get(id)[layer].rows;
+        // Exercise latest-match positions across multiple shards in each Session.
+        const loadShards = (id, layer) => {
+          const rows = loadRows(id, layer);
+          const split = Math.floor(rows.length / 2);
+          return [rows.slice(0, split), rows.slice(split)];
+        };
         for (const sourceIndex of [index, diskIndex]) {
           const textMode = projectSearchTextMode(sourceIndex);
           const defaultResponse = wire(await query.filterSessions(sourceIndex, { locale }));
@@ -73,7 +79,7 @@ test('static query projections match packed memory, packed disk and timeline fil
             'from=2026-02-01',
           ]) {
             const request = new URLSearchParams(search);
-            const options = { locale, textMode, loadRows, logicalEventCounts };
+            const options = { locale, textMode, loadShards, logicalEventCounts };
             const expected = await query.filterSessions(sourceIndex, query.filtersFromSearchParams(request, { locale }));
             assert.deepEqual(wire(await staticSessions(defaultResponse, request, options)), wire(expected), `${locale} ${textMode} ${search}`);
           }

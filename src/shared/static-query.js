@@ -25,6 +25,7 @@ const {
 
 const LAYERS = new Set(['main', 'protocol', 'raw']);
 const PRESENTATION = { codeModeScriptOperationKind: CODE_MODE_SCRIPT_OPERATION_KIND, normalizeCodeModeRequest };
+const PROJECT_SEARCH_WORKERS = 4;
 
 function readStaticFilters(searchParams, locale) {
   return normalizeQueryFilters(readQueryFilters(searchParams, { locale }), (filters, requestParams) => (
@@ -98,42 +99,77 @@ async function staticTimeline(meta, rows, searchParams, { locale, signal, rowsOf
   };
 }
 
-async function projectMatches(rows, filters, session, textMode, searchBudget, signal) {
+async function projectMatches(shards, filters, session, textMode, searchBudget, signal) {
+  let scanned = 0;
   let timelineIndex = 0;
   let eventCount = 0;
   let latestEvent = null;
   const hasTextQuery = Boolean(String(filters.q || '').trim());
-  for (const [index, row] of rows.entries()) {
-    signal?.throwIfAborted?.();
-    if (index > 0 && index % 256 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-    if (!rowMatches(row, filters, true)) continue;
-    const position = timelineIndex;
-    timelineIndex += 1;
-    const { query, dto } = row;
-    const preview = query.projectPreview ?? query.preview;
-    const searchText = query.projectSearchText ?? query.searchText;
-    const search = { preview, searchText };
-    if (hasTextQuery && textMode === 'stream') {
-      search.searchMatch = await searchTextParts([preview], [searchText], filters.q, signal, searchBudget);
+  for await (const rows of shards) {
+    for (const row of rows) {
+      signal.throwIfAborted();
+      scanned += 1;
+      if (scanned % 256 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!rowMatches(row, filters, true)) continue;
+      const position = timelineIndex;
+      timelineIndex += 1;
+      const { query, dto } = row;
+      const preview = query.projectPreview ?? query.preview;
+      const searchText = query.projectSearchText ?? query.searchText;
+      const search = { preview, searchText };
+      if (hasTextQuery && textMode === 'stream') {
+        search.searchMatch = await searchTextParts([preview], [searchText], filters.q, signal, searchBudget);
+      }
+      if (hasTextQuery && !eventHasSearchHit(search, filters.q)) continue;
+      eventCount += 1;
+      if (latestEvent && compareLatestMatch({
+        timestamp: dto.timestamp, timelineIndex: position, sessionId: session.id,
+      }, { ...latestEvent, sessionId: session.id }) >= 0) continue;
+      latestEvent = {
+        id: dto.id,
+        timestamp: dto.timestamp,
+        label: sanitizeLogicalDetailValue(dto.label),
+        snippet: sanitizeLogicalDetailValue(filters.q ? eventSearchSnippet(search, filters.q) : preview),
+        timelineIndex: position,
+      };
     }
-    if (hasTextQuery && !eventHasSearchHit(search, filters.q)) continue;
-    eventCount += 1;
-    if (latestEvent && compareLatestMatch({
-      timestamp: dto.timestamp, timelineIndex: position, sessionId: session.id,
-    }, { ...latestEvent, sessionId: session.id }) >= 0) continue;
-    latestEvent = {
-      id: dto.id,
-      timestamp: dto.timestamp,
-      label: sanitizeLogicalDetailValue(dto.label),
-      snippet: sanitizeLogicalDetailValue(filters.q ? eventSearchSnippet(search, filters.q) : preview),
-      timelineIndex: position,
-    };
   }
   return latestEvent ? { ...session, searchMatch: { eventCount, latestEvent } } : null;
 }
 
+async function scanProjectSessions(sessions, { signal, onProgress }, scan) {
+  const controller = new AbortController();
+  const scanSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  const total = sessions.length;
+  const results = new Array(total);
+  let next = 0;
+  let completed = 0;
+
+  async function worker() {
+    while (next < total) {
+      scanSignal.throwIfAborted();
+      const index = next++;
+      results[index] = await scan(sessions[index], scanSignal);
+      scanSignal.throwIfAborted();
+      completed += 1;
+      onProgress?.({ completed, total });
+    }
+  }
+
+  scanSignal.throwIfAborted();
+  onProgress?.({ completed, total });
+  try {
+    await Promise.all(Array.from({ length: Math.min(total, PROJECT_SEARCH_WORKERS) }, worker));
+    scanSignal.throwIfAborted();
+    return results.filter(Boolean);
+  } catch (error) {
+    controller.abort(error);
+    throw error;
+  }
+}
+
 async function staticSessions(defaultResponse, searchParams, options) {
-  const { locale, signal, textMode, loadRows, logicalEventCounts } = options;
+  const { locale, signal, textMode, loadShards, logicalEventCounts } = options;
   const filters = readStaticFilters(searchParams, locale);
   const layer = filters.layer || 'main';
   let sessions = defaultResponse.sessions.filter((session) => sessionWithinDateRange(session, filters));
@@ -143,13 +179,9 @@ async function staticSessions(defaultResponse, searchParams, options) {
   }
   if (expression) {
     const searchBudget = createSearchWorkBudget();
-    const results = [];
-    for (const session of sessions) {
-      signal?.throwIfAborted?.();
-      const rows = await loadRows(session.id, layer);
-      const result = await projectMatches(rows, filters, session, textMode, searchBudget, signal);
-      if (result) results.push(result);
-    }
+    const results = await scanProjectSessions(sessions, options, (session, scanSignal) => projectMatches(
+      loadShards(session.id, layer, scanSignal), filters, session, textMode, searchBudget, scanSignal,
+    ));
     results.sort((a, b) => compareLatestMatch(
       { ...a.searchMatch.latestEvent, sessionId: a.id }, { ...b.searchMatch.latestEvent, sessionId: b.id },
     ));
@@ -160,13 +192,13 @@ async function staticSessions(defaultResponse, searchParams, options) {
     };
   }
   if (filters.tool) {
-    const results = [];
-    for (const session of sessions) {
-      signal?.throwIfAborted?.();
-      const rows = await loadRows(session.id, layer);
-      if (rows.some((row) => rowMatches(row, filters, true))) results.push(session);
-    }
-    sessions = results;
+    sessions = await scanProjectSessions(sessions, options, async (session, scanSignal) => {
+      for await (const rows of loadShards(session.id, layer, scanSignal)) {
+        scanSignal.throwIfAborted();
+        if (rows.some((row) => rowMatches(row, filters, true))) return session;
+      }
+      return null;
+    });
   }
   signal?.throwIfAborted?.();
   sortQuerySessions(sessions, filters.sort, (session) => logicalEventCounts?.[session.id] || 0);

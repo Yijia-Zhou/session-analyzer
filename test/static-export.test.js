@@ -151,6 +151,48 @@ test('export replacement guards source data and a failed rebuild preserves an ex
   assert.match(await fs.readFile(path.join(out, 'index.html'), 'utf8'), /<title>Scoped traces<\/title>/);
 });
 
+test('dataVersion reacts to each content option independently', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'static-version-test-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const codexHome = path.join(directory, 'codex-home');
+  const repo = '/synthetic/version-test';
+  const id = '00000000-0000-4000-8000-000000000001';
+  const timestamp = '2026-01-02T09:00:00.000Z';
+  const sessions = path.join(codexHome, 'sessions');
+  const transcript = path.join(sessions, `rollout-2026-01-02T09-00-00-${id}.jsonl`);
+  await fs.mkdir(sessions, { recursive: true });
+  const message = (text) => ({ timestamp, type: 'event_msg', payload: { type: 'user_message', message: text } });
+  const original = [
+    { timestamp, type: 'session_meta', payload: { id, cwd: repo, timestamp, cli_version: '0.172.0' } },
+    message('Synthetic event for versioning'),
+  ];
+  await fs.writeFile(transcript, `${original.map((row) => JSON.stringify(row)).join('\n')}\n`);
+  const pathConfig = path.join(directory, 'path-config.json');
+  await fs.writeFile(pathConfig, JSON.stringify({ codex: { home: codexHome, projectPathRules: [
+    { scope: 'container', path: 'sessions', interpretation: 'posix' },
+  ] } }));
+  const fixture = { codexHome, repo };
+  const baseline = await exportStaticSite(optionsFor(fixture, path.join(directory, 'baseline')));
+  const variants = {
+    raw: { raw: false },
+    locales: { locales: ['en'] },
+    chineseOnly: { locales: ['zh-CN'] },
+    maxFileBytes: { maxFileBytes: 32_768 },
+    title: { title: 'Synthetic version check' },
+    pathConfig: { pathConfig },
+  };
+  for (const [name, overrides] of Object.entries(variants)) {
+    const changed = await exportStaticSite(optionsFor(fixture, path.join(directory, name), overrides));
+    assert.notEqual(changed.dataVersion, baseline.dataVersion, name);
+    assert.equal(changed.sessionCount, baseline.sessionCount, name);
+  }
+  const reordered = await exportStaticSite(optionsFor(fixture, path.join(directory, 'reordered-locales'), { locales: ['zh-CN', 'en'] }));
+  assert.equal(reordered.dataVersion, baseline.dataVersion);
+  await fs.appendFile(transcript, `${JSON.stringify(message('Additional record in the frozen input'))}\n`);
+  const extended = await exportStaticSite(optionsFor(fixture, path.join(directory, 'modified-input')));
+  assert.notEqual(extended.dataVersion, baseline.dataVersion);
+});
+
 test('chunk writer admits an oversized record as one file and rejects a hard-limit record', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'static-chunk-test-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

@@ -4,8 +4,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createPageApi } = require('../src/browser/page-api');
 
-function row(id, { layer = 'main', kind = 'user_message', text = id, status = 'success' } = {}) {
-  return { id, layer, kind, status, timestamp: '2026-01-01T00:00:00.000Z', preview: text };
+function row(id, { layer = 'main', kind = 'user_message', text = id, status = 'success', tool, file } = {}) {
+  return {
+    id, layer, kind, status, timestamp: '2026-01-01T00:00:00.000Z', preview: text,
+    ...(tool ? { toolName: tool } : {}), ...(file ? { touchedFiles: [file] } : {}),
+  };
 }
 
 function fixture(sessions, { beforeRequest, beginNavigation } = {}) {
@@ -33,8 +36,13 @@ function fixture(sessions, { beforeRequest, beginNavigation } = {}) {
     }
     const layer = searchParams.get('layer');
     const kind = searchParams.get('kind');
+    const status = searchParams.get('status');
+    const tool = searchParams.get('tool');
+    const file = searchParams.get('file');
     const query = searchParams.get('q');
-    const events = session.events.filter((event) => event.layer === layer && (!kind || event.kind === kind));
+    const events = session.events.filter((event) => event.layer === layer && (!kind || event.kind === kind)
+      && (!status || event.status === status) && (!tool || event.toolName === tool)
+      && (!file || event.touchedFiles?.includes(file)));
     const offset = Number(searchParams.get('offset'));
     const limit = Number(searchParams.get('limit'));
     return {
@@ -81,6 +89,135 @@ test('project event search uses ordered candidates and paginates over structural
   assert(requests.some((request) => request.includes('offset=500')));
   assert(requests.slice(1).every((request) => new URL(request, 'https://example.test').searchParams.get('locale') === 'en'));
   await assert.rejects(page.searchEvents({ q: '  ' }), { code: 'INVALID_ARGUMENT' });
+});
+
+function searchRequests(requests) {
+  return requests.filter((request) => request.startsWith('/api/sessions'));
+}
+
+test('searchEvents reuses results for the next page in both viewer modes', async () => {
+  for (const staticMode of [false, true]) {
+    const { page, requests, state } = fixture([{ id: 'session', events: [row('first'), row('second')] }]);
+    if (staticMode) {
+      state.staticExport = { dataVersion: 'hypothetical-a' };
+      state.indexRevision = state.staticExport.dataVersion;
+    }
+
+    const first = await page.searchEvents({ q: ' s ', limit: 1 });
+    assert.equal(first.total, 2);
+    assert.equal(first.results[0].eventId, 'first');
+    first.results[0].eventId = 'modified by caller';
+    const scanned = searchRequests(requests).length;
+    const next = await page.searchEvents({ q: 's', layer: 'main', offset: 1, limit: 1 });
+    assert.equal(next.total, 2);
+    assert.equal(next.results[0].eventId, 'second');
+    assert.equal((await page.searchEvents({ q: 's' })).results[0].eventId, 'first');
+    assert.deepEqual(await page.searchEvents({ q: 's', offset: Number.MAX_SAFE_INTEGER }), {
+      total: 2, offset: Number.MAX_SAFE_INTEGER, limit: 20, results: [],
+    });
+    assert.equal(searchRequests(requests).length, scanned);
+
+    if (staticMode) {
+      state.staticExport = { dataVersion: 'hypothetical-b' };
+      state.indexRevision = state.staticExport.dataVersion;
+    } else {
+      state.generatedAt = 'new listener with the same index revision';
+    }
+    await page.searchEvents({ q: 's' });
+    assert.equal(searchRequests(requests).length, scanned * 2);
+  }
+});
+
+test('searchEvents keys include query, scope, locale, layer, and every structural filter', async () => {
+  const { page, requests, state } = fixture([{ id: 'session', events: [
+    row('text', { text: 'needle in a message' }),
+    row('call', { text: 'needle in a call', kind: 'command', status: 'failed', tool: 'shell', file: 'a.txt' }),
+    row('trace', { text: 'needle in the trace', layer: 'protocol' }),
+  ] }]);
+  const cases = [
+    [{ q: 'needle' }, ['text', 'call']],
+    [{ q: 'message' }, ['text']],
+    [{ q: 'needle', sessionId: 'session' }, ['text', 'call']],
+    [{ q: 'needle', layer: 'protocol' }, ['trace']],
+    [{ q: 'needle', kind: 'command' }, ['call']],
+    [{ q: 'needle', status: 'failed' }, ['call']],
+    [{ q: 'needle', tool: 'shell' }, ['call']],
+    [{ q: 'needle', file: 'a.txt' }, ['call']],
+  ];
+  for (const [options, ids] of cases) {
+    const before = searchRequests(requests).length;
+    assert.deepEqual((await page.searchEvents(options)).results.map(({ eventId }) => eventId), ids);
+    assert(searchRequests(requests).length > before);
+  }
+  // Reuse a recent entry before switching locale and displacing the oldest one.
+  const before = searchRequests(requests).length;
+  await page.searchEvents(cases.at(-1)[0]);
+  assert.equal(searchRequests(requests).length, before);
+  state.locale = 'zh-CN';
+  await page.searchEvents(cases.at(-1)[0]);
+  assert(searchRequests(requests).slice(before).every((request) => request.includes('locale=zh-CN')));
+  assert(searchRequests(requests).length > before);
+  state.locale = 'en';
+  const after = searchRequests(requests).length;
+  await page.searchEvents(cases[0][0]);
+  assert(searchRequests(requests).length > after);
+});
+
+test('concurrent searchEvents pages share one scan, including its revision check', async (t) => {
+  const reached = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const secondContext = Promise.withResolvers();
+  t.after(() => release.resolve());
+  let contexts = 0;
+  let timelines = 0;
+  const { page } = fixture([{ id: 'session', events: [row('first'), row('second')] }], {
+    async beforeRequest(request) {
+      if (request.startsWith('/api/state') && ++contexts === 2) secondContext.resolve();
+      if (!request.includes('/timeline')) return;
+      timelines += 1;
+      reached.resolve();
+      await release.promise;
+    },
+  });
+  const first = page.searchEvents({ q: 's', limit: 1 });
+  await reached.promise;
+  const next = page.searchEvents({ q: 's', offset: 1, limit: 1 });
+  await secondContext.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(timelines, 1);
+  release.resolve();
+  const pages = await Promise.all([first, next]);
+  assert.deepEqual(pages.map(({ results }) => results[0].eventId), ['first', 'second']);
+  assert.equal(contexts, 3);
+});
+
+test('a stale searchEvents scan does not publish a cached result', async () => {
+  let stateReads = 0;
+  const { page, requests, state } = fixture([{ id: 'session', events: [row('needle')] }], {
+    beforeRequest(request) {
+      if (request.startsWith('/api/state') && ++stateReads === 2) state.generatedAt = 'changed during the scan';
+    },
+  });
+  await assert.rejects(page.searchEvents({ q: 'needle' }), { code: 'INDEX_REVISION_RETIRED' });
+  state.generatedAt = 'first index';
+  assert.equal((await page.searchEvents({ q: 'needle' })).total, 1);
+  assert.equal(searchRequests(requests).length, 4);
+});
+
+test('searchEvents retains a bounded prefix and serves later windows with an exact total', async () => {
+  const text = `needle ${'界'.repeat(2 * 1024 * 1024)}`;
+  const events = Array.from({ length: 10 }, (_item, index) => row(`large-${index}`, { text }));
+  const { page, requests } = fixture([{ id: 'session', events }]);
+  await page.searchEvents({ q: 'needle', limit: 1 });
+  const before = searchRequests(requests).length;
+  assert.equal((await page.searchEvents({ q: 'needle', offset: 1, limit: 1 })).results[0].eventId, 'large-1');
+  assert.equal((await page.searchEvents({ q: 'needle', offset: 10, limit: 1 })).total, 10);
+  assert.equal(searchRequests(requests).length, before);
+  const later = await page.searchEvents({ q: 'needle', offset: 9, limit: 1 });
+  assert.equal(later.total, 10);
+  assert.equal(later.results[0].eventId, 'large-9');
+  assert.equal(later.results[0].snippet.length, text.length);
+  assert.equal(searchRequests(requests).length, before * 2);
 });
 
 test('a zero-window read resumes in both directions without dropping or repeating events', async () => {

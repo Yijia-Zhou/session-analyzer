@@ -151,13 +151,12 @@ function defaultEventKindCatalog(sessions, options = {}) {
   const eventLabel = options.eventKindLabel || ((value, currentLocale) => i18n.eventKindLabel(value, currentLocale));
   const rawLabel = options.rawRecordValueLabel || ((value, currentLocale) => i18n.rawRecordLabel(value, currentLocale));
   const optionsFromCounts = (map, labelFn) => [...map.entries()]
-    .sort((left, right) => comparePresentationText(labelFn(left[0], locale), labelFn(right[0], locale))
-      || comparePresentationText(left[0], right[0]))
     .map(([value, count]) => ({
       value,
       label: labelFn(value, locale),
       count,
-    }));
+    }))
+    .sort((left, right) => i18n.compareEventKindOptions(left, right, locale));
   return {
     main: optionsFromCounts(counts.main, eventLabel),
     protocol: optionsFromCounts(counts.protocol, eventLabel),

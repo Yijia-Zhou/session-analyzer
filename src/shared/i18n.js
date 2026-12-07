@@ -10,6 +10,10 @@
 
   const DEFAULT_LOCALE = 'en';
   const SUPPORTED_LOCALES = ['en', 'zh-CN'];
+  const eventKindCollators = {
+    en: new Intl.Collator('en'),
+    'zh-CN': new Intl.Collator('zh-CN', { collation: 'pinyin' }),
+  };
 
   const catalogs = {
     en: {
@@ -96,6 +100,8 @@
         sessionMetricsIdle: 'Enter free text to discover and navigate phrase matches.',
         projectMetricsIdle: 'Enter text or add a filter to search project events.',
         searching: 'Searching…',
+        projectSearchProgress: 'Searching… {completed} of {total} sessions scanned',
+        compactProjectSearchProgress: '{completed} / {total} scanned',
         jumpTargets: 'Jump targets',
         fullTextHits: 'Full-text hits',
         discovered: 'discovered',
@@ -326,6 +332,9 @@
         piCopyEntryLink: 'Copy entry link',
         piOpenEntryLink: 'Open entry link',
         piEntryLinkCopied: 'Entry link copied',
+        copyEventLink: 'Copy event link',
+        eventLinkCopied: 'Event link copied',
+        eventLinkCopyFailed: 'Could not copy the event link.',
         piRelatedEntry: 'Read referenced entry',
         piSummarizedBranch: 'Read summarized branch',
         piEntryUnavailable: 'This entry is unavailable in the selected project. Check the transcript source and project, then try again.',
@@ -1209,6 +1218,7 @@
         configurationNote: 'Recorded evidence; actual per-request settings are not established.',
         configurationTruncated: 'Some observations are omitted. Inspect Raw for the full records.',
         patchFiles: 'Files in this patch',
+        patchLinesOmitted: 'Additional lines omitted from this preview ({count}).',
         toolAttemptCount: '{count} tool attempts',
         toolAttemptCountOne: '{count} tool attempt',
         toolAttemptPartialCount: '{count} recorded attempts · partial record',
@@ -1335,6 +1345,8 @@
         sessionMetricsIdle: '输入自由文本以发现并导航短语命中。',
         projectMetricsIdle: '输入文本或添加筛选以搜索项目事件。',
         searching: '搜索中…',
+        projectSearchProgress: '搜索中… 已扫描 {completed}/{total} 个会话',
+        compactProjectSearchProgress: '已扫描 {completed}/{total}',
         jumpTargets: '跳转目标',
         fullTextHits: '全文命中',
         discovered: '已发现',
@@ -1558,6 +1570,9 @@
         piCopyEntryLink: '复制条目链接',
         piOpenEntryLink: '打开条目链接',
         piEntryLinkCopied: '已复制条目链接',
+        copyEventLink: '复制事件链接',
+        eventLinkCopied: '已复制事件链接',
+        eventLinkCopyFailed: '无法复制事件链接。',
         piRelatedEntry: '阅读引用条目',
         piSummarizedBranch: '阅读被摘要的分支',
         piEntryUnavailable: '所选项目中无法访问此条目。请检查转录来源和项目，然后重试。',
@@ -2555,6 +2570,7 @@
         configurationNote: '仅表示已记录依据，无法确认逐请求实际配置。',
         configurationTruncated: '部分观测已省略，可在原始层检查完整记录。',
         patchFiles: '本次补丁的文件',
+        patchLinesOmitted: '预览已省略其余 {count} 行。',
         toolAttemptCount: '工具尝试 {count} 次',
         toolAttemptPartialCount: '已记录 {count} 次尝试 · 部分记录',
         toolAttemptPartial: '部分记录',
@@ -2651,6 +2667,13 @@
   function eventKindLabel(value, locale) {
     const key = String(value || '').trim();
     return t(locale, 'kind', key) || t(locale, 'protocol', key) || humanize(key) || key;
+  }
+
+  function compareEventKindOptions(left, right, locale) {
+    const labelOrder = eventKindCollators[resolveLocale(locale)].compare(left.label, right.label);
+    if (labelOrder) return labelOrder;
+    if (left.value === right.value) return 0;
+    return left.value < right.value ? -1 : 1;
   }
 
   function rawRecordLabel(value, locale) {
@@ -2811,6 +2834,7 @@
     resolveLocale,
     t,
     eventKindLabel,
+    compareEventKindOptions,
     codeModeRequestLabel,
     rawRecordLabel,
     displayStateLabel,

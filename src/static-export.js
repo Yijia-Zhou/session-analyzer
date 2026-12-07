@@ -21,9 +21,12 @@ const { stableJson, portableProjection, portableSourcePath, portableStatePayload
 const { STATIC_EXPORT_MARKER } = require('./shared/static-metadata');
 const { sourceFile, staticReferenceFromEvent } = require('./shared/static-reference');
 const { SUPPORTED_LOCALES } = require('./shared/i18n');
+const { readEventDetailForDelivery } = require('./shared/logical-detail-contract');
 
 const checkoutRoot = path.resolve(__dirname, '..');
 const publicRoot = path.join(checkoutRoot, 'public');
+// Increment when the same released package version can produce different data bytes.
+const DATA_REVISION = 2;
 const layers = ['main', 'protocol', 'raw'];
 const defaults = { maxFileBytes: 5 * 1024 * 1024, locales: ['en', 'zh-CN'], title: 'Session Analyzer', raw: true };
 const supportedImages = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif' };
@@ -172,6 +175,19 @@ async function collectImageRoutes(value, images, writer, index, session) {
   }
 }
 
+function omittedPatchLines(detail) {
+  let omitted = 0;
+  const sections = [...detail.timelineSections, ...detail.inspectorSections];
+  for (const section of sections) {
+    if (section.type === 'patch') {
+      for (const file of section.files) omitted += file.omittedLines || 0;
+    } else if (section.type === 'code_mode_tool_projection') {
+      sections.push(...section.requestSections, ...section.resultSections);
+    }
+  }
+  return omitted;
+}
+
 async function exportSession({ index, indexed, writer, config, sourceHome, catalog, serverRevision, rawLookup }) {
   const session = await materializeSessionForIndex(index, indexed, { indexRevision: serverRevision });
   if (!session) throw new Error(`Unable to materialize indexed session ${indexed.id}.`);
@@ -206,6 +222,33 @@ async function exportMaterializedSession({ index, indexed, session, writer, conf
   manifest.analysis = await writer.json(`${prefix}/analysis.json`, project(session.analysis), 'analysis');
   for (const layer of layers) manifest.fileSuggestions[layer] = project(query.sessionFileSuggestions(index, session, { layer }));
 
+  async function exportDetailView(entry, eventId, layer, options, view) {
+    const context = { sessionId: session.id, eventId, layer, view };
+    const { detail, failure } = await readEventDetailForDelivery(context, () => buildEventDetailForSession(
+      index, session, eventId, layer, { ...options, foldedCodeMode: view === 'folded' },
+    )).catch((error) => {
+      throw new Error(`Cannot export detail for ${session.id}/${eventId} (${layer}, ${view}): ${error.message}`, { cause: error });
+    });
+    if (failure) {
+      entry[`${view}Error`] = failure;
+      if (view === 'default' && layer !== 'raw') {
+        const sessionFailures = catalog.detailFailures[session.id] ||= dictionaries();
+        (sessionFailures[options.locale] ||= dictionaries())[eventId] = failure;
+      }
+      writer.warnings.push({ code: 'EVENT_DETAIL_UNAVAILABLE', ...context, locale: options.locale,
+        status: failure.statusCode, errorCode: failure.code, message: failure.error });
+      return;
+    }
+    if (!detail) {
+      if (view === 'default') throw new Error(`Indexed event detail unavailable for ${session.id}/${eventId}.`);
+      return;
+    }
+    const omittedLines = view === 'default' ? omittedPatchLines(detail) : 0;
+    if (omittedLines) writer.warnings.push({ code: 'PATCH_PREVIEW_TRUNCATED', ...context, locale: options.locale, omittedLines });
+    await collectImageRoutes(detail, images, writer, index, session);
+    entry[view] = project(detail);
+  }
+
   const foundAnchors = new Set();
   let eventCount = 0;
   for (const locale of config.locales) {
@@ -222,16 +265,10 @@ async function exportMaterializedSession({ index, indexed, session, writer, conf
           eventCount += 1;
         }
         const options = { ...readOptions, locale, indexRevision: serverRevision };
-        const detail = await buildEventDetailForSession(index, session, dto.id, layer, options);
-        if (!detail) throw new Error(`Indexed event detail unavailable for ${session.id}/${dto.id}.`);
-        await collectImageRoutes(detail, images, writer, index, session);
-        const entry = { default: project(detail) };
+        const entry = {};
+        await exportDetailView(entry, dto.id, layer, options, 'default');
         if (layer === 'main' && dto.kind === 'code_mode_operation') {
-          const folded = await buildEventDetailForSession(index, session, dto.id, layer, { ...options, foldedCodeMode: true });
-          if (folded) {
-            await collectImageRoutes(folded, images, writer, index, session);
-            entry.folded = project(folded);
-          }
+          await exportDetailView(entry, dto.id, layer, options, 'folded');
         }
         details.set(JSON.stringify([layer, dto.id]), entry);
         if (locale === config.defaultLocale && layer !== 'raw') {
@@ -309,7 +346,8 @@ async function exportFrozenSite(input) {
   const portableRules = (sourceConfigs?.codex?.projectPathRules || []).map((rule) => ({
     ...rule, path: portableSourcePath(rule.path, sourceHome),
   }));
-  const dataVersion = sha256(stableJson({ format: EXPORT_FORMAT, packageVersion, inputDigest, project: project.path, projectKey: project.key,
+  const dataVersion = sha256(stableJson({ format: EXPORT_FORMAT, packageVersion, dataRevision: DATA_REVISION,
+    inputDigest, project: project.path, projectKey: project.key,
     portableRules, locales: options.locales, raw: options.raw, maxFileBytes: options.maxFileBytes, title: options.title }));
   const dataRoot = `data/${dataVersion}`;
   const service = await createHistoryService({ ...options, sourceConfigs, pathConfig: undefined });
@@ -325,7 +363,8 @@ async function exportFrozenSite(input) {
       const config = { schemaVersion: 1, dataVersion, locales: options.locales, defaultLocale: options.locales[0], title: options.title,
         capabilities: { raw: options.raw, overlay: false, agentText: false }, projectSearchTextMode: projectSearchTextMode(index) };
       const rawLookup = legacyRawLookupCapabilityForIndex(index).status !== 'unavailable';
-      const catalog = { sessions: dictionaries(), logicalEventCounts: dictionaries(), legacyRefSessions: dictionaries(), legacyRawFiles: dictionaries() };
+      const catalog = { sessions: dictionaries(), logicalEventCounts: dictionaries(), legacyRefSessions: dictionaries(),
+        legacyRawFiles: dictionaries(), detailFailures: dictionaries() };
       await fs.mkdir(path.dirname(output.target), { recursive: true });
       stage = await fs.mkdtemp(path.join(path.dirname(output.target), '.sa-export-'));
       const writer = createStaticWriter(stage, dataRoot, options.maxFileBytes);

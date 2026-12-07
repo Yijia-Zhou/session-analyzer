@@ -8,6 +8,8 @@ const { staticReferenceResolution } = require('../shared/static-reference-resolu
 const { readStaticMetadata } = require('../shared/static-metadata');
 
 const CACHE_BYTES = 32 * 1024 * 1024;
+const PROJECT_SEARCH_CACHE_BYTES = 4 * 1024 * 1024;
+const PROJECT_SEARCH_CACHE_ENTRIES = 24;
 const VERSION_PATTERN = /^[a-f0-9]{64}$/;
 const SAFE_SEGMENT = /^[a-z0-9_-][a-z0-9_.-]*$/i;
 const LAYERS = new Set(['main', 'protocol', 'raw']);
@@ -19,6 +21,10 @@ function routeError(status, message, code, extra) {
 
 function dataError(message, cause) {
   return routeError(500, message, 'STATIC_EXPORT_INVALID', { cause });
+}
+
+function throwDetailFailure(failure) {
+  if (failure) throw routeError(failure.statusCode, failure.error, failure.code, { details: structuredClone(failure.details) });
 }
 
 function own(object, key) {
@@ -50,10 +56,35 @@ function requestBase(documentUrl) {
   return base;
 }
 
-function createJsonLoader({ base, fetchImpl, cacheBytes }) {
+function createByteCache(byteLimit, entryLimit = Infinity) {
   const cache = new Map();
-  const pending = new Map();
   let retainedBytes = 0;
+  return {
+    get(key) {
+      const entry = cache.get(key);
+      if (!entry) return undefined;
+      cache.delete(key);
+      cache.set(key, entry);
+      return entry.value;
+    },
+    set(key, value, bytes) {
+      if (bytes > byteLimit) return;
+      retainedBytes -= cache.get(key)?.bytes || 0;
+      cache.delete(key);
+      cache.set(key, { value, bytes });
+      retainedBytes += bytes;
+      while (retainedBytes > byteLimit || cache.size > entryLimit) {
+        const oldest = cache.keys().next().value;
+        retainedBytes -= cache.get(oldest).bytes;
+        cache.delete(oldest);
+      }
+    },
+  };
+}
+
+function createJsonLoader({ base, fetchImpl, cacheBytes }) {
+  const cache = createByteCache(cacheBytes);
+  const pending = new Map();
 
   function start(path, url) {
     const controller = new AbortController();
@@ -65,16 +96,7 @@ function createJsonLoader({ base, fetchImpl, cacheBytes }) {
       const value = JSON.parse(text);
       controller.signal.throwIfAborted();
       // UTF-16 text length approximates memory retained by the parsed entry.
-      const bytes = text.length * 2;
-      if (bytes <= cacheBytes) {
-        cache.set(path, { value, bytes });
-        retainedBytes += bytes;
-        while (retainedBytes > cacheBytes) {
-          const key = cache.keys().next().value;
-          retainedBytes -= cache.get(key).bytes;
-          cache.delete(key);
-        }
-      }
+      cache.set(path, value, text.length * 2);
       return value;
     }).catch((error) => {
       if (controller.signal.aborted || error?.code === 'STATIC_EXPORT_INVALID') throw error;
@@ -90,11 +112,7 @@ function createJsonLoader({ base, fetchImpl, cacheBytes }) {
     signal?.throwIfAborted();
     const url = new URL(portableDataPath(path), base);
     const cached = cache.get(path);
-    if (cached) {
-      cache.delete(path);
-      cache.set(path, cached);
-      return Promise.resolve(cached.value);
-    }
+    if (cached !== undefined) return Promise.resolve(cached);
     const load = pending.get(path) || start(path, url);
     load.readers += 1;
     return new Promise((resolve, reject) => {
@@ -166,6 +184,7 @@ function createStaticTransport(rawConfig, { documentUrl, fetchImpl = globalThis.
   const base = requestBase(documentUrl);
   const dataPrefix = `data/${config.dataVersion}/`;
   const loadJson = createJsonLoader({ base, fetchImpl, cacheBytes });
+  const projectSearchCache = createByteCache(PROJECT_SEARCH_CACHE_BYTES, PROJECT_SEARCH_CACHE_ENTRIES);
   const loadData = (path, signal) => loadJson(`${dataPrefix}${portableDataPath(path)}`, signal);
   const data = async (path, signal) => readStaticMetadata(await loadData(path, signal), loadData, signal);
   const catalog = (signal) => data('catalog.json', signal);
@@ -175,8 +194,8 @@ function createStaticTransport(rawConfig, { documentUrl, fetchImpl = globalThis.
   };
   const snapshot = (name, locale, signal) => data(`${name}.${locale}.json`, signal);
 
-  async function sessionIndex(sessionId, signal) {
-    const directory = own((await catalog(signal)).sessions, sessionId);
+  async function sessionIndex(sessionId, signal, knownCatalog) {
+    const directory = own((knownCatalog || await catalog(signal)).sessions, sessionId);
     return directory === undefined ? null : data(`${portableDataPath(directory)}/index.json`, signal);
   }
 
@@ -329,11 +348,16 @@ function createStaticTransport(rawConfig, { documentUrl, fetchImpl = globalThis.
         const target = searchParams.get('source') === state.sourceKind && searchParams.get('repoRoot') === state.repoRoot
           ? own(index?.lineage, eventId)?.[relation] : undefined;
         if (!target) throw routeError(404, 'Turn relationship target unavailable');
+        const failures = (await catalog(signal)).detailFailures;
+        const failureFor = (id, event) => own(own(own(failures, id), locale), event);
+        throwDetailFailure(failureFor(sessionId, eventId) || failureFor(target.sessionId, target.eventId));
         return target;
       }
       if (mode === 'detail') {
         const record = await readChunkRecord(own(index.details, locale), JSON.stringify([layer, eventId]), signal);
-        const detail = record?.[searchParams.get('view') === 'folded' ? 'folded' : 'default'];
+        const view = searchParams.get('view') === 'folded' ? 'folded' : 'default';
+        throwDetailFailure(record?.[`${view}Error`]);
+        const detail = record?.[view];
         if (detail) return detail;
       } else if (mode === 'image-previews') {
         const previewId = decodePathSegment(imageSegment);
@@ -352,7 +376,7 @@ function createStaticTransport(rawConfig, { documentUrl, fetchImpl = globalThis.
     throw routeError(404, 'Unknown session');
   }
 
-  async function request(path, { method = 'GET', signal } = {}) {
+  async function request(path, { method = 'GET', signal, onProjectSearchProgress } = {}) {
     signal?.throwIfAborted();
     const url = new URL(path, base);
     const { pathname, searchParams } = url;
@@ -367,16 +391,28 @@ function createStaticTransport(rawConfig, { documentUrl, fetchImpl = globalThis.
           staticExport: { ...config.capabilities, title: config.title, dataVersion: config.dataVersion } };
       case '/api/sessions': {
         checkPagination(searchParams);
-        const defaultResponse = await snapshot('sessions', locale, signal);
+        const cacheParams = new URLSearchParams(searchParams);
+        cacheParams.set('locale', locale);
+        cacheParams.delete('offset');
+        cacheParams.delete('limit');
+        cacheParams.sort();
+        const key = cacheParams.toString();
+        const cached = projectSearchCache.get(key);
+        if (cached) return cached;
+        const [defaultResponse, catalogData] = await Promise.all([snapshot('sessions', locale, signal), catalog(signal)]);
         const result = await staticSessions(defaultResponse, searchParams, {
-          locale, signal, textMode: config.projectSearchTextMode,
-          logicalEventCounts: (await catalog(signal)).logicalEventCounts,
-          loadRows: async (sessionId, requestedLayer) => {
-            const index = await sessionIndex(sessionId, signal);
-            return index ? rowsFor(queryDescriptor(index, locale, requestedLayer), signal) : [];
+          locale, signal, textMode: config.projectSearchTextMode, onProgress: onProjectSearchProgress,
+          logicalEventCounts: catalogData.logicalEventCounts,
+          async *loadShards(sessionId, requestedLayer, scanSignal) {
+            const index = await sessionIndex(sessionId, scanSignal, catalogData);
+            const query = index && queryDescriptor(index, locale, requestedLayer);
+            for (const path of query?.chunks || []) yield await data(path, scanSignal);
           },
         });
-        return { ...result, indexRevision: config.dataVersion };
+        signal?.throwIfAborted();
+        const response = { ...result, indexRevision: config.dataVersion };
+        projectSearchCache.set(key, response, (key.length + JSON.stringify(response).length) * 2);
+        return response;
       }
       case '/api/file-suggestions': {
         const sessionId = searchParams.get('sessionId') || '';
@@ -395,7 +431,14 @@ function createStaticTransport(rawConfig, { documentUrl, fetchImpl = globalThis.
     }
   }
 
-  return { config, request: async (path, options) => structuredClone(await request(path, options)) };
+  return {
+    config,
+    async request(path, options) {
+      const result = await request(path, options);
+      options?.signal?.throwIfAborted();
+      return structuredClone(result);
+    },
+  };
 }
 
 async function loadStaticTransport(documentUrl, { fetchImpl = globalThis.fetch } = {}) {
