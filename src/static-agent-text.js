@@ -2,9 +2,10 @@
 
 const { compareText, sha256 } = require('./static-export-files');
 
-const AGENT_TEXT_REVISION = 2;
+const AGENT_TEXT_REVISION = 3;
 const TEXT_BLOCK_BYTES = 200_000;
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu;
+const PATH_CONTROLS = /[\u0001-\u001f\u007f]/u;
 
 function inlineText(value) {
   return String(value ?? '').replace(/[\t\r\n]/gu, ' ').replace(/^ +| +$/gu, '')
@@ -96,8 +97,8 @@ function powershellString(value) {
   return `'${value.replace(/['\u2018-\u201b]/gu, '$&$&')}'`;
 }
 
-function localHistoryCommands(project, projectPathRules) {
-  const repo = /[\u0001-\u001f\u007f]/u.test(project.path)
+function powershellHistoryServe(project, projectPathRules) {
+  const repo = PATH_CONTROLS.test(project.path)
     ? `([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(project.path).toString('base64')}')))`
     : powershellString(project.path);
   const commands = ["$codexHome = (Resolve-Path -LiteralPath '<path-to-extracted-codex-home>').ProviderPath"];
@@ -123,41 +124,107 @@ function localHistoryCommands(project, projectPathRules) {
   ];
 }
 
+function shellString(value) {
+  return "'" + value.replaceAll("'", "'\"'\"'") + "'";
+}
+
+function shellHistoryServe(project, projectPathRules) {
+  const commands = ["codex_home='<path-to-extracted-codex-home>'"];
+  let repo = shellString(project.path);
+  if (PATH_CONTROLS.test(project.path)) {
+    // The final period keeps command substitution from stripping trailing newlines from the path.
+    commands.push(`repo=$(node -e 'process.stdout.write(Buffer.from(process.argv[1], "base64").toString("utf8") + ".")' '${Buffer.from(project.path).toString('base64')}')`,
+      'repo=${repo%.}');
+    repo = '"$repo"';
+  }
+  const serve = `node server.js history serve --source codex --codex-home "$codex_home" --repo ${repo} --project-path-semantics ${project.semantics}`;
+  if (!projectPathRules.length) return [...commands, `${serve} &`, 'history_pid=$!'];
+  const rules = shellString(JSON.stringify(projectPathRules));
+  return [...commands,
+    '(',
+    '    path_config=$(mktemp) || exit 1',
+    '    trap \'rm -f "$path_config"\' 0',
+    '    node -e \'const [file, home, rules] = process.argv.slice(1); require("node:fs").writeFileSync(file, JSON.stringify({codex:{home:require("node:path").resolve(home),projectPathRules:JSON.parse(rules)}}))\' \\',
+    `      "$path_config" "$codex_home" ${rules} || exit 1`,
+    `    ${serve} --path-config "$path_config" &`,
+    '    service_pid=$!',
+    '    trap \'kill "$service_pid" 2>/dev/null; wait "$service_pid" 2>/dev/null; exit 143\' TERM',
+    '    wait "$service_pid"',
+    ') &',
+    'history_pid=$!',
+  ];
+}
+
+function sessionDirectory(sessions, sessionLinks) {
+  const children = new Map();
+  for (const session of sessions) {
+    const parent = sessionLinks.has(session.parentSessionId) ? session.parentSessionId : null;
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(session);
+  }
+  const roots = children.get(null) || [];
+  const directory = [];
+  const visited = new Set();
+  // Include out-of-tree entries even when recorded relationships form a cycle.
+  for (const session of [...roots, ...sessions]) {
+    const stack = [session];
+    while (stack.length) {
+      const next = stack.pop();
+      if (visited.has(next.sessionId)) continue;
+      visited.add(next.sessionId);
+      directory.push(next);
+      const descendants = children.get(next.sessionId) || [];
+      for (let i = descendants.length - 1; i >= 0; i -= 1) stack.push(descendants[i]);
+    }
+  }
+  return { roots: roots.length ? roots : sessions, directory };
+}
+
 function renderLlms({ title, dataVersion, packageInfo, cases, sessions, project, projectPathRules }) {
   const sessionLinks = new Map(sessions.map((session) => [session.sessionId, session]));
-  const roots = sessions.filter(({ parentSessionId }) => !sessionLinks.has(parentSessionId));
-  const readingEntries = cases || (roots.length ? roots : sessions).map((session) => ({
-    title: session.title || session.sessionId, sessionIds: [session.sessionId],
-  }));
+  const { roots, directory } = sessionDirectory(sessions, sessionLinks);
+  const sessionLink = (session) => `[${inlineText(session.title || session.sessionId)}](${session.firstBlock})`;
   const lines = [
     `# ${inlineText(title)}`, '',
     '> A frozen Codex project with chronological text for Main and Protocol Logical Events.', '',
     `Data version: ${codeSpan(dataVersion)}`, '',
     '## Reading paths', '',
     '- [Read the text index](agents/index.json) or open a Session below. These files work without JavaScript.',
+    '- A `\\uXXXX` sequence may be literal transcript text or an escaped control character. For the original record, use Raw in the viewer when available.',
+    '- [Open the browser viewer](index.html) and use the `globalThis.sessionAnalyzer` page API.', '',
+    '## Local History search', '',
     '- For local search, use a publisher-confirmed release with the `history` commands or set up the [development source](https://github.com/Yijia-Zhou/session-analyzer/blob/v0.3.0-development/docs/development.md). npm version `0.2.1` predates these commands.',
     '  From the source checkout in PowerShell, set `$codexHome` to the extracted `codex-home` directory and start the service.', '',
-    ...localHistoryCommands(project, projectPathRules).map((line) => `      ${line}`), '',
-    '  In another shell opened in the same checkout, search with your keyword and read the first result.', '',
+    ...powershellHistoryServe(project, projectPathRules).map((line) => `      ${line}`), '',
+    '  In another PowerShell window in the same checkout, set UTF-8 output, search with your keyword and read the first result.', '',
+    '      [Console]::OutputEncoding = [Text.Encoding]::UTF8',
     "      $hits = node server.js history search --query 'keyword' --presentation full | ConvertFrom-Json",
     '      if ($hits.items) { node server.js history read --ref ($hits.items[0].ref) --text-format text }', '',
+    '- In a POSIX shell, set `codex_home` to the extracted `codex-home` directory and start the service in the background.', '',
+    ...shellHistoryServe(project, projectPathRules).map((line) => `      ${line}`), '',
+    '  Wait for the service to print its endpoint, then search and read the first result.', '',
+    "      ref=$(node server.js history search --query 'keyword' --presentation full |",
+    '        node -e \'const result = JSON.parse(require("node:fs").readFileSync(0, "utf8")); if (result.error) throw new Error(result.error.message); process.stdout.write(result.items?.[0]?.ref ?? "")\')',
+    '      if [ -n "$ref" ]; then node server.js history read --ref "$ref" --text-format text; fi', '',
+    '  Run `kill "$history_pid"` in the launch shell when you are done.',
     '  With a compatible installed release, use `session-analyzer` in place of `node server.js`.',
-    '- [Open the browser viewer](index.html) and use the `globalThis.sessionAnalyzer` page API.', '',
+    '',
   ];
   if (packageInfo) lines.push('## Source package', '', `- [Download the source package](<${packageInfo.url.replaceAll('&', '&amp;')}>)`,
     `- SHA-256: ${packageInfo.sha256}`, '');
   lines.push(cases ? '## Case entries' : '## Entry Sessions', '');
-  for (const entry of readingEntries) {
+  for (const entry of cases || []) {
     const links = entry.sessionIds.map((id) => {
       const session = sessionLinks.get(id);
       if (!session) throw new Error(`Agent text case ${entry.title} refers to a Session outside the export: ${id}.`);
-      return `[${inlineText(session.title || id)}](${session.firstBlock})`;
+      return sessionLink(session);
     });
     lines.push(`- ${inlineText(entry.title)}: ${links.join(', ')}`);
   }
+  if (!cases) for (const session of roots) lines.push(`- ${sessionLink(session)}`);
   lines.push('', '## Sessions', '');
-  for (const session of sessions) {
-    lines.push(`- [${inlineText(session.title || session.sessionId)}](${session.firstBlock}) (${codeSpan(session.sessionId)})`);
+  for (const session of directory) {
+    lines.push(`- ${sessionLink(session)} (${codeSpan(session.sessionId)})`);
   }
   return `${lines.join('\n')}\n`;
 }

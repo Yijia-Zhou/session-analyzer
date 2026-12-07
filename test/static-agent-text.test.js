@@ -1,13 +1,16 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const { promisify } = require('node:util');
 const MarkdownIt = require('markdown-it');
 const { createStaticExportFixture } = require('../scripts/static-export-fixture');
 const { loadStaticTransport } = require('../src/browser/static-transport');
+const { startHistoryServer } = require('../src/history-server');
 const { createHistoryService } = require('../src/history-service');
 const { readStaticMetadata } = require('../src/shared/static-metadata');
 const { materializeSessionForIndex } = require('../src/source-adapters');
@@ -199,16 +202,19 @@ test('raw text preserves identifiers, escapes controls with accurate counts, and
   const id = 'a-15b9.v3_id:logical:protocol:1';
   const sessionId = 'a-15b9.v3_id:main';
   const secondId = 'z-01.v3_id:main';
+  const childId = 'child-with-earlier-title';
   const title = '[02-07](https://example.invalid) *research* `notes` <span>terms</span>';
   const timestamp = '2026-12-01T11:31:33.708Z';
   const version = 'c'.repeat(64);
   const writer = createStaticWriter(directory, `data/${version}`, 5_000_000);
   const surface = createStaticAgentText({ writer, dataVersion: version, maxFileBytes: 5_000_000,
     title: 'Case directory', project: { path: "C:\\Cases\\Editors' Notes ‘’‚‛", semantics: 'windows' } });
-  await surface.writeSession({ session: { id: sessionId, title, children: [] }, sessionKey: 'first', events: [
+  await surface.writeSession({ session: { id: sessionId, title, children: [childId] }, sessionKey: 'first', events: [
     { id, timestamp, layer: 'protocol', kind: 'synthetic_result', parts: [{ part: 'result', text: 'a\u0000b\u001bc\u0007d\u007fe\t\r\nnext' }] },
   ] });
   await surface.writeSession({ session: { id: secondId, title: '1. Setup [01-01] Intro', children: [] }, sessionKey: 'second', events: [] });
+  await surface.writeSession({ session: { id: childId, title: '[02-07-A01] Child', parentSessionId: sessionId, children: [] },
+    sessionKey: 'child', events: [] });
   assert.deepEqual(await surface.finish(), { escapedControlCharacters: 4, eventsWithEscapedControlCharacters: 1, filesWithEscapedControlCharacters: 1 });
   const text = new TextDecoder('utf-8', { fatal: true }).decode(await fs.readFile(path.join(directory, 'agents/sessions/first/00001.md')));
   assert.ok(text.includes(`- Session ID: \`${sessionId}\``));
@@ -225,15 +231,20 @@ test('raw text preserves identifiers, escapes controls with accurate counts, and
     .filter((token) => token.type === 'link_open').map((token) => token.attrGet('href'));
   const entries = targets.filter((target) => target.startsWith('agents/sessions/'));
   assert.deepEqual(entries, ['agents/sessions/second/00001.md', 'agents/sessions/first/00001.md',
-    'agents/sessions/second/00001.md', 'agents/sessions/first/00001.md']);
-  assert.match(markdown.render(llms), /<li>1\. Setup \[01-01\] Intro: <a href=/u);
+    'agents/sessions/second/00001.md', 'agents/sessions/first/00001.md', 'agents/sessions/child/00001.md']);
+  assert.match(markdown.render(llms), /<li><a href="agents\/sessions\/second\/00001\.md">1\. Setup \[01-01\] Intro<\/a><\/li>/u);
+  assert.match(llms, /`\\uXXXX` sequence may be literal transcript text or an escaped control character/u);
   assert.ok(llms.includes(`(\`${sessionId}\`)`));
   assert.ok(llms.includes("--repo 'C:\\Cases\\Editors'' Notes ‘‘’’‚‚‛‛' --project-path-semantics windows"));
 });
 
-test('generated History commands preserve scoped path rules for a relocated package', async (t) => {
+test('generated History commands preserve scoped paths and read Unicode in the host shell', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'static-agent-text-path-rules-'));
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  let server;
+  t.after(async () => {
+    await server?.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
   const codexHome = path.join(directory, 'exporter', 'codex-home');
   const localHome = path.join(directory, 'reader', 'codex-home');
   const out = path.join(directory, 'site');
@@ -242,11 +253,13 @@ test('generated History commands preserve scoped path rules for a relocated pack
   const projectPathRules = [{ scope: 'container', path: `sessions/${scopeDirectory}`, interpretation: 'unc' }];
   const id = '00000000-0000-4000-8000-000000000001';
   const timestamp = '2026-01-02T09:00:00.000Z';
+  const chinese = '反例与证据';
+  const message = `Keyword example ${chinese}"quoted"`;
   const sessions = path.join(codexHome, 'sessions', scopeDirectory);
   await fs.mkdir(sessions, { recursive: true });
   const rows = [
     { timestamp, type: 'session_meta', payload: { id, cwd: repo, timestamp, cli_version: '0.172.0' } },
-    { timestamp, type: 'event_msg', payload: { type: 'user_message', message: 'Keyword example' } },
+    { timestamp, type: 'event_msg', payload: { type: 'user_message', message } },
   ];
   await fs.writeFile(path.join(sessions, `rollout-2026-01-02T09-00-00-${id}.jsonl`), `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`);
   const pathConfig = path.join(directory, 'export-path-config.json');
@@ -259,12 +272,29 @@ test('generated History commands preserve scoped path rules for a relocated pack
   assert.ok(command);
   const rules = JSON.parse(llms.match(/\$rules = ConvertFrom-Json -InputObject '([^']+)'/u)[1]);
   assert.deepEqual(rules.projectPathRules, projectPathRules);
+  assert.ok(llms.includes('--codex-home "$codex_home"'));
   await fs.cp(codexHome, localHome, { recursive: true });
   const localConfig = path.join(directory, 'reader-path-config.json');
   await fs.writeFile(localConfig, JSON.stringify({ codex: { home: localHome, ...rules } }));
-  const service = await createHistoryService({ source: 'codex', codexHome: localHome, repo: command[1],
-    projectPathSemantics: command[2], pathConfig: localConfig });
-  t.after(() => service.close());
-  const hits = await service.execute('search', { query: 'Keyword example', presentation: 'full' });
-  assert.equal(hits.items[0]?.sessionId, id);
+  server = await startHistoryServer({ source: 'codex', codexHome: localHome, repo: command[1],
+    projectPathSemantics: command[2], pathConfig: localConfig, port: 0 });
+  const codeBlocks = markdown.parse(llms, {}).filter((token) => token.type === 'code_block');
+  const powershellRead = codeBlocks.find(({ content }) => content.includes('| ConvertFrom-Json')).content;
+  assert.match(powershellRead, /^\[Console\]::OutputEncoding = \[Text\.Encoding\]::UTF8\n\$hits = /u);
+  const windows = process.platform === 'win32';
+  const query = windows ? powershellRead : codeBlocks.find(({ content }) => content.startsWith('ref=$(')).content;
+  const localQuery = query.replaceAll('--presentation full', `--presentation full --endpoint ${server.endpoint}`)
+    .replaceAll('--text-format text', `--text-format text --endpoint ${server.endpoint}`);
+  const script = path.join(directory, windows ? 'read.ps1' : 'read.sh');
+  const preamble = windows ? '\uFEFF$ErrorActionPreference = "Stop"\n[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(936)\n' : '';
+  const checkSearchExcerpt = windows ? `\nif ($hits.items[0].excerpt.text -notlike '*${chinese}*') { throw 'Search JSON lost the Chinese excerpt.' }\n` : '';
+  await fs.writeFile(script, preamble + localQuery + checkSearchExcerpt, 'utf8');
+  const args = windows ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script] : [script];
+  const { stdout } = await promisify(execFile)(windows ? 'powershell.exe' : 'sh', args, {
+    cwd: path.join(__dirname, '..'), timeout: 30_000,
+  });
+  const reply = JSON.parse(stdout.trim());
+  assert.equal(reply.operation, 'history.read');
+  assert.equal(reply.items.length, 1);
+  assert.ok(reply.items[0].parts.some(({ part, text }) => part === 'message' && text?.includes(chinese)));
 });
