@@ -2,7 +2,7 @@
 
 const { compareText, sha256 } = require('./static-export-files');
 
-const AGENT_TEXT_REVISION = 3;
+const AGENT_TEXT_REVISION = 4;
 const TEXT_BLOCK_BYTES = 200_000;
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu;
 const PATH_CONTROLS = /[\u0001-\u001f\u007f]/u;
@@ -130,20 +130,33 @@ function shellString(value) {
 
 function shellHistoryServe(project, projectPathRules) {
   const commands = ["codex_home='<path-to-extracted-codex-home>'"];
+  const hasControls = PATH_CONTROLS.test(project.path);
   let repo = shellString(project.path);
-  if (PATH_CONTROLS.test(project.path)) {
+  if (hasControls) {
     // The final period keeps command substitution from stripping trailing newlines from the path.
     commands.push(`repo=$(node -e 'process.stdout.write(Buffer.from(process.argv[1], "base64").toString("utf8") + ".")' '${Buffer.from(project.path).toString('base64')}')`,
       'repo=${repo%.}');
     repo = '"$repo"';
   }
-  const serve = `node server.js history serve --source codex --codex-home "$codex_home" --repo ${repo} --project-path-semantics ${project.semantics}`;
+  // MSYS matches argument prefixes separated by semicolons.
+  const exclusion = project.semantics === 'posix'
+    ? (hasControls ? '"${repo%%;*}"' : shellString(project.path.split(';', 1)[0])) : null;
+  const convertLocalPath = (name) => [
+    `case "$${name}" in`,
+    '  /*)',
+    `    case $(uname -s) in MSYS*|MINGW*) ${name}=$(cygpath -am -- "$${name}") ;; esac ;;`,
+    'esac',
+  ];
+  commands.push(...convertLocalPath('codex_home'));
+  const prefix = exclusion ? `MSYS2_ARG_CONV_EXCL=${exclusion} ` : '';
+  const serve = `${prefix}node server.js history serve --source codex --codex-home "$codex_home" --repo ${repo} --project-path-semantics ${project.semantics}`;
   if (!projectPathRules.length) return [...commands, `${serve} &`, 'history_pid=$!'];
   const rules = shellString(JSON.stringify(projectPathRules));
   return [...commands,
     '(',
     '    path_config=$(mktemp) || exit 1',
     '    trap \'rm -f "$path_config"\' 0',
+    ...convertLocalPath('path_config').map((line) => `    ${line}`),
     '    node -e \'const [file, home, rules] = process.argv.slice(1); require("node:fs").writeFileSync(file, JSON.stringify({codex:{home:require("node:path").resolve(home),projectPathRules:JSON.parse(rules)}}))\' \\',
     `      "$path_config" "$codex_home" ${rules} || exit 1`,
     `    ${serve} --path-config "$path_config" &`,

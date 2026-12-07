@@ -2,7 +2,9 @@
 
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
+const { once } = require('node:events');
 const fs = require('node:fs/promises');
+const { createServer } = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -297,4 +299,67 @@ test('generated History commands preserve scoped paths and read Unicode in the h
   assert.equal(reply.operation, 'history.read');
   assert.equal(reply.items.length, 1);
   assert.ok(reply.items[0].parts.some(({ part, text }) => part === 'message' && text?.includes(chinese)));
+});
+
+test('generated POSIX History commands preserve the recorded root in Git Bash', {
+  skip: process.platform === 'win32' && !process.env.SESSION_ANALYZER_TEST_BASH,
+}, async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'static-agent-text-git-bash-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const codexHome = path.join(directory, 'extracted package [fixture]', 'codex-home');
+  const sessions = path.join(codexHome, 'sessions');
+  await fs.mkdir(sessions, { recursive: true });
+  const recordedRoot = '/synthetic-research-session-logs';
+  const id = '00000000-0000-4000-8000-000000000001';
+  const timestamp = '2026-01-02T09:00:00.000Z';
+  const message = 'Synthetic keyword from the extracted Codex package.';
+  const rows = [
+    { timestamp, type: 'session_meta', payload: { id, cwd: recordedRoot, timestamp, cli_version: '0.172.0' } },
+    { timestamp, type: 'event_msg', payload: { type: 'user_message', message } },
+  ];
+  await fs.writeFile(path.join(sessions, `rollout-2026-01-02T09-00-00-${id}.jsonl`), `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`);
+
+  const windows = process.platform === 'win32';
+  const shell = windows ? process.env.SESSION_ANALYZER_TEST_BASH : 'sh';
+  const pathConfig = path.join(directory, 'scoped-source.json');
+  await fs.writeFile(pathConfig, JSON.stringify({ codex: { home: codexHome,
+    projectPathRules: [{ scope: 'container', path: 'sessions', interpretation: 'posix' }] } }));
+  // The scoped root selector also exercises a prefix that overlaps the drive path and temp config.
+  const variants = [{ repo: recordedRoot }, { repo: '/', pathConfig }];
+  for (const [index, selector] of variants.entries()) {
+    const out = path.join(directory, `site-${index}`);
+    await exportStaticSite({ source: 'codex', codexHome, ...selector, projectPathSemantics: 'posix', out, agentText: true });
+    const llms = await fs.readFile(path.join(out, 'llms.txt'), 'utf8');
+    const code = markdown.parse(llms, {}).filter((token) => token.type === 'code_block');
+    const start = code.find(({ content }) => content.startsWith('codex_home=')).content;
+    const search = code.find(({ content }) => content.startsWith('ref=$(')).content;
+
+    const reservation = createServer().listen(0, '127.0.0.1');
+    await once(reservation, 'listening');
+    const { port } = reservation.address();
+    await promisify(reservation.close.bind(reservation))();
+    const endpoint = `http://127.0.0.1:${port}`;
+    const script = path.join(directory, `history-${index}.sh`);
+    const homeArg = windows ? '$(cygpath -au -- "$1")' : '"$1"';
+    await fs.writeFile(script, [
+      'set -e',
+      start.replace("'<path-to-extracted-codex-home>'", homeArg).replace('history serve --source', `history serve --port ${port} --source`),
+      'trap \'kill "$history_pid" 2>/dev/null || :; wait "$history_pid" 2>/dev/null || :\' 0',
+      'tries=0',
+      `until status=$(node server.js history status --endpoint ${endpoint} 2>/dev/null); do`,
+      '  tries=$((tries + 1))',
+      '  if [ "$tries" -ge 40 ]; then exit 1; fi',
+      '  sleep 0.25',
+      'done',
+      'printf "%s\\n" "$status"',
+      search.replaceAll('--presentation full', `--presentation full --endpoint ${endpoint}`)
+        .replaceAll('--text-format text', `--text-format text --endpoint ${endpoint}`),
+    ].join('\n'));
+    const { stdout } = await promisify(execFile)(shell, [script, codexHome], { cwd: path.join(__dirname, '..'), timeout: 45_000 });
+    const [status, read] = stdout.trim().split(/\r?\n/u).map((line) => JSON.parse(line));
+    assert.equal(status.coverage.repo, selector.repo);
+    assert.equal(status.coverage.sessionCount, 1);
+    assert.equal(read?.operation, 'history.read');
+    assert.ok(read.items[0]?.parts.some(({ part, text }) => part === 'message' && text?.includes(message)));
+  }
 });
