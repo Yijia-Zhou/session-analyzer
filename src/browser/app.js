@@ -4644,7 +4644,7 @@ function eventPrimaryLine(event) {
 }
 
 function captureFocusAnchor() {
-  const event = currentSelectedEvent();
+  const event = currentSelectedEvent() || rulesReturnEvent();
   if (!event) return { hadSelection: false };
   const eventView = activeOrReturnableEventDetailView();
   return {
