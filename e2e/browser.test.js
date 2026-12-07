@@ -1029,7 +1029,7 @@ test('browser locale localizes static shell and dirty profile dialog', async (t)
   assert.match(messagesMetricTitle || '', /Switch to conversation reading folding strategy/);
   assert.equal((messagesMetricTitle || '').includes('切换到'), false);
   await page.locator('[data-profile-kind="command"]').selectOption('expanded');
-  await page.locator('#detail [data-profile-picker]').selectOption('conversation');
+  await page.locator('#profileSelect:visible, #detail [data-profile-picker]:visible').selectOption('conversation');
   await page.waitForSelector('#dirtyProfileDialog:not([hidden])');
 
   assert.equal(await page.locator('#dirtyProfileTitle').textContent(), 'Unsaved folding strategy changes');
@@ -2231,5 +2231,320 @@ test('browser projects source-backed Cache Observation evidence and navigates Ma
   assert.ok(manualProtocolRequests.every((url) => !url.searchParams.has('codeModeRequest')));
   assert.equal(await page.locator('#searchKindSelect').inputValue(), '');
   assert.equal((await page.locator('#searchFilterCount').textContent()).trim(), 'Filters · 1');
+  assert.deepEqual(consoleProblems, []);
+});
+
+test('browser persistent topbar strategy picker stays visible across detail views, 900px, 770px long name, and mobile Detail tab', async (t) => {
+  const index = await buildFixtureIndex();
+  const session = await materializeIndexedSession(index, primaryFixtureSessionId);
+  const commandId = session.logicalEvents.find((event) => event.kind === 'command').id;
+  const longProfile = {
+    id: 'custom:long-medium-strategy',
+    name: `Custom ${'strategy '.repeat(10)}`.trim(),
+    description: 'Long custom name layout fixture.',
+    rules: { fallback: 'summary', kindStates: {}, conditions: [] },
+  };
+  const { page } = await openApp(t, index, {
+    viewport: { width: 1440, height: 900 },
+    locale: 'en',
+    localStorage: { 'sessionAnalyzer.customProfiles': JSON.stringify([longProfile]) },
+  });
+  const consoleProblems = [];
+  page.on('pageerror', (err) => consoleProblems.push(err.message));
+  page.on('console', (msg) => { if (msg.type() === 'error') consoleProblems.push(msg.text()); });
+  await selectPrimarySession(page);
+
+  await page.waitForSelector('#profileSelect');
+  assert.equal(await page.locator('#profileSelect').isVisible(), true);
+  assert.equal(await page.locator('.profilePickerTopbar .profileInfoBtn').isVisible(), true);
+  assert.equal(await page.locator('#detail .profileActiveNameBadge').isVisible(), true);
+  assert.equal(await page.locator('#detail [data-profile-picker]').isVisible(), false);
+
+  const commandCard = page.locator(`#timeline .event[data-event-id="${commandId}"]`);
+  await commandCard.click();
+  await waitForDetailView(page, 'inspector');
+  assert.equal(await page.locator('#profileSelect').isVisible(), true);
+  assert.equal(await page.locator('.profilePickerTopbar .profileInfoBtn').isVisible(), true);
+
+  await page.setViewportSize({ width: 900, height: 900 });
+  await page.waitForFunction(() => window.innerWidth === 900);
+  assert.equal(await page.locator('#profileSelect').isVisible(), true);
+  await commandCard.locator('.eventToggle').click();
+  await page.locator('#resetFoldsBtn').waitFor({ state: 'visible' });
+  const resetBox = await page.locator('#resetFoldsBtn').boundingBox();
+  const profileBox = await page.locator('#profileSelect').boundingBox();
+  assert.ok(resetBox && resetBox.width > 0 && resetBox.width < 220, `expected compact reset button width at 900px, got ${resetBox?.width}`);
+  assert.ok(profileBox && profileBox.width > 0, 'expected #profileSelect to stay visible at 900px');
+
+  await page.setViewportSize({ width: 770, height: 900 });
+  await page.waitForFunction(() => window.innerWidth === 770);
+  const mediumOverflow = await page.evaluate(() => ({
+    viewport: document.documentElement.clientWidth,
+    scrollWidth: document.documentElement.scrollWidth,
+  }));
+  assert.ok(mediumOverflow.scrollWidth <= mediumOverflow.viewport,
+    `expected no horizontal overflow at 770px with long custom strategy, got ${JSON.stringify(mediumOverflow)}`);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('.mobileViewTab[data-mobile-view="detail"]').click();
+  await page.locator('.profilePickerTopbar .profileInfoBtn').focus();
+  await page.waitForFunction(() => {
+    const pop = document.getElementById('profileInfoPopover');
+    if (!pop) return false;
+    const style = getComputedStyle(pop);
+    const rect = pop.getBoundingClientRect();
+    return style.visibility === 'visible' && rect.width > 0 && rect.left >= 0 && rect.right <= 390;
+  });
+  await page.evaluate(() => document.activeElement?.blur?.());
+
+  await page.locator('#profileRulesBtn').hover();
+  await page.waitForFunction(() => {
+    const pop = document.getElementById('profileInfoPopover');
+    if (!pop) return false;
+    const style = getComputedStyle(pop);
+    const rect = pop.getBoundingClientRect();
+    return style.visibility === 'visible' && rect.width > 0 && rect.left >= 0 && rect.right <= 390;
+  });
+  await page.mouse.move(10, 10);
+
+  await page.locator('#resetFoldsBtn').click();
+  assert.equal(await page.locator('#resetFoldsBtn').isHidden(), true);
+
+  await page.locator('#detail [data-detail-action="close"]').click();
+  await waitForDetailView(page, 'profileRules');
+  await page.locator('#detail [data-profile-picker]').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#detail .profileActiveNameBadge').isVisible(), false);
+  assert.deepEqual(consoleProblems, []);
+});
+
+test('browser Rules toggle navigates between inspector and folding rules with Unsaved badge persistence', async (t) => {
+  const index = await buildFixtureIndex();
+  const session = await materializeIndexedSession(index, primaryFixtureSessionId);
+  const commandId = session.logicalEvents.find((event) => event.kind === 'command').id;
+  const { page } = await openApp(t, index, { viewport: { width: 1440, height: 900 }, locale: 'en' });
+  const consoleProblems = [];
+  page.on('pageerror', (err) => consoleProblems.push(err.message));
+  page.on('console', (msg) => { if (msg.type() === 'error') consoleProblems.push(msg.text()); });
+  await selectPrimarySession(page);
+
+  await page.locator(`#timeline .event[data-event-id="${commandId}"]`).click();
+  await waitForDetailView(page, 'inspector');
+  const rulesBtn = page.getByRole('button', { name: 'Rules', exact: true });
+  assert.equal(await rulesBtn.isVisible(), true);
+  assert.equal(await rulesBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(await rulesBtn.getAttribute('title'), null);
+  assert.equal(await page.locator('#topbarFoldStatusBadge').isHidden(), true);
+
+  await rulesBtn.hover();
+  await page.waitForFunction(() => {
+    const pop = document.getElementById('profileInfoPopover');
+    if (!pop) return false;
+    const style = getComputedStyle(pop);
+    const rect = pop.getBoundingClientRect();
+    return style.visibility === 'visible' && style.opacity === '1' && rect.left >= 0 && rect.right <= window.innerWidth;
+  });
+  assert.match((await page.locator('#profileInfoPopover').textContent()) || '', /Close to what you saw/);
+  assert.equal((await page.locator('#profileInfoPopover .profileInfoActionHint').textContent())?.trim(), 'Customize folding strategy rules');
+  assert.equal(await page.locator('#profileInfoPopover .profileInfoActionHint').isVisible(), true);
+  assert.equal(await page.evaluate(() => {
+    const pop = document.getElementById('profileInfoPopover');
+    const hint = pop?.querySelector('.profileInfoActionHint');
+    if (!pop || !hint) return false;
+    const popRect = pop.getBoundingClientRect();
+    const hintRect = hint.getBoundingClientRect();
+    return hintRect.top >= popRect.top && hintRect.bottom <= popRect.bottom;
+  }), true);
+
+  await rulesBtn.click();
+  await waitForDetailView(page, 'profileRules');
+  await page.waitForFunction(() => getComputedStyle(document.getElementById('profileInfoPopover')).visibility === 'hidden');
+  assert.equal(await rulesBtn.isVisible(), true);
+  assert.equal(await rulesBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#timeline .event.selected').getAttribute('data-event-id'), commandId);
+  await page.locator('#detail .profileDetailHeader.detailChromeHeader [data-detail-action="back"]').waitFor({ state: 'visible' });
+
+  await page.mouse.move(10, 10);
+  await rulesBtn.hover();
+  await page.waitForFunction(() => getComputedStyle(document.getElementById('profileInfoPopover')).visibility === 'visible');
+  assert.equal((await page.locator('#profileInfoPopover .profileInfoActionHint').textContent())?.trim(), 'Return to selected event detail');
+
+  await page.locator('.profilePickerTopbar .profileInfoBtn').hover();
+  await page.waitForFunction(() => getComputedStyle(document.getElementById('profileInfoPopover')).visibility === 'visible');
+  assert.equal(await page.locator('#profileInfoPopover .profileInfoActionHint').isHidden(), true);
+  await page.mouse.move(10, 10);
+
+  await page.locator('#layerSelect').focus();
+  await page.keyboard.press('Tab');
+  await page.waitForFunction(() => (
+    document.activeElement?.id === 'profileRulesBtn'
+    && document.getElementById('profileRulesBtn')?.matches(':focus-visible')
+    && getComputedStyle(document.getElementById('profileInfoPopover')).visibility === 'visible'
+  ));
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => (
+    document.activeElement?.id === 'profileRulesBtn'
+    && getComputedStyle(document.getElementById('profileInfoPopover')).visibility === 'hidden'
+  ));
+  await page.evaluate(() => document.activeElement?.blur?.());
+
+  const fallbackSelect = page.locator('#detail [data-profile-fallback]');
+  const nextFallback = (await fallbackSelect.inputValue()) === 'summary' ? 'collapsed' : 'summary';
+  await fallbackSelect.selectOption(nextFallback);
+  await page.waitForFunction(() => document.getElementById('topbarFoldStatusBadge')?.hidden === false);
+  assert.equal((await page.locator('#topbarFoldStatusBadge').textContent()).trim(), 'Unsaved');
+  assert.equal(await page.locator('#topbarFoldStatusBadge').getAttribute('data-tone'), 'warn');
+
+  await page.locator('#detail .profileDetailHeader [data-detail-action="back"]').click();
+  await waitForDetailView(page, 'inspector');
+  assert.equal(await page.locator('#timeline .event.selected').getAttribute('data-event-id'), commandId);
+  assert.equal(await rulesBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(await page.locator('#topbarFoldStatusBadge').isVisible(), true);
+  assert.equal((await page.locator('#topbarFoldStatusBadge').textContent()).trim(), 'Unsaved');
+
+  await rulesBtn.click();
+  await waitForDetailView(page, 'profileRules');
+  await page.locator('#detail [data-detail-action="cancel-profile"]').click();
+  await page.waitForFunction(() => document.getElementById('topbarFoldStatusBadge')?.hidden === true);
+
+  // Switching layer from returnToEvent rules overlay clears stale detail history so Protocol shows no bogus Back button.
+  await page.locator('#layerSelect').selectOption('protocol');
+  await page.waitForFunction(() => (
+    document.getElementById('layerSelect')?.value === 'protocol'
+    && document.getElementById('profileSelect')?.disabled === true
+  ));
+  assert.equal(await page.locator('#detail [data-detail-action="back"]').count(), 0);
+
+  // Returning to main, opening Rules over commandId, then excluding commandId via structured filter converges back-return cleanly.
+  await page.locator('#layerSelect').selectOption('main');
+  await page.locator(`#timeline .event[data-event-id="${commandId}"]`).click();
+  await waitForDetailView(page, 'inspector');
+  await rulesBtn.click();
+  await waitForDetailView(page, 'profileRules');
+  await page.locator('#detail [data-detail-action="back"]').waitFor({ state: 'visible' });
+  await page.locator('#searchFilterBtn').click();
+  await page.locator('#searchStatusSelect').selectOption('success');
+  await page.waitForFunction(() => document.querySelector('#detail [data-detail-action="back"]') === null);
+  assert.deepEqual(consoleProblems, []);
+});
+
+test('browser Layer and Entire project scope linkages update status badges and search shortcut hint', async (t) => {
+  const index = await buildFixtureIndex();
+  const session = await materializeIndexedSession(index, primaryFixtureSessionId);
+  const commandId = session.logicalEvents.find((event) => event.kind === 'command').id;
+  const { page } = await openApp(t, index, { viewport: { width: 1440, height: 900 }, locale: 'en' });
+  const consoleProblems = [];
+  page.on('pageerror', (err) => consoleProblems.push(err.message));
+  page.on('console', (msg) => { if (msg.type() === 'error') consoleProblems.push(msg.text()); });
+  await selectPrimarySession(page);
+
+  await page.locator('#layerSelect').selectOption('protocol');
+  await page.waitForFunction(() => (
+    document.getElementById('layerSelect')?.value === 'protocol'
+    && document.getElementById('profileSelect')?.disabled === true
+    && document.getElementById('topbarFoldStatusBadge')?.hidden === false
+  ));
+  assert.equal(await page.locator('.profilePickerTopbar .profileInfoBtn').isDisabled(), true);
+  assert.equal(await page.locator('#profileRulesBtn').isHidden(), true);
+  assert.equal((await page.locator('#topbarFoldStatusBadge').textContent()).trim(), 'Fixed rules');
+
+  const beforeProtocolProfile = await page.locator('#profileSelect').inputValue();
+  await page.keyboard.press('Alt+ArrowRight');
+  await page.keyboard.press('Alt+ArrowLeft');
+  assert.equal(await page.locator('#profileSelect').inputValue(), beforeProtocolProfile);
+
+  await switchHiddenLocale(page, 'zh-CN');
+  assert.equal((await page.locator('#topbarFoldStatusBadge').textContent()).trim(), '固定规则');
+  await switchHiddenLocale(page, 'en');
+
+  await page.locator('#layerSelect').selectOption('main');
+  await page.waitForFunction(() => (
+    document.getElementById('layerSelect')?.value === 'main'
+    && document.getElementById('profileSelect')?.disabled === false
+  ));
+  await page.locator(`#timeline .event[data-event-id="${commandId}"]`).waitFor({ state: 'visible' });
+
+  await page.locator('#searchFilterBtn').click();
+  await page.locator('#searchAssist').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#searchLayerHint').isVisible(), true);
+  assert.equal((await page.locator('#searchLayerHint').textContent()).trim(), 'Changes the whole viewer context');
+
+  await page.evaluate(() => {
+    window.__sawLayerSpotlight = false;
+    const target = document.getElementById('topbarLayerGroup');
+    if (!target) return;
+    new MutationObserver(() => {
+      if (target.getAttribute('data-spotlight') === 'true') window.__sawLayerSpotlight = true;
+    }).observe(target, { attributes: true, attributeFilter: ['data-spotlight'] });
+  });
+  await page.locator('#searchLayerShortcut').click();
+  await page.waitForFunction(() => (
+    document.getElementById('searchAssist')?.hidden === true
+    && document.activeElement?.id === 'layerSelect'
+    && window.__sawLayerSpotlight === true
+  ));
+
+  await page.locator(`#timeline .event[data-event-id="${commandId}"] .eventToggle`).click();
+  await page.locator('#resetFoldsBtn').waitFor({ state: 'visible' });
+
+  await switchToProjectScope(page);
+  assert.equal(await page.evaluate(() => document.body.dataset.detailView), 'profileRules');
+  assert.equal(await page.locator('#profileSelect').isDisabled(), true);
+  assert.equal(await page.locator('.profilePickerTopbar .profileInfoBtn').isDisabled(), true);
+  assert.equal(await page.locator('#resetFoldsBtn').isHidden(), true);
+  assert.equal(await page.locator('#profileRulesBtn').isHidden(), true);
+  assert.equal((await page.locator('#topbarLayerScopeBadge').textContent()).trim(), 'Project');
+  assert.equal((await page.locator('#topbarFoldStatusBadge').textContent()).trim(), 'Session only');
+
+  const beforeProjectProfile = await page.locator('#profileSelect').inputValue();
+  await page.keyboard.press('Alt+ArrowRight');
+  await page.keyboard.press('Alt+ArrowLeft');
+  assert.equal(await page.locator('#profileSelect').inputValue(), beforeProjectProfile);
+
+  await switchHiddenLocale(page, 'zh-CN');
+  assert.equal((await page.locator('#topbarLayerScopeBadge').textContent()).trim(), '项目范围');
+  assert.equal((await page.locator('#topbarFoldStatusBadge').textContent()).trim(), '仅会话内');
+  await switchHiddenLocale(page, 'en');
+
+  await page.locator('#searchHudScope').click();
+  await page.locator('#searchAssist').getByRole('button', { name: 'Current session' }).click();
+  await page.waitForFunction(() => document.body.dataset.searchScope === 'session');
+  await page.locator('#resetFoldsBtn').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#profileSelect').isDisabled(), false);
+  assert.equal(await page.locator('#topbarLayerScopeBadge').isHidden(), true);
+  assert.equal(await page.locator('#topbarFoldStatusBadge').isHidden(), true);
+  assert.deepEqual(consoleProblems, []);
+});
+
+test('browser inspector eventNavigator renders single-category badge, (N) counts, and keeps select focus', async (t) => {
+  const index = await buildFixtureIndex();
+  const session = await materializeIndexedSession(index, primaryFixtureSessionId);
+  const singleCategoryEvent = session.logicalEvents.find((event) => event.kind === 'user_message');
+  const multiCategoryCommand = session.logicalEvents.find((event) => event.kind === 'command' && event.status === 'failed');
+  assert.ok(singleCategoryEvent && multiCategoryCommand);
+
+  const { page } = await openApp(t, index, { viewport: { width: 1440, height: 900 }, locale: 'en' });
+  const consoleProblems = [];
+  page.on('pageerror', (err) => consoleProblems.push(err.message));
+  page.on('console', (msg) => { if (msg.type() === 'error') consoleProblems.push(msg.text()); });
+  await selectPrimarySession(page);
+
+  await page.locator(`#timeline .event[data-event-id="${singleCategoryEvent.id}"]`).click();
+  await waitForDetailView(page, 'inspector');
+  await page.locator('#detail .eventNavigator .navCategorySingle').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#detail .eventNavigator [data-navigation-category]').count(), 0);
+
+  await page.locator(`#timeline .event[data-event-id="${multiCategoryCommand.id}"]`).click();
+  await waitForDetailView(page, 'inspector');
+  const navSelect = page.locator('#detail .eventNavigator [data-navigation-category]');
+  await navSelect.waitFor({ state: 'visible' });
+  const optionTexts = await navSelect.locator('option').allTextContents();
+  assert.ok(optionTexts.length > 1 && optionTexts.every((text) => /\(\d+\)$/.test(text.trim())), `expected (N) counts on category options, got ${JSON.stringify(optionTexts)}`);
+
+  await navSelect.focus();
+  await navSelect.selectOption('errors_warnings');
+  await page.waitForFunction(() => (
+    document.querySelector('#detail .eventNavigator [data-navigation-category]')?.value === 'errors_warnings'
+    && document.activeElement?.matches('[data-navigation-category]') === true
+  ));
   assert.deepEqual(consoleProblems, []);
 });

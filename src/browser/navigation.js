@@ -94,9 +94,14 @@
   }
 
   function reconcileTemporaryEventReveal({ reveal, detailView, history = [] } = {}) {
+    const topHistory = history.length ? history[history.length - 1] : null;
+    const preservesReturnEvent = detailView?.type === 'profileRules'
+      && detailView?.returnToEvent === true
+      && ['inspector', 'rawRefs'].includes(topHistory?.type)
+      && String(topHistory?.eventId || '') !== '';
     const selectedEventId = ['inspector', 'rawRefs'].includes(detailView?.type)
       ? String(detailView?.eventId || '')
-      : '';
+      : (preservesReturnEvent ? String(topHistory.eventId) : '');
     const temporaryEventId = String(reveal?.event?.id || '');
     const cleared = Boolean(temporaryEventId && selectedEventId !== temporaryEventId);
     return {

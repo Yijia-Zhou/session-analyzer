@@ -890,7 +890,16 @@ test('browser nested Code Mode context reveals a distinct parent row without cha
   const nested = session.logicalEvents.find((candidate) => candidate.toolName === 'nested-context-token');
   assert.ok(operation && nested);
 
-  const { page } = await openApp(t, index, { locale: 'en' });
+  const profileId = 'custom:context-focus';
+  const { page } = await openApp(t, index, {
+    locale: 'en',
+    localStorage: {
+      'sessionAnalyzer.customProfiles': JSON.stringify([{
+        id: profileId, name: 'Context focus', baseProfileId: 'narrative',
+        rules: { fallback: 'collapsed', kindStates: {}, conditions: [] },
+      }]),
+    },
+  });
   await page.waitForFunction(({ operationId, nestedId }) => (
     Boolean(document.querySelector(`#timeline .event[data-event-id="${CSS.escape(operationId)}"]`))
       && Boolean(document.querySelector(`#timeline .event[data-event-id="${CSS.escape(nestedId)}"]`))
@@ -934,6 +943,15 @@ test('browser nested Code Mode context reveals a distinct parent row without cha
   assert.equal(await page.locator(`#timeline .event[data-event-id="${operation.id}"]`).count(), 0);
   assert.equal(await page.evaluate(() => localStorage.getItem('sessionAnalyzer.overrides')), overridesBefore);
 
+  const inspectorTitle = await page.locator('#detail .detailViewTitle h2').textContent();
+  for (const back of ['#detail [data-detail-action="back"]', '#profileRulesBtn']) {
+    await page.locator('#profileRulesBtn').click();
+    await page.waitForFunction(() => document.body.dataset.detailView === 'profileRules');
+    await page.locator(back).click();
+    assert.equal(await page.locator('body').getAttribute('data-detail-view'), 'inspector');
+    assert.equal(await page.locator('#detail .detailViewTitle h2').textContent(), inspectorTitle);
+  }
+
   await page.locator('[data-detail-action="close"]').click();
   await page.locator('#searchFilterBtn').click();
   await page.locator('#searchStatusSelect').selectOption('');
@@ -941,6 +959,32 @@ test('browser nested Code Mode context reveals a distinct parent row without cha
   await page.waitForFunction((operationId) => Boolean(document.querySelector(`#timeline .event[data-event-id="${CSS.escape(operationId)}"]`)), operation.id);
   await page.locator(`#timeline .event[data-event-id="${nested.id}"] [data-action="reveal-context-parent"]`).click();
   await page.waitForFunction((operationId) => document.querySelector(`#timeline .event.selected[data-event-id="${CSS.escape(operationId)}"]`), operation.id);
+
+  const openFilteredParentRules = async () => {
+    await affordance.click();
+    await page.locator('.contextRevealAction').click();
+    await page.locator('#profileRulesBtn').click();
+    await page.locator('#detail [data-detail-action="back"]').waitFor();
+  };
+
+  await addSearchFilter(page, 'status', 'failed');
+  await page.waitForFunction((id) => {
+    const cards = document.querySelectorAll('#timeline .event[data-event-id]');
+    return cards.length === 1 && cards[0].dataset.eventId === id;
+  }, nested.id);
+  await page.locator('#searchAssistClose').click();
+  await openFilteredParentRules();
+  await page.locator('#profileSelect').selectOption(profileId);
+  await page.waitForFunction((id) => document.querySelector('#timeline .event.selected')?.dataset.eventId === id, nested.id);
+
+  await openFilteredParentRules();
+  const protocolNavigation = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname.endsWith('/timeline') && url.searchParams.get('layer') === 'protocol'
+      && url.searchParams.get('limit') === '500';
+  });
+  await page.locator('#layerSelect').selectOption('protocol');
+  assert.ok((await protocolNavigation).ok());
 });
 
 test('browser nested Code Mode context late responses are invalidated by detail, fold, profile, and Main presentation transitions', async (t) => {

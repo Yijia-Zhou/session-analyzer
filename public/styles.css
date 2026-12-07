@@ -16,6 +16,8 @@
   --code-added-ink: #1a7f37;
   --code-removed-bg: #ffebe9;
   --code-removed-ink: #cf222e;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%235e6a70' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
+  --select-chevron-disabled: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%239aa6ac' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
   --mono: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 }
@@ -46,6 +48,38 @@ select {
   border-radius: 6px;
   color: var(--ink);
   font: inherit;
+}
+
+select:not([multiple]) {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: var(--panel);
+  background-image: var(--select-chevron);
+  background-position: right 0.55rem center;
+  background-repeat: no-repeat;
+  background-size: 12px 12px;
+  cursor: pointer;
+  padding-right: 1.65rem;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
+}
+
+select:not([multiple]):hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+
+select:not([multiple]):focus-visible {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+  outline: none;
+}
+
+select:not([multiple]):disabled {
+  background-color: #f3f6f7;
+  background-image: var(--select-chevron-disabled);
+  border-color: #dfe5e8;
+  color: var(--muted);
+  cursor: not-allowed;
+  opacity: 1;
 }
 
 button {
@@ -110,7 +144,7 @@ button:hover,
   gap: 0;
   grid-template-columns: minmax(280px, 360px) minmax(440px, 1fr) minmax(280px, 360px);
   min-height: 84px;
-  padding: 0.8rem 0;
+  padding: 0.65rem 0;
   position: relative;
   z-index: 10;
 }
@@ -274,6 +308,7 @@ button:hover,
 }
 
 .searchbar {
+  align-items: center;
   display: grid;
   grid-column: 2 / -1;
   grid-template-columns: subgrid;
@@ -295,13 +330,18 @@ html[data-static-export-locales] .localeControl {
 .searchbar input,
 .searchbar select,
 .searchbar button {
-  background: #fff;
-  min-height: 40px;
-  padding: 0.5rem;
+  background-color: #fff;
+  min-height: 38px;
+  padding: 0.45rem 0.55rem;
   width: 100%;
 }
 
+.searchbar select {
+  padding-right: 1.55rem;
+}
+
 .foldControls {
+  align-items: center;
   display: grid;
   gap: 0.35rem;
   grid-template-columns: minmax(0, 1fr);
@@ -309,20 +349,161 @@ html[data-static-export-locales] .localeControl {
 }
 
 .topbarDetailControls {
-  align-items: center;
+  align-items: end;
   container-name: topbar-detail;
   container-type: inline-size;
   display: grid;
-  gap: 0.5rem;
+  gap: 0.45rem;
   grid-column: 2;
-  grid-template-columns: minmax(130px, 170px) minmax(0, 1fr);
+  grid-template-columns: minmax(130px, 134px) minmax(0, 1fr);
   min-width: 0;
   padding-inline: 1rem;
 }
 
-@container topbar-detail (max-width: 320px) {
-  .topbarDetailControls > #layerSelect,
-  .topbarDetailControls > .foldControls {
+.topbarControlGroup {
+  display: grid;
+  gap: 0.22rem;
+  min-width: 0;
+  position: relative;
+}
+
+.topbarControlMeta {
+  align-items: center;
+  display: flex;
+  gap: 0.3rem;
+  height: 18px;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.topbarControlLabel {
+  color: var(--muted);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+:lang(zh-CN) .topbarControlLabel {
+  letter-spacing: 0.02em;
+}
+
+.topbarControlActions {
+  align-items: center;
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.topbarControlStatus {
+  border-radius: 999px;
+  font-size: 0.63rem;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 0.1rem 0.38rem;
+  white-space: nowrap;
+}
+
+.topbarControlStatus[hidden],
+.searchbar .topbarMetaAction[hidden] {
+  display: none;
+}
+
+.topbarControlStatus[data-tone='muted'] {
+  background: #edf1f3;
+  color: var(--muted);
+}
+
+.topbarControlStatus[data-tone='accent'] {
+  background: var(--soft);
+  color: var(--accent);
+}
+
+.topbarControlStatus[data-tone='warn'] {
+  background: #fff4d6;
+  color: var(--warn);
+}
+
+.searchbar .topbarMetaAction {
+  align-items: center;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+  border-radius: 999px;
+  color: var(--muted);
+  display: inline-flex;
+  font-size: 0.65rem;
+  font-weight: 600;
+  height: 18px;
+  justify-content: center;
+  line-height: 1;
+  min-height: 18px;
+  padding: 0 0.44rem;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  white-space: nowrap;
+  width: auto;
+}
+
+.searchbar .topbarMetaAction:hover:not(:disabled),
+.searchbar .topbarMetaAction:focus-visible:not(:disabled) {
+  background: var(--soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  outline: none;
+}
+
+.searchbar .topbarMetaAction[aria-pressed='true'] {
+  background: var(--soft);
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
+  color: var(--accent);
+}
+
+.topbarDetailControls select {
+  background-color: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  font-size: 0.78rem;
+  font-weight: 500;
+  line-height: 1.25;
+  min-height: 38px;
+  padding: 0.36rem 1.36rem 0.36rem 0.48rem;
+}
+
+.topbarLayerGroup[data-nondefault-layer] #layerSelect {
+  background-color: color-mix(in srgb, var(--accent) 5%, #fff);
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+}
+
+.topbarControlGroup[data-spotlight='true'] select {
+  animation: topbarControlSpotlight 900ms ease;
+}
+
+@keyframes topbarControlSpotlight {
+  0% {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 0%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .topbarControlGroup[data-spotlight='true'] select {
+    animation: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+}
+
+@container topbar-detail (max-width: 300px) {
+  .topbarDetailControls > .topbarControlGroup {
     grid-column: 1 / -1;
   }
 }
@@ -331,8 +512,8 @@ html[data-static-export-locales] .localeControl {
   grid-template-columns: minmax(120px, 1fr) auto;
 }
 
-@container topbar-detail (max-width: 520px) {
-  .foldControls[data-has-reset-folds] {
+@container topbar-detail (max-width: 440px) {
+  .topbarDetailControls > .topbarFoldGroup:has(.foldControls[data-has-reset-folds]) {
     grid-column: 1 / -1;
   }
 }
@@ -346,6 +527,14 @@ html[data-static-export-locales] .localeControl {
   width: auto;
 }
 
+.searchbar #resetFoldsBtn {
+  border-radius: 8px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  min-height: 38px;
+  padding: 0.36rem 0.62rem;
+}
+
 .foldControls[data-profile-inactive] select {
   color: var(--muted);
 }
@@ -354,6 +543,7 @@ html[data-static-export-locales] .localeControl {
   color: var(--muted);
 }
 
+.searchbar .profileInfoBtn,
 .profileInfoBtn {
   align-items: center;
   background: transparent;
@@ -361,22 +551,36 @@ html[data-static-export-locales] .localeControl {
   border-radius: 999px;
   color: var(--accent);
   display: inline-flex;
-  font-weight: 800;
-  height: 40px;
+  height: 38px;
   justify-content: center;
+  min-height: 34px;
   padding: 0;
   text-align: center;
   width: 26px;
 }
 
-.profileInfoBtn:hover,
-.profileInfoBtn:focus-visible {
+.profileInfoIcon {
+  fill: none;
+  height: 15px;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+  width: 15px;
+}
+
+.searchbar .profileInfoBtn:hover:not(:disabled),
+.searchbar .profileInfoBtn:focus-visible:not(:disabled),
+.profileInfoBtn:hover:not(:disabled),
+.profileInfoBtn:focus-visible:not(:disabled) {
   background: var(--soft);
   outline: none;
 }
 
+.searchbar .profileInfoBtn:disabled,
 .profileInfoBtn:disabled {
-  color: var(--muted);
+  background: transparent;
+  color: #a6b2b8;
   cursor: default;
 }
 
@@ -393,9 +597,10 @@ html[data-static-export-locales] .localeControl {
   position: absolute;
   right: 0;
   top: calc(100% + 0.4rem);
+  transform: translateX(var(--profile-info-shift-x, 0px));
   transition: opacity 120ms ease, visibility 0ms linear 160ms;
   visibility: hidden;
-  width: min(520px, 88vw);
+  width: min(520px, calc(100vw - 2rem));
   z-index: 30;
 }
 
@@ -422,6 +627,11 @@ html[data-static-export-locales] .localeControl {
   width: 100%;
 }
 
+.topbarFoldGroup .profilePickerTopbar,
+.topbarFoldGroup .profileInfoSlot {
+  position: static;
+}
+
 .profilePickerCompact .profileInfoPopover {
   top: calc(100% + 0.35rem);
 }
@@ -430,11 +640,20 @@ html[data-static-export-locales] .localeControl {
   height: 34px;
 }
 
-.profileInfoSlot:hover .profileInfoPopover,
-.profileInfoSlot:focus-within .profileInfoPopover {
+.topbarFoldGroup:not([data-profile-info-dismissed='true']) .profileInfoSlot:has(.profileInfoBtn:not(:disabled)):hover .profileInfoPopover,
+.topbarFoldGroup:not([data-profile-info-dismissed='true']) .profileInfoSlot:has(.profileInfoBtn:not(:disabled)):focus-within .profileInfoPopover,
+.topbarFoldGroup:not([data-profile-info-dismissed='true']):has(.profileInfoBtn:not(:disabled)):has(#profileRulesBtn:not(:disabled):hover) .profileInfoPopover,
+.topbarFoldGroup:not([data-profile-info-dismissed='true']):has(.profileInfoBtn:not(:disabled)):has(#profileRulesBtn:not(:disabled):focus-visible) .profileInfoPopover {
   opacity: 1;
   transition-delay: 0ms;
   visibility: visible;
+}
+
+.topbarFoldGroup[data-profile-info-dismissed='true'] .profileInfoPopover {
+  opacity: 0;
+  pointer-events: none;
+  transition: none;
+  visibility: hidden;
 }
 
 .profileInfoItem {
@@ -442,19 +661,30 @@ html[data-static-export-locales] .localeControl {
   padding: 0.55rem 0;
 }
 
-.profileInfoItem:first-child {
+.profileInfoItem:first-of-type {
   padding-top: 0;
 }
 
-.profileInfoItem:last-child {
+.profileInfoItem:last-of-type {
   border-bottom: 0;
   padding-bottom: 0;
 }
 
 .profileInfoItem strong {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
   font-size: 0.86rem;
   line-height: 1.25;
+}
+
+.profileInfoBadge {
+  background: #eef2f3;
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.65rem;
+  font-weight: 600;
+  padding: 0.08rem 0.36rem;
 }
 
 .profileInfoItem p {
@@ -466,6 +696,22 @@ html[data-static-export-locales] .localeControl {
 
 .profileInfoItem.active strong {
   color: var(--accent);
+}
+
+.profileInfoActionHint {
+  border-bottom: 1px solid var(--line);
+  color: var(--accent);
+  display: none;
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1.35;
+  margin-bottom: 0.55rem;
+  padding-bottom: 0.5rem;
+}
+
+.topbarFoldGroup[data-profile-info-source='rules'] .profileInfoActionHint,
+.topbarFoldGroup:not([data-profile-info-source='info']):has(#profileRulesBtn:not(:disabled):is(:hover, :focus-visible)) .profileInfoActionHint {
+  display: block;
 }
 
 .searchField {
@@ -485,8 +731,8 @@ html[data-static-export-locales] .localeControl {
   border-radius: 9px;
   gap: 0.25rem;
   grid-template-columns: auto auto minmax(90px, 1fr) auto;
-  min-height: 40px;
-  padding: 0.22rem 0.3rem;
+  min-height: 38px;
+  padding: 0.2rem 0.3rem;
   position: relative;
 }
 
@@ -770,17 +1016,32 @@ html[data-static-export-locales] .localeControl {
   border-color: color-mix(in srgb, var(--accent) 10%, var(--line));
   border-radius: 7px;
   display: flex;
+  gap: 0.75rem;
   justify-content: space-between;
-  min-height: 40px;
-  padding: 0.42rem 0.7rem;
+  min-height: 44px;
+  padding: 0.45rem 0.7rem;
   text-align: left;
 }
 
+.searchLayerShortcutCopy {
+  display: grid;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.searchLayerShortcutCopy > strong,
 .searchLayerShortcut > strong {
   color: #34434a;
   font-size: var(--search-control-label-size);
   font-weight: 600;
   line-height: 1.3;
+}
+
+.searchLayerShortcutHint {
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 400;
+  line-height: 1.25;
 }
 
 .searchbar .searchLayerShortcut:hover {
@@ -798,6 +1059,7 @@ html[data-static-export-locales] .localeControl {
   align-items: center;
   color: var(--muted);
   display: inline-flex;
+  flex: 0 0 auto;
   font-size: var(--search-control-value-size);
   font-weight: 400;
   gap: 0.4rem;
@@ -851,7 +1113,7 @@ html[data-static-export-locales] .localeControl {
 
 .searchFilterRow input,
 .searchFilterRow select {
-  background: #fff;
+  background-color: #fff;
   color: var(--ink);
   border-color: color-mix(in srgb, var(--accent) 10%, var(--line));
   font-size: var(--search-control-value-size);
@@ -861,6 +1123,10 @@ html[data-static-export-locales] .localeControl {
   min-width: 0;
   padding: 0.3rem 0.5rem;
   width: 100%;
+}
+
+.searchFilterRow select {
+  padding-right: 1.55rem;
 }
 
 .searchFilterRow input:hover,
@@ -881,7 +1147,7 @@ html[data-static-export-locales] .localeControl {
 
 .searchFilterRow.active input,
 .searchFilterRow.active select {
-  background: color-mix(in srgb, var(--accent) 4%, var(--panel));
+  background-color: color-mix(in srgb, var(--accent) 4%, var(--panel));
   border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
 }
 
@@ -1882,7 +2148,7 @@ body[data-project-mode='selecting'] .searchAssist {
   border-color: rgba(207, 216, 221, 0.75);
   font-size: 0.78rem;
   min-height: 30px;
-  padding: 0.25rem 1.25rem 0.25rem 0.45rem;
+  padding: 0.25rem 1.48rem 0.25rem 0.45rem;
   width: auto;
 }
 
@@ -2325,7 +2591,7 @@ body[data-project-mode='selecting'] .searchAssist {
 
 .detailChromeHeader .detailViewActions {
   align-self: start;
-  grid-column: 2;
+  grid-column: 2 / -1;
   justify-content: flex-start;
 }
 
@@ -2372,6 +2638,57 @@ body[data-project-mode='selecting'] .searchAssist {
   grid-row: 1;
   justify-content: end;
   min-width: 0;
+}
+
+.profileDetailHeader.detailChromeHeader {
+  grid-template-columns: 34px minmax(0, 1fr);
+}
+
+.profileDetailHeader.detailChromeHeader .detailBackBtn {
+  align-self: start;
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.profileDetailHeader.detailChromeHeader .detailViewTitle {
+  display: grid;
+  gap: 0.15rem;
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+}
+
+.profileDetailHeader.detailChromeHeader .detailViewTitle h2,
+.profileDetailHeader.detailChromeHeader .detailViewTitle p {
+  grid-column: auto;
+  grid-row: auto;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.profileDetailHeader.detailChromeHeader .detailViewActions {
+  grid-column: 2;
+  grid-row: 2;
+  justify-content: flex-start;
+  width: 100%;
+}
+
+.profileDetailHeader.detailChromeHeader .profileActionStack {
+  justify-content: flex-start;
+}
+
+.profileActiveNameBadge {
+  background: #f3f6f7;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink);
+  font-size: 0.75rem;
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0.22rem 0.58rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .profileStrategyDescription {
@@ -2439,15 +2756,15 @@ body[data-project-mode='selecting'] .searchAssist {
 }
 
 .profilePickerCompact select {
-  background-color: #f8fafb;
-  border-color: #cbd5da;
+  background-color: #fff;
+  border-color: var(--line);
   color: var(--ink);
-  font-size: 0.82rem;
-  font-weight: 700;
+  font-size: 0.78rem;
+  font-weight: 500;
   max-width: 180px;
-  min-height: 34px;
+  min-height: 38px;
   min-width: 0;
-  padding: 0.32rem 1.5rem 0.32rem 0.55rem;
+  padding: 0.36rem 1.48rem 0.36rem 0.56rem;
 }
 
 .profilePickerCompact[data-profile-picker-host='detail'] {
@@ -2457,6 +2774,8 @@ body[data-project-mode='selecting'] .searchAssist {
 
 .profilePickerCompact[data-profile-picker-host='detail'] select {
   max-width: 100%;
+  min-height: 34px;
+  padding: 0.32rem 1.48rem 0.32rem 0.55rem;
   width: 100%;
 }
 
@@ -2497,14 +2816,30 @@ body[data-project-mode='selecting'] .searchAssist {
   min-width: 0;
 }
 
+.navCategorySingle {
+  background: #f1f5f6;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--muted);
+  flex: 0 1 auto;
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1.25;
+  max-width: 155px;
+  overflow: hidden;
+  padding: 0.22rem 0.48rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .navSelect {
-  background: #fff;
+  background-color: #fff;
   flex: 1 1 8rem;
   font-size: 0.78rem;
-  max-width: 170px;
+  max-width: 195px;
   min-width: 0;
   min-height: 30px;
-  padding: 0.25rem 0.4rem;
+  padding: 0.25rem 1.48rem 0.25rem 0.5rem;
 }
 
 .navBtn {
@@ -5871,12 +6206,52 @@ pre {
 }
 
 @media (min-width: 761px) {
-  body[data-detail-view='profileRules'] .profilePickerTopbar {
+  .profileDetailHeader [data-profile-picker-host='detail'] {
     display: none;
   }
 }
 
+@media (min-width: 761px) and (max-width: 1100px) {
+  .searchbar #profileRulesBtn {
+    display: none;
+  }
+
+  .topbarDetailControls {
+    grid-template-columns: minmax(124px, 152px) minmax(180px, 260px);
+    justify-content: start;
+  }
+
+  .topbarDetailControls:has(.foldControls[data-has-reset-folds]) {
+    container-type: normal;
+    grid-template-columns: minmax(124px, 152px) minmax(0, 1fr);
+  }
+
+  .topbarDetailControls:has(.foldControls[data-has-reset-folds]) .foldControls {
+    grid-template-columns: minmax(0, max-content) max-content;
+    justify-content: start;
+  }
+
+  .topbarDetailControls:has(.foldControls[data-has-reset-folds]) .profilePickerTopbar {
+    max-width: 100%;
+    width: auto;
+  }
+
+  .topbarDetailControls:has(.foldControls[data-has-reset-folds]) .profilePickerTopbar.hasProfileInfo {
+    grid-template-columns: minmax(0, max-content) max-content;
+  }
+
+  .topbarDetailControls:has(.foldControls[data-has-reset-folds]) .profilePickerTopbar select {
+    min-width: 6.75rem;
+    max-width: 13.5rem;
+    width: 100%;
+  }
+}
+
 @media (min-width: 1101px) {
+  .topbarDetailControls {
+    padding-inline: 0.65rem;
+  }
+
   /* A visible reset action needs more room than the Inspector column. Borrow
      from the search track only while it is present; ordinary alignment stays. */
   .searchbar:has(.foldControls[data-has-reset-folds]) {
@@ -5885,7 +6260,7 @@ pre {
 
   .searchbar:has(.foldControls[data-has-reset-folds]) .topbarDetailControls {
     container-type: normal;
-    grid-template-columns: minmax(130px, 170px) max-content;
+    grid-template-columns: minmax(132px, 146px) max-content;
   }
 
   .searchbar:has(.foldControls[data-has-reset-folds]) .foldControls {
@@ -5903,6 +6278,7 @@ pre {
   .searchbar:has(.foldControls[data-has-reset-folds]) .profilePickerTopbar select {
     /* Native selects size against every option, including unselected custom
        names. Keep built-in labels readable without granting unlimited width. */
+    min-width: 7rem;
     max-width: 13rem;
   }
 }
@@ -5914,6 +6290,7 @@ pre {
   }
 
   .searchbar {
+    align-items: center;
     gap: 0.5rem;
     grid-column: 2;
     grid-template-columns: subgrid;
@@ -5945,13 +6322,15 @@ pre {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  body[data-detail-view='profileRules'][data-mobile-view='detail'] .profilePickerTopbar {
+  .profileActiveNameBadge {
     display: none;
   }
 
   .topbar {
     align-items: stretch;
     grid-template-columns: 1fr;
+    min-height: 0;
+    padding: 0.45rem 0;
   }
 
   .projectHeader {
@@ -5960,6 +6339,8 @@ pre {
 
   .projectSwitchControl {
     max-width: 100%;
+    min-height: 36px;
+    padding: 0.2rem 0.35rem;
   }
 
   .projectChooser {
@@ -6000,7 +6381,7 @@ pre {
   }
 
   .searchbar {
-    gap: 0.5rem;
+    gap: 0.35rem;
     grid-column: 1;
     grid-template-columns: 1fr;
     width: 100%;
@@ -6012,11 +6393,44 @@ pre {
   }
 
   .topbarDetailControls {
+    gap: 0.3rem;
     grid-template-columns: 1fr;
+  }
+
+  .topbarControlGroup {
+    gap: 0.12rem;
+  }
+
+  .topbarControlMeta {
+    height: 15px;
+  }
+
+  .searchbar input,
+  .searchbar select,
+  .searchbar button {
+    min-height: 35px;
+    padding-block: 0.3rem;
   }
 
   .searchInputRow {
     grid-template-columns: auto auto minmax(64px, 1fr) auto;
+    min-height: 35px;
+    padding: 0.15rem 0.3rem;
+  }
+
+  .topbarDetailControls select {
+    min-height: 35px;
+    padding-block: 0.28rem;
+  }
+
+  .searchbar #resetFoldsBtn {
+    min-height: 35px;
+    padding: 0.28rem 0.55rem;
+  }
+
+  .searchbar .profileInfoBtn {
+    height: 35px;
+    min-height: 35px;
   }
 
   .searchbar .searchHudPill {
@@ -6030,6 +6444,19 @@ pre {
 
   .foldControls {
     grid-template-columns: 1fr;
+  }
+
+  .foldControls[data-has-reset-folds] {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .topbarFoldGroup .profileInfoPopover {
+    left: 0;
+    max-width: 100%;
+    right: 0;
+    top: calc(100% + 0.35rem);
+    transform: none;
+    width: auto;
   }
 
   .searchAssist {
