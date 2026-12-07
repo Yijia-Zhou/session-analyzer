@@ -4,6 +4,7 @@ const { randomBytes } = require('node:crypto');
 
 function failure(code, message) { throw Object.assign(new Error(message), { code }); }
 const HANDLE_LIMIT = 50000;
+const DETAIL_READ_PARTS = ['message', 'request', 'result'];
 
 // Handles belong to one fixed service context. They never authorize file access.
 function createHistoryPresentation(contextRef) {
@@ -172,4 +173,27 @@ function detailText(sections) {
   }).join('\n\n');
 }
 
-module.exports = { createHistoryPresentation, detailText };
+function historyDetailPurpose(layer, kind, part) {
+  if (layer === 'raw' || (part === 'message' && !['user_message', 'assistant_message'].includes(kind))) return null;
+  return part === 'message' ? 'content' : part;
+}
+
+function historyDetailPart(detail, purpose, textFormat) {
+  const sections = [...(detail?.timelineSections || []), ...(detail?.inspectorSections || [])]
+    .filter((section) => section.purpose === purpose);
+  if (!sections.length) return undefined;
+  return textFormat === 'text' ? detailText(sections) : JSON.stringify(sections);
+}
+
+function historyReadTextParts(event, detail) {
+  const parts = [];
+  for (const part of DETAIL_READ_PARTS) {
+    const purpose = historyDetailPurpose(event.layer, event.kind, part);
+    if (!purpose) continue;
+    const text = historyDetailPart(detail, purpose, 'text');
+    if (text !== undefined) parts.push({ part, text });
+  }
+  return parts;
+}
+
+module.exports = { createHistoryPresentation, detailText, historyDetailPurpose, historyDetailPart, historyReadTextParts };

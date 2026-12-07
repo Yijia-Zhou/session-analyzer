@@ -97,6 +97,12 @@ jobs:
           fi
           gio version
       - run: npm test
+      - name: Test generated History commands in Git Bash
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          export SESSION_ANALYZER_TEST_BASH="$(cygpath -am "$(command -v bash)")"
+          node --test --test-name-pattern 'generated POSIX History commands' test/static-agent-text.test.js
       - name: Hash a synthetic static export
         if: matrix.node == 24
         shell: bash

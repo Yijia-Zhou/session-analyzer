@@ -593,6 +593,9 @@ async function main() {
     const historyHelp = run(historyHelpCommand.command, historyHelpCommand.args, { cwd: smokeRoot, ...historyHelpCommand.options });
     assert.ok(historyHelp.stdout.includes('history serve'), 'Installed CLI must expose history help');
     assert.ok(historyHelp.stdout.includes('history observe'), 'Installed CLI must expose explicit source observation');
+    const exportHelpCommand = binCommand(bin, ['export-static', '--help']);
+    const exportHelp = run(exportHelpCommand.command, exportHelpCommand.args, { cwd: smokeRoot, ...exportHelpCommand.options });
+    assert.ok(exportHelp.stdout.includes('--agent-text'), 'Installed CLI must expose the static export text surface');
     let launched = await launchPackagedServer(packagedServer, smokeRoot, [
       '--repo', projectDir,
       '--codex-home', codexHome,
