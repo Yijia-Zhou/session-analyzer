@@ -1,8 +1,25 @@
 'use strict';
 
 const i18n = require('./shared/i18n');
+const { comparePresentationText } = require('./frozen-export-context');
 const { setImmediate: yieldToLoop } = require('node:timers/promises');
 const { queryPagination } = require('./shared/query-pagination');
+const {
+  compareLatestMatch,
+  eventHasSearchHit,
+  eventSearchMatchCount,
+  eventSearchSnippet,
+  hasActiveProjectExpression,
+  normalizeQueryFilters,
+  normalizeSearchPath: defaultNormalizeSearchPath,
+  querySourceFiles,
+  queryStructureMatches,
+  readQueryFilters,
+  recordedFileActivityPathKey,
+  searchPhraseRegex,
+  sessionWithinDateRange,
+  sortQuerySessions,
+} = require('./shared/session-search');
 const {
   DATA_URL_MARKER,
   sanitizeLogicalDetailValue,
@@ -24,6 +41,7 @@ const {
   scanProjectQueryShard,
   requireValidatedProjectQueryStore,
 } = require('./project-query-store');
+const { rowForEvent: projectQueryRowForEvent } = require('./project-query-row');
 const {
   cachePresentationFactsForEvent,
   mergePresentationFacts,
@@ -48,10 +66,6 @@ async function mapProjectQuerySessions(sessions, signal, visit) {
   return results;
 }
 
-function defaultNormalizeSearchPath(input) {
-  return String(input || '').replace(/\\/g, '/').toLowerCase();
-}
-
 function defaultDisplayProjectFile(file, repoRoot) {
   const text = String(file || '').trim();
   if (!text) return '';
@@ -63,26 +77,6 @@ function defaultDisplayProjectFile(file, repoRoot) {
     return pathApi.relative(resolveFsPath(repoRoot), resolveFsPath(text)).replace(/\\/g, '/');
   }
   return text.replace(/\\/g, '/').replace(/^\.\//, '');
-}
-
-function recordedFileActivityPathKey(file, repoRoot) {
-  // Display paths may resolve '..'. Identity comparison must preserve the recorded traversal,
-  // including parent segments after a symlink, on both absolute and relative inputs.
-  const windows = fsPathFlavor(repoRoot) === 'win32';
-  const spelling = (value) => {
-    const original = String(value || '');
-    const text = windows ? original.replace(/\\/g, '/') : original;
-    const prefix = text.startsWith('//') ? '//' : text.startsWith('/') ? '/'
-      : text.match(/^[A-Za-z]:\//)?.[0] || '';
-    const normalized = prefix + text.slice(prefix.length).split('/').filter((part) => part && part !== '.').join('/');
-    return windows ? normalized.toLowerCase() : normalized;
-  };
-  const key = spelling(file);
-  const root = spelling(repoRoot);
-  if (!root || !(root.startsWith('/') || /^[a-zA-Z]:\//.test(root))) return key;
-  if (key === root) return '';
-  const boundary = root.endsWith('/') ? root : `${root}/`;
-  return key.startsWith(boundary) ? key.slice(boundary.length) : key;
 }
 
 function defaultDerivedSessionKind(session) {
@@ -157,12 +151,12 @@ function defaultEventKindCatalog(sessions, options = {}) {
   const eventLabel = options.eventKindLabel || ((value, currentLocale) => i18n.eventKindLabel(value, currentLocale));
   const rawLabel = options.rawRecordValueLabel || ((value, currentLocale) => i18n.rawRecordLabel(value, currentLocale));
   const optionsFromCounts = (map, labelFn) => [...map.entries()]
-    .sort((left, right) => labelFn(left[0], locale).localeCompare(labelFn(right[0], locale)) || left[0].localeCompare(right[0]))
     .map(([value, count]) => ({
       value,
       label: labelFn(value, locale),
       count,
-    }));
+    }))
+    .sort((left, right) => i18n.compareEventKindOptions(left, right, locale));
   return {
     main: optionsFromCounts(counts.main, eventLabel),
     protocol: optionsFromCounts(counts.protocol, eventLabel),
@@ -199,50 +193,12 @@ function createSessionQuery(options = {}) {
     indexPresentation = () => ({}),
   } = presentation;
 
-  function normalizeFilters(filters = {}) {
-    const source = filters && typeof filters === 'object' && !Array.isArray(filters)
-      ? { ...filters }
-      : {};
-    const requestParams = source.requestParams;
-    delete source.requestParams;
-    const normalized = normalizePresentationFilters(source, requestParams);
-    return normalized && typeof normalized === 'object' && !Array.isArray(normalized)
-      ? normalized
-      : source;
-  }
-
-  function requestValue(searchParams, name) {
-    return typeof searchParams?.get === 'function' ? searchParams.get(name) || '' : '';
+  function normalizeFilters(filters) {
+    return normalizeQueryFilters(filters, normalizePresentationFilters);
   }
 
   function filtersFromSearchParams(searchParams, optionsFromRequest = {}) {
-    return normalizeFilters({
-      requestParams: searchParams,
-      q: requestValue(searchParams, 'q'),
-      from: requestValue(searchParams, 'from'),
-      to: requestValue(searchParams, 'to'),
-      layer: requestValue(searchParams, 'layer'),
-      kind: requestValue(searchParams, 'kind'),
-      status: requestValue(searchParams, 'status'),
-      tool: requestValue(searchParams, 'tool'),
-      file: requestValue(searchParams, 'file'),
-      sort: requestValue(searchParams, 'sort') || 'updated-desc',
-      ...queryPagination({
-        offset: optionsFromRequest.offset ?? searchParams?.get?.('offset'),
-        limit: optionsFromRequest.limit ?? searchParams?.get?.('limit'),
-      }),
-      locale: optionsFromRequest.locale ?? requestValue(searchParams, 'locale'),
-    });
-  }
-
-  function searchPhraseRegex(q, flags = '') {
-    const phrase = String(q || '').trim();
-    if (!phrase) return null;
-    const pattern = phrase
-      .split(/\s+/)
-      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-      .join('\\s+');
-    return new RegExp(pattern, flags.includes('i') ? flags : `${flags}i`);
+    return normalizeFilters(readQueryFilters(searchParams, optionsFromRequest));
   }
 
   function matchTerms(text, q) {
@@ -250,74 +206,16 @@ function createSessionQuery(options = {}) {
     return regex ? regex.test(String(text || '')) : true;
   }
 
-  function countSearchMatches(text, q) {
-    const regex = searchPhraseRegex(q, 'g');
-    if (!regex) return 0;
-    let count = 0;
-    const source = String(text || '');
-    while (regex.exec(source)) count += 1;
-    return count;
-  }
-
-  function eventSearchMatchCount(event, q) {
-    if (event.searchMatch) return event.searchMatch.count;
-    return Math.max(countSearchMatches(event.preview, q), countSearchMatches(event.searchText, q));
-  }
-
-  function eventHasSearchHit(event, q) {
-    if (event.searchMatch) return event.searchMatch.hit;
-    const regex = searchPhraseRegex(q);
-    if (!regex) return false;
-    return regex.test(String(event.preview || ''))
-      || regex.test(String(event.searchText || ''));
-  }
-
-  function makeSnippet(text, q) {
-    const regex = searchPhraseRegex(q);
-    if (!regex) return '';
-    const source = String(text || '');
-    const match = regex.exec(source);
-    if (!match) return '';
-    const first = match.index;
-    const start = Math.max(0, first - 80);
-    const end = Math.min(source.length, first + 180);
-    const prefix = start > 0 ? '...' : '';
-    const suffix = end < source.length ? '...' : '';
-    return `${prefix}${source.slice(start, end).replace(/\s+/g, ' ').trim()}${suffix}`;
-  }
-
-  function eventSearchSnippet(event, q) {
-    if (event.searchMatch) return event.searchMatch.snippet;
-    return makeSnippet(event.preview, q) || makeSnippet(event.searchText, q);
-  }
-
   function eventMatches(event, filters, session) {
     if (filters.layer && event.layer !== filters.layer) return false;
     if (!presentationMatchesEvent(event, filters, session)) return false;
-    if (filters.kind && event.kind !== filters.kind && event.subtype !== filters.kind) return false;
-    if (filters.status && event.status !== filters.status) return false;
-    if (filters.tool && !String(event.toolName || '').toLowerCase().includes(filters.tool.toLowerCase())) return false;
-    if (filters.file) {
-      const needle = normalizeSearchPath(filters.file);
-      const sourceMatch = normalizeSearchPath(event.source?.file).includes(needle);
-      const touchedMatch = (event.touchedFiles || []).some((file) => normalizeSearchPath(file).includes(needle));
-      const rawMatch = (event.rawRefs || []).some((ref) => normalizeSearchPath(ref.file).includes(needle));
-      if (!sourceMatch && !touchedMatch && !rawMatch) return false;
-    }
-    if (filters.q && !eventHasSearchHit(event, filters.q)) return false;
-    return true;
+    if (!queryStructureMatches(event, filters, normalizeSearchPath)) return false;
+    return !filters.q || eventHasSearchHit(event, filters.q);
   }
 
   function projectRowMatches(row, filters) {
-    if (!presentationMatchesProjectRow(row.presentation, filters)) return false;
-    if (filters.kind && row.kind !== filters.kind && row.subtype !== filters.kind) return false;
-    if (filters.status && row.status !== filters.status) return false;
-    if (filters.tool && !row.toolName.toLowerCase().includes(filters.tool.toLowerCase())) return false;
-    if (filters.file) {
-      const needle = normalizeSearchPath(filters.file);
-      if (!row.filterFiles.some((file) => normalizeSearchPath(file).includes(needle))) return false;
-    }
-    return true;
+    return presentationMatchesProjectRow(row.presentation, filters)
+      && queryStructureMatches(row, filters, normalizeSearchPath, row.filterFiles);
   }
 
   function sessionSummary(session, index) {
@@ -519,31 +417,6 @@ function createSessionQuery(options = {}) {
       .filter((event) => event.layer === layer);
   }
 
-  function hasActiveProjectExpression(filters) {
-    return Boolean(
-      String(filters.q || '').trim()
-      || String(filters.file || '').trim()
-      || String(filters.kind || '').trim()
-      || String(filters.status || '').trim()
-      || presentationHasActiveFilter(filters),
-    );
-  }
-
-  function sessionWithinDateRange(session, filters) {
-    const activityAt = String(session.updatedAt || session.startedAt || '');
-    if (filters.from && activityAt < `${filters.from}T00:00:00.000Z`) return false;
-    if (filters.to && activityAt > `${filters.to}T23:59:59.999Z`) return false;
-    return true;
-  }
-
-  function compareLatestMatch(a, b) {
-    const timestampOrder = String(b.latest.event.timestamp || '').localeCompare(String(a.latest.event.timestamp || ''));
-    if (timestampOrder) return timestampOrder;
-    const timelineOrder = b.latest.timelineIndex - a.latest.timelineIndex;
-    if (timelineOrder) return timelineOrder;
-    return String(a.session.id).localeCompare(String(b.session.id));
-  }
-
   function latestMatchedEvent(matches) {
     return matches.reduce((latest, candidate) => {
       if (!latest) return candidate;
@@ -570,7 +443,11 @@ function createSessionQuery(options = {}) {
       matchingEventTotal += matches.length;
       results.push({ session, matches, latest });
     }
-    results.sort(compareLatestMatch);
+    results.sort((a, b) => compareLatestMatch({
+      sessionId: a.session.id, timestamp: a.latest.event.timestamp, timelineIndex: a.latest.timelineIndex,
+    }, {
+      sessionId: b.session.id, timestamp: b.latest.event.timestamp, timelineIndex: b.latest.timelineIndex,
+    }));
     return {
       total: results.length,
       matchingEventTotal,
@@ -658,13 +535,11 @@ function createSessionQuery(options = {}) {
     });
     const results = scanned.filter(Boolean);
     const matchingEventTotal = results.reduce((sum, result) => sum + result.eventCount, 0);
-    results.sort((left, right) => {
-      const timestampOrder = String(right.latest.row.timestamp).localeCompare(String(left.latest.row.timestamp));
-      if (timestampOrder) return timestampOrder;
-      const timelineOrder = right.latest.timelineIndex - left.latest.timelineIndex;
-      if (timelineOrder) return timelineOrder;
-      return String(left.session.id).localeCompare(String(right.session.id));
-    });
+    results.sort((a, b) => compareLatestMatch({
+      sessionId: a.session.id, timestamp: a.latest.row.timestamp, timelineIndex: a.latest.timelineIndex,
+    }, {
+      sessionId: b.session.id, timestamp: b.latest.row.timestamp, timelineIndex: b.latest.timelineIndex,
+    }));
     return {
       total: results.length,
       matchingEventTotal,
@@ -687,7 +562,7 @@ function createSessionQuery(options = {}) {
   }
 
   function ordinarySessionResult(index, filters, locale) {
-    let sessions = (index.sessions || []).filter((session) => {
+    const sessions = (index.sessions || []).filter((session) => {
       if (!sessionWithinDateRange(session, filters)) return false;
       if (filters.kind || filters.status || filters.tool || filters.file || presentationHasActiveFilter(filters)) {
         const layer = filters.layer || 'main';
@@ -697,15 +572,7 @@ function createSessionQuery(options = {}) {
       return true;
     });
 
-    if (filters.sort === 'started-asc') {
-      sessions = sessions.sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
-    } else if (filters.sort === 'events-desc') {
-      sessions = sessions.sort((a, b) => (b.logicalEvents || []).length - (a.logicalEvents || []).length);
-    } else if (filters.sort === 'failures-desc') {
-      sessions = sessions.sort((a, b) => b.counts.failedCommands - a.counts.failedCommands);
-    } else {
-      sessions = sessions.sort((a, b) => String(b.updatedAt || b.startedAt).localeCompare(String(a.updatedAt || a.startedAt)));
-    }
+    sortQuerySessions(sessions, filters.sort, (session) => (session.logicalEvents || []).length);
 
     return {
       total: sessions.length,
@@ -734,18 +601,7 @@ function createSessionQuery(options = {}) {
       });
       sessions = eligibleSessions.filter((session, index) => matches[index]);
     }
-    if (filters.sort === 'started-asc') {
-      sessions.sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
-    } else if (filters.sort === 'events-desc') {
-      sessions.sort((a, b) => (
-        (b.logicalEventCount ?? b.logicalEvents?.length ?? 0)
-        - (a.logicalEventCount ?? a.logicalEvents?.length ?? 0)
-      ));
-    } else if (filters.sort === 'failures-desc') {
-      sessions.sort((a, b) => b.counts.failedCommands - a.counts.failedCommands);
-    } else {
-      sessions.sort((a, b) => String(b.updatedAt || b.startedAt).localeCompare(String(a.updatedAt || a.startedAt)));
-    }
+    sortQuerySessions(sessions, filters.sort, (session) => session.logicalEventCount ?? session.logicalEvents?.length ?? 0);
     return {
       total: sessions.length,
       sessions: sessions.map((session) => sessionSummary(session, index)),
@@ -756,12 +612,12 @@ function createSessionQuery(options = {}) {
     filters = normalizeFilters(filters);
     const locale = resolveLocale(filters.locale);
     if (index?.projectQueryStore) {
-      if (hasActiveProjectExpression(filters)) {
+      if (hasActiveProjectExpression(filters, presentationHasActiveFilter)) {
         return packedProjectSearchResult(index, filters, locale, queryOptions);
       }
       return packedOrdinarySessionResult(index, filters, locale, queryOptions);
     }
-    if (hasActiveProjectExpression(filters)) return projectSearchResult(index, filters, locale);
+    if (hasActiveProjectExpression(filters, presentationHasActiveFilter)) return projectSearchResult(index, filters, locale);
     return ordinarySessionResult(index, filters, locale);
   }
 
@@ -801,7 +657,7 @@ function createSessionQuery(options = {}) {
       }
     }
     return [...counts.values()]
-      .sort((a, b) => b.count - a.count || a.file.localeCompare(b.file))
+      .sort((a, b) => b.count - a.count || comparePresentationText(a.file, b.file))
       .slice(0, limit);
   }
 
@@ -849,7 +705,7 @@ function createSessionQuery(options = {}) {
       }
     }
     return [...counts.values()]
-      .sort((a, b) => b.count - a.count || a.file.localeCompare(b.file))
+      .sort((a, b) => b.count - a.count || comparePresentationText(a.file, b.file))
       .slice(0, limit);
   }
 
@@ -884,6 +740,26 @@ function createSessionQuery(options = {}) {
       cachePresentationFactsForEvent(session, event),
       presentationFactsForEvent(session, event.id, event),
     );
+  }
+
+  function timelineEventDto(event, session, layer, locale, presentationContexts, searchMatch) {
+    if (layer === 'raw') {
+      const { searchText, ...dto } = event;
+      return {
+        ...dto,
+        hasSearchHit: searchMatch?.hit || false,
+        snippet: searchMatch?.snippet || '',
+      };
+    }
+    return logicalEventDto(event, locale, presentationContexts, sessionPresentationFactsForEvent(session, event), searchMatch);
+  }
+
+  function timelineMetadata(index, session, layer, locale, filters) {
+    return {
+      session: sessionSummary(session, index),
+      eventKinds: eventKindCatalog([session], { locale }),
+      facets: layer === 'main' ? presentationFacets([session], { locale, filters }) : [],
+    };
   }
 
   // Both drivers share structural pagination. Search annotates the timeline;
@@ -928,32 +804,16 @@ function createSessionQuery(options = {}) {
       ? presentationContextMap(session.logicalEvents)
       : null;
     return {
-      session: sessionSummary(session, index),
+      ...timelineMetadata(index, session, layer, locale, filters),
       total,
       searchMatchCount,
       searchEventCount,
       offset: filters.offset,
       limit: filters.limit,
       layer,
-      eventKinds: eventKindCatalog([session], { locale }),
-      facets: layer === 'main' ? presentationFacets([session], { locale, filters }) : [],
-      events: page.map(({ event, searchMatch }) => {
-        if (layer === 'raw') {
-          const { searchText, ...dto } = event;
-          return {
-            ...dto,
-            hasSearchHit: searchMatch?.hit || false,
-            snippet: searchMatch?.snippet || '',
-          };
-        }
-        return logicalEventDto(
-          event,
-          locale,
-          presentationContexts,
-          sessionPresentationFactsForEvent(session, event),
-          searchMatch,
-        );
-      }),
+      events: page.map(({ event, searchMatch }) => (
+        timelineEventDto(event, session, layer, locale, presentationContexts, searchMatch)
+      )),
     };
   }
 
@@ -1022,7 +882,8 @@ function createSessionQuery(options = {}) {
     if (!session) return null;
     // These are recorded path associations, not reconstructed file contents or inferred reads.
     // Preserve case on POSIX: src/A.js and src/a.js need not name the same file.
-    const pathKey = (value) => recordedFileActivityPathKey(value, index.repoRoot);
+    const windows = fsPathFlavor(index.repoRoot) === 'win32';
+    const pathKey = (value) => recordedFileActivityPathKey(value, index.repoRoot, windows);
     const key = pathKey(file);
     const events = sourceEventsForLayer(index, session, 'main', resolveLocale(options.locale));
     const matched = events.filter((event) => key
@@ -1030,14 +891,60 @@ function createSessionQuery(options = {}) {
     const { offset, limit } = queryPagination(options, 50, 100);
     return {
       file, total: matched.length, offset, limit,
-      events: matched.slice(offset, offset + limit).map((event) => ({
-        id: event.id, layer: event.layer, kind: event.kind, status: event.status,
-        timestamp: event.timestamp, label: sanitizeLogicalEnvelopeValue(localizedLogicalLabel(event, resolveLocale(options.locale))),
-        toolName: sanitizeLogicalEnvelopeValue(event.toolName || ''),
-        summary: sanitizeLogicalEnvelopeValue(Array.from(String(event.preview || '').replace(/\s+/g, ' ').trim()).slice(0, 120).join('')),
-        association: event.kind === 'patch' ? 'patch_record' : 'recorded_path',
-      })),
+      events: matched.slice(offset, offset + limit).map((event) => fileActivityRecord(event, resolveLocale(options.locale))),
     };
+  }
+
+  function fileActivityRecord(event, locale) {
+    return {
+      id: event.id, layer: event.layer, kind: event.kind, status: event.status,
+      timestamp: event.timestamp, label: sanitizeLogicalEnvelopeValue(localizedLogicalLabel(event, locale)),
+      toolName: sanitizeLogicalEnvelopeValue(event.toolName || ''),
+      summary: sanitizeLogicalEnvelopeValue(Array.from(String(event.preview || '').replace(/\s+/g, ' ').trim()).slice(0, 120).join('')),
+      association: event.kind === 'patch' ? 'patch_record' : 'recorded_path',
+    };
+  }
+
+  function snapshotStaticTimeline(index, session, options = {}) {
+    const layer = options.layer || 'main';
+    const locale = resolveLocale(options.locale);
+    const sourceEvents = sourceEventsForLayer(index, session, layer, locale);
+    const presentationContexts = layer === 'main' && sourceEvents.length
+      ? presentationContextMap(session.logicalEvents)
+      : null;
+    const timeline = timelineMetadata(index, session, layer, locale, { layer });
+    const rows = sourceEvents.map((event, ordinal) => {
+      // Packed project rows are built before the Raw DTO projects its fallback
+      // reference. A recovered reference can affect an event's file filter.
+      const original = layer === 'raw' ? session.rawEvents[ordinal] : event;
+      const projectRow = projectQueryRowForEvent(session, layer, original, ordinal, presentationProjectRowFacts);
+      const dto = timelineEventDto(event, session, layer, locale, presentationContexts);
+      const filterFiles = [...new Set(querySourceFiles(event).filter(Boolean))];
+      const { scriptOperation, declaredRequestNames } = projectRow;
+      const preview = String(event.preview || '');
+      const searchText = String(event.searchText || '');
+      const query = {
+        preview, searchText, filterFiles,
+        kind: projectRow.kind,
+        subtype: projectRow.subtype,
+        status: projectRow.status,
+        toolName: projectRow.toolName,
+        ...(filterFiles.length !== projectRow.filterFiles.length
+          || filterFiles.some((file, index) => file !== projectRow.filterFiles[index])
+          ? { projectFilterFiles: projectRow.filterFiles } : {}),
+        ...(scriptOperation || declaredRequestNames.length
+          ? { presentation: { scriptOperation, declaredRequestNames } } : {}),
+      };
+      // The packed text columns are UTF-8. Keep the distinction only when a
+      // parsed JS string originally contained an unmatched UTF-16 surrogate.
+      if (!preview.isWellFormed()) query.projectPreview = preview.toWellFormed();
+      if (!searchText.isWellFormed()) query.projectSearchText = searchText.toWellFormed();
+      if (layer === 'main' && event.touchedFiles?.length) {
+        return { dto, query, fileActivity: { ...fileActivityRecord(event, locale), touchedFiles: event.touchedFiles } };
+      }
+      return { dto, query };
+    });
+    return { timeline, rows };
   }
 
   return {
@@ -1054,6 +961,7 @@ function createSessionQuery(options = {}) {
     projectQueryPresentation: presentationProjectRowFacts,
     projectSessionMetadata,
     sessionFileSuggestions,
+    snapshotStaticTimeline,
   };
 }
 

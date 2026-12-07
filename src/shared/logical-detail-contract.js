@@ -115,11 +115,26 @@ const DEFAULT_SANITIZER_LIMITS = Object.freeze({
   maxTotalStringChars: 500_000,
 });
 
+const LOGICAL_DETAIL_CONTRACT_VIOLATION = 'LOGICAL_DETAIL_CONTRACT_VIOLATION';
+
 function detailContractError(message, path = 'detail') {
   const error = new Error(`${path}: ${message}`);
-  error.code = 'LOGICAL_DETAIL_CONTRACT_VIOLATION';
+  error.code = LOGICAL_DETAIL_CONTRACT_VIOLATION;
   error.path = path;
   return error;
+}
+
+async function readEventDetailForDelivery(context, readDetail) {
+  try {
+    return { detail: await readDetail() };
+  } catch (error) {
+    if (error?.code !== LOGICAL_DETAIL_CONTRACT_VIOLATION) throw error;
+    // Validation internals can include arbitrary keys from a recorded payload.
+    const session = context.sessionId.slice(0, 128);
+    const event = context.eventId.slice(0, 256);
+    return { failure: { statusCode: 500, code: LOGICAL_DETAIL_CONTRACT_VIOLATION,
+      error: `Event detail is unavailable for session ${session}, event ${event}.`, details: context } };
+  }
 }
 
 function assertDataContainer(value, path) {
@@ -456,13 +471,16 @@ function validatePatchFiles(files, path) {
   files.forEach((file, fileIndex) => {
     const filePath = `${path}[${fileIndex}]`;
     assertRecord(file, filePath);
-    assertAllowedKeys(file, ['path', 'recordedPath', 'changeType', 'additions', 'deletions', 'lineNumbers', 'hunks'], filePath);
+    assertAllowedKeys(file, ['path', 'recordedPath', 'changeType', 'additions', 'deletions', 'lineNumbers', 'hunks', 'omittedLines'], filePath);
     assertString(file.recordedPath, `${filePath}.recordedPath`, { optional: true });
     assertString(file.path, `${filePath}.path`);
     assertString(file.changeType, `${filePath}.changeType`, { optional: true });
     assertFiniteNumber(file.additions, `${filePath}.additions`, { optional: true });
     assertFiniteNumber(file.deletions, `${filePath}.deletions`, { optional: true });
     assertBoolean(file.lineNumbers, `${filePath}.lineNumbers`, { optional: true });
+    if (file.omittedLines !== undefined && (!Number.isSafeInteger(file.omittedLines) || file.omittedLines < 1)) {
+      throw detailContractError('must be a positive omitted line count', `${filePath}.omittedLines`);
+    }
     assertArray(file.hunks, `${filePath}.hunks`);
     file.hunks.forEach((hunk, hunkIndex) => {
       const hunkPath = `${filePath}.hunks[${hunkIndex}]`;
@@ -1108,6 +1126,7 @@ module.exports = {
   DETAIL_RESPONSIBILITIES,
   DETAIL_RENDERER_TYPES,
   deferToolAttemptSections,
+  readEventDetailForDelivery,
   sanitizeStructuredLogicalDetailDto,
   validateBoundedStructure,
   validateLogicalDetailEnvelope,

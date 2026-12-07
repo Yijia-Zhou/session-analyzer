@@ -4,6 +4,7 @@ const { createHash } = require('node:crypto');
 const { promisify } = require('node:util');
 const { gzipSync, gunzip, gunzipSync } = require('node:zlib');
 const disk = require('./project-query-disk');
+const { asString, rowForEvent } = require('./project-query-row');
 
 const gunzipAsync = promisify(gunzip);
 
@@ -56,14 +57,6 @@ function yieldToEventLoop() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-function asString(value) {
-  return typeof value === 'string' ? value : '';
-}
-
-function eventIdFor(layer, event) {
-  return layer === 'raw' ? asString(event?.rawId) : asString(event?.id);
-}
-
 function eventsForSessionLayer(session, layer) {
   return layer === 'raw'
     ? session.rawEvents
@@ -77,42 +70,6 @@ function eventCountForSessionLayer(session, layer) {
     if (event.layer === layer) count += 1;
   }
   return count;
-}
-
-function rowForEvent(session, layer, event, physicalLayerOrdinal, presentationForEvent) {
-  const presentation = layer === 'main'
-    ? presentationForEvent(session, event)
-    : null;
-  const declaredRequestNames = Array.isArray(presentation?.declaredRequestNames)
-    ? [...new Set(presentation.declaredRequestNames.map(asString).filter(Boolean))]
-    : [];
-  const touchedFiles = Array.isArray(event.touchedFiles)
-    ? event.touchedFiles.map(asString).filter(Boolean)
-    : [];
-  const filterFiles = [
-    asString(event.source?.file),
-    ...touchedFiles,
-    ...(Array.isArray(event.rawRefs) ? event.rawRefs.map((reference) => asString(reference?.file)) : []),
-  ].filter(Boolean);
-  return {
-    eventId: eventIdFor(layer, event),
-    timestamp: asString(event.timestamp),
-    physicalLayerOrdinal,
-    kind: layer === 'raw' ? asString(event.payloadType || event.recordType) : asString(event.kind),
-    subtype: layer === 'raw' ? asString(event.role) : asString(event.subtype),
-    status: asString(event.status),
-    toolName: asString(event.toolName),
-    sourceLabel: layer === 'raw' ? '' : asString(event.label),
-    recordType: layer === 'raw' ? asString(event.recordType) : '',
-    payloadType: layer === 'raw' ? asString(event.payloadType) : asString(event.subtype),
-    preview: asString(event.preview),
-    searchText: asString(event.searchText),
-    filterFiles: [...new Set(filterFiles)],
-    suggestionFiles: [...new Set(touchedFiles)],
-    scriptOperation: Boolean(presentation?.scriptOperation),
-    declaredRequestNames,
-    requestEvidence: asString(presentation?.requestEvidence),
-  };
 }
 
 function rowsForSession(session, layer, presentationForEvent) {

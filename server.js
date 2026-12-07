@@ -47,6 +47,7 @@ const i18n = require('./src/shared/i18n');
 const { createIndexDiagnostics } = require('./src/runtime-diagnostics');
 const { createLargeTranscriptHistoryWarning } = require('./src/runtime-capacity');
 const { queryPagination, requireQueryRevision } = require('./src/shared/query-pagination');
+const { readEventDetailForDelivery } = require('./src/shared/logical-detail-contract');
 const { withQueryStoreBuildScope } = require('./src/project-query-disk');
 const { withIndexResourceBuildScope } = require('./src/index-resources');
 const { readPiNavigation, createPiEntryReference, resolvePiEntryReference } = require('./src/pi-navigation');
@@ -168,6 +169,9 @@ async function readJsonBody(req, limit = 64 * 1024) {
 function statePayload(state, locale = i18n.DEFAULT_LOCALE) {
   const resolvedLocale = i18n.resolveLocale(locale);
   const query = queryForIndex(state.index);
+  const localizeEventKindOptions = (items, labelForValue) => items
+    .map((item) => ({ ...item, label: labelForValue(item.value, resolvedLocale) }))
+    .sort((left, right) => i18n.compareEventKindOptions(left, right, resolvedLocale));
   const refreshJob = state.activeProjectJob;
   const refreshFailure = refreshJob?.dataMayBeStale
     && refreshJob.retainedIndexRevision === state.indexRevision
@@ -191,9 +195,9 @@ function statePayload(state, locale = i18n.DEFAULT_LOCALE) {
     sourceDiagnostics: state.index.sourceDiagnostics || createSourceDiagnostics().summary,
     eventKinds: state.index.eventKinds
       ? {
-        main: state.index.eventKinds.main.map((item) => ({ ...item, label: i18n.eventKindLabel(item.value, resolvedLocale) })),
-        protocol: state.index.eventKinds.protocol.map((item) => ({ ...item, label: i18n.eventKindLabel(item.value, resolvedLocale) })),
-        raw: state.index.eventKinds.raw.map((item) => ({ ...item, label: i18n.rawRecordLabel(item.value, resolvedLocale) })),
+        main: localizeEventKindOptions(state.index.eventKinds.main, i18n.eventKindLabel),
+        protocol: localizeEventKindOptions(state.index.eventKinds.protocol, i18n.eventKindLabel),
+        raw: localizeEventKindOptions(state.index.eventKinds.raw, i18n.rawRecordLabel),
       }
       : state.index.eventKinds,
     ...query.indexPresentation(state.index, { locale: resolvedLocale }),
@@ -1407,7 +1411,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
         if (!['parent', 'root'].includes(relation) || !searchParams.has('indexRevision')) {
           sendError(res, 400, 'Invalid turn relationship request'); return;
         }
-        const { value: target } = await withIndexRevisionLease(state, requestAbort.signal, async (capture) => {
+        const { value: lineage } = await withIndexRevisionLease(state, requestAbort.signal, async (capture) => {
           requireQueryRevision(searchParams.get('indexRevision'), capture.indexRevision);
           const { index, signal } = capture;
           if (index.sourceKind !== searchParams.get('source') || index.repoRoot !== searchParams.get('repoRoot')) return null;
@@ -1416,20 +1420,29 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           const section = turnLineageForIndex(index, ownerId, eventId, capture.indexRevision);
           const destination = section?.[relation]?.target;
           if (!destination) return null;
+          const readDetail = (session, id, layer) => readEventDetailForDelivery({ sessionId: session.id, eventId: id, layer, view: 'default' },
+            () => state.buildEventDetail(index, session, id, layer, { locale, signal, indexRevision: capture.indexRevision }));
           // Revalidate only the two participating Sessions and their physical evidence.
           const owner = await materializeLeasedSession(capture, index.sessionsById.get(ownerId), state.materializeSession);
           await verifyTurnLineageSnapshotForSession(index, owner, section[relation].rawRefs, { signal });
           const ownerEvent = owner.logicalEvents.find((event) => event.id === eventId);
-          if (!ownerEvent || !await state.buildEventDetail(index, owner, eventId, ownerEvent.layer,
-            { locale, signal, indexRevision: capture.indexRevision })) return null;
+          if (!ownerEvent) return null;
+          const ownerDetail = await readDetail(owner, eventId, ownerEvent.layer);
+          if (ownerDetail.failure) return ownerDetail;
+          if (!ownerDetail.detail) return null;
           const session = await materializeLeasedSession(capture, index.sessionsById.get(destination.sessionId), state.materializeSession);
           if (session.id !== owner.id) await verifyTurnLineageSnapshotForSession(index, session, [], { signal });
-          if (!await state.buildEventDetail(index, session, destination.eventId, destination.layer,
-            { locale, signal, indexRevision: capture.indexRevision })) return null;
-          return destination;
+          const destinationDetail = await readDetail(session, destination.eventId, destination.layer);
+          if (destinationDetail.failure) return destinationDetail;
+          return destinationDetail.detail ? { target: destination } : null;
         });
-        if (!target) { sendError(res, 404, 'Turn relationship target unavailable'); return; }
-        sendJson(res, 200, target);
+        if (lineage?.failure) {
+          const { statusCode, error, details, code } = lineage.failure;
+          sendError(res, statusCode, error, details, code);
+          return;
+        }
+        if (!lineage?.target) { sendError(res, 404, 'Turn relationship target unavailable'); return; }
+        sendJson(res, 200, lineage.target);
         return;
       }
 
@@ -1438,7 +1451,8 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
         if (!requireIndex(state, res)) return;
         const sessionId = decodePathSegment(detailMatch[1]);
         const layer = searchParams.get('layer') || 'main';
-        const { value: detail } = await withIndexRevisionLease(
+        const view = searchParams.get('view') === 'folded' ? 'folded' : 'default';
+        const { value: result } = await withIndexRevisionLease(
           state,
           requestAbort.signal,
           async (capture) => {
@@ -1446,20 +1460,26 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             const indexedSession = index.sessionsById.get(sessionId);
             if (!indexedSession) return null;
             const session = await materializeLeasedSession(capture, indexedSession, state.materializeSession);
-            return state.buildEventDetail(
+            const eventId = decodePathSegment(detailMatch[2]);
+            return readEventDetailForDelivery({ sessionId, eventId, layer, view }, () => state.buildEventDetail(
               index,
               session,
-              decodePathSegment(detailMatch[2]),
+              eventId,
               layer,
-              { locale, signal, indexRevision: capture.indexRevision, foldedCodeMode: searchParams.get('view') === 'folded' },
-            );
+              { locale, signal, indexRevision: capture.indexRevision, foldedCodeMode: view === 'folded' },
+            ));
           },
         );
-        if (!detail) {
+        if (result?.failure) {
+          const { statusCode, error, details, code } = result.failure;
+          sendError(res, statusCode, error, details, code);
+          return;
+        }
+        if (!result?.detail) {
           sendError(res, 404, 'Unknown event');
           return;
         }
-        sendJson(res, 200, detail);
+        sendJson(res, 200, result.detail);
         return;
       }
 
@@ -1626,6 +1646,10 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 }
 
 async function main() {
+  if (process.argv[2] === 'export-static') {
+    process.exitCode = await require('./src/static-export').runStaticExportCli(process.argv.slice(3));
+    return;
+  }
   if (process.argv[2] === 'history') {
     process.exitCode = await require('./src/history-cli').runHistoryCli(process.argv.slice(3));
     return;

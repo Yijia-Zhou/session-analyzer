@@ -790,6 +790,10 @@ async function createHistoryService(options = {}) {
   return {
     execute: (...args) => run(execute, args),
     resolveEvidence: (...args) => run(resolveEvidence, args),
+    withIndexedSnapshot(visit) {
+      if (closed) fail('CONTEXT_EXPIRED', 'The retrieval service is closed');
+      return withIndexResources(index, () => visit(index, diagnostics.summary));
+    },
     createViewerServer() {
       if (closed) fail('CONTEXT_EXPIRED', 'The retrieval service is closed');
       return require('../server').createServer(index, 0, {

@@ -5,8 +5,12 @@
 }(typeof globalThis !== 'undefined' ? globalThis : this, () => {
   'use strict';
 
+  const { searchPhraseRegex } = require('../shared/session-search');
+
   // File-path actions retain transcript content; other controls are navigation chrome.
   const SKIP_SELECTOR = 'script, style, textarea, input, select, option, button:not([data-file-activity]), mark, a, .hiddenByProfile, .searchSupplement[hidden], .searchSupplementLocation';
+  const VISIBLE_SKIP = SKIP_SELECTOR.replace(', a,', ',');
+  const TEXT_BLOCK = 'p, pre, li, td, th, h1, h2, h3, h4, h5, h6, .eventSection, .eventHeader';
 
   function searchTerms(query) {
     const phrase = String(query || '').trim();
@@ -25,19 +29,9 @@
     };
   }
 
-  function phraseRegex(query, flags = '') {
-    const phrase = String(query || '').trim();
-    if (!phrase) return null;
-    const pattern = phrase
-      .split(/\s+/)
-      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-      .join('\\s+');
-    return new RegExp(pattern, flags.includes('i') ? flags : `${flags}i`);
-  }
-
   function highlightedParts(text, terms) {
     const source = String(text || '');
-    const regex = phraseRegex((terms || []).join(' '), 'g');
+    const regex = searchPhraseRegex((terms || []).join(' '), 'g');
     if (!source || !regex) return [{ text: source, match: false }];
 
     const parts = [];
@@ -68,7 +62,7 @@
     if (skipped && skipped !== rootNode) return false;
     const text = node.nodeValue || '';
     if (!text.trim()) return false;
-    return Boolean(phraseRegex((terms || []).join(' '))?.test(text));
+    return Boolean(searchPhraseRegex((terms || []).join(' '))?.test(text));
   }
 
   function apply(rootNode, terms) {
@@ -104,6 +98,70 @@
     return marks;
   }
 
+  function insideFoldedDetails(element) {
+    let disclosure = element.closest('details:not([open])');
+    while (disclosure) {
+      if (!disclosure.querySelector(':scope > summary')?.contains(element)) return true;
+      disclosure = disclosure.parentElement?.closest('details:not([open])');
+    }
+    return false;
+  }
+
+  function hasVisibleMark(rootNode) {
+    return [...rootNode.querySelectorAll('mark.searchMark')]
+      .some((mark) => !insideFoldedDetails(mark) && mark.getClientRects().length > 0);
+  }
+
+  function applyVisible(rootNode, terms) {
+    const regex = searchPhraseRegex((terms || []).join(' '), 'g');
+    if (!rootNode?.ownerDocument || !regex) return;
+    const doc = rootNode.ownerDocument;
+    const walker = doc.createTreeWalker(rootNode, NodeFilter.SHOW_TEXT);
+    let block;
+    let nodes = [];
+    function markBlock() {
+      const text = nodes.map((node) => node.nodeValue).join('');
+      const matches = [...text.matchAll(regex)];
+      let offset = 0;
+      let index = 0;
+      for (const node of nodes) {
+        const end = offset + node.length;
+        const ranges = [];
+        while (matches[index] && matches[index].index < end) {
+          const match = matches[index];
+          const matchEnd = match.index + match[0].length;
+          ranges.push([Math.max(0, match.index - offset), Math.min(node.length, matchEnd - offset)]);
+          if (matchEnd > end) break;
+          index += 1;
+        }
+        offset = end;
+        for (const [start, stop] of ranges.reverse()) {
+          if (start >= stop) continue;
+          const range = doc.createRange();
+          range.setStart(node, start);
+          range.setEnd(node, stop);
+          const mark = doc.createElement('mark');
+          mark.className = 'searchMark';
+          range.surroundContents(mark);
+        }
+      }
+      nodes = [];
+    }
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      const parent = node.parentElement;
+      if (!parent || parent.closest(VISIBLE_SKIP) || insideFoldedDetails(parent)) continue;
+      const range = doc.createRange();
+      range.selectNodeContents(node);
+      if (!range.getClientRects().length) continue;
+      const owner = parent.closest(TEXT_BLOCK) || rootNode;
+      if (owner !== block) markBlock();
+      block = owner;
+      nodes.push(node);
+    }
+    markBlock();
+  }
+
   function reveal(mark, options = {}) {
     if (!mark?.scrollIntoView) return false;
     let details = mark.closest?.('details');
@@ -122,7 +180,9 @@
 
   return {
     apply,
+    applyVisible,
     clear,
+    hasVisibleMark,
     highlightedParts,
     reveal,
     searchCountModel,

@@ -97,6 +97,23 @@ jobs:
           fi
           gio version
       - run: npm test
+      - name: Hash a synthetic static export
+        if: matrix.node == 24
+        shell: bash
+        env:
+          STATIC_EXPORT_TREE_ENTRIES: static-export-tree.json
+        run: node scripts/static-export-tree-hash.js > static-export-tree.sha256
+      - name: Upload static export digest
+        if: matrix.node == 24
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: static-export-${{ matrix.os }}
+          path: |
+            static-export-tree.sha256
+            static-export-tree.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
       # Separate step on one runner: never overlap the concurrent Node suite.
       - name: Serial materialization phase coverage
         if: matrix.os == 'ubuntu-latest' && matrix.node == 24
@@ -199,6 +216,25 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Download Linux static export digest
+        if: needs.node.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: static-export-ubuntu-latest
+          path: static-export-linux
+      - name: Download Windows static export digest
+        if: needs.node.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: static-export-windows-latest
+          path: static-export-windows
+      - name: Compare static export bytes across platforms
+        if: needs.node.result == 'success'
+        run: |
+          if ! diff -u static-export-linux/static-export-tree.sha256 static-export-windows/static-export-tree.sha256; then
+            diff -u static-export-linux/static-export-tree.json static-export-windows/static-export-tree.json | head -n 100 || true
+            exit 1
+          fi
       - name: Require expected CI jobs to succeed
         env:
           EVENT_NAME: ${{ github.event_name }}

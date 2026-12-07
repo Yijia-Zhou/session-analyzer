@@ -22,11 +22,13 @@
     "browser-pagination.test.js",
     "browser-search.test.js",
     "browser-source-switching.test.js",
-    "project-path-policy.test.js"
+    "project-path-policy.test.js",
+    "static-export.test.js"
   ],
   "navigation-evidence": [
     "browser-navigation.test.js",
     "history-evidence.test.js",
+    "page-api.test.js",
     "recorded-configuration.test.js",
     "turn-lineage.test.js"
   ]

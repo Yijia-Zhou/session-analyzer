@@ -1,5 +1,7 @@
 'use strict';
 
+const { hasFrozenCodexPresentation } = require('./frozen-export-context');
+
 // Codex rollouts are JSONL at the logical boundary.  A rollout may be stored
 // as either `name.jsonl` or `name.jsonl.zst`; callers must use this module for
 // selection and reading so that logical line numbers do not depend on the
@@ -268,6 +270,10 @@ async function collectCodexRolloutFiles(root, options = {}) {
   const resolvedRoot = path.resolve(String(root || ''));
   const signal = options.signal;
   const onDiagnostic = options.onDiagnostic;
+  const frozen = hasFrozenCodexPresentation();
+  const comparePaths = frozen ? (left, right) => left < right ? -1 : left > right ? 1 : 0
+    : (left, right) => left.localeCompare(right);
+  const pathKey = (value) => frozen ? path.relative(resolvedRoot, value).split(path.sep).join('/') : value;
   const byLogicalPath = new Map();
   const witnessedDirectories = new Map();
   const report = (error, target, rootFailure = false) => {
@@ -296,7 +302,7 @@ async function collectCodexRolloutFiles(root, options = {}) {
       return;
     }
     if (before) witnessedDirectories.set(dir, before);
-    entries.sort((left, right) => left.name.localeCompare(right.name));
+    entries.sort((left, right) => comparePaths(left.name, right.name));
     for (const entry of entries) {
       throwIfAborted(signal);
       const full = path.join(dir, entry.name);
@@ -332,7 +338,7 @@ async function collectCodexRolloutFiles(root, options = {}) {
     }
   }
   throwIfAborted(signal);
-  return [...byLogicalPath.values()].sort((left, right) => left.logicalPath.localeCompare(right.logicalPath));
+  return [...byLogicalPath.values()].sort((left, right) => comparePaths(pathKey(left.logicalPath), pathKey(right.logicalPath)));
 }
 
 function mapDecoderError(error, descriptor) {

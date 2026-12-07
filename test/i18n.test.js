@@ -7,6 +7,8 @@ const http = require('node:http');
 const i18n = require('../src/shared/i18n');
 const { __testOnly, getTimeline, buildEventDetail, eventKindCatalog } = require('../src/codex');
 const { createServer } = require('../server');
+const { withFrozenCodexPresentation } = require('../src/frozen-export-context');
+const { defaultEventKindCatalog } = require('../src/session-query');
 const { getSourceAdapter } = require('../src/source-adapters');
 
 const fixtureCodexHome = path.join(__dirname, 'fixtures', 'codex-home');
@@ -342,6 +344,40 @@ test('unknown display labels use shared humanization without changing machine va
   assert.deepEqual(catalog.raw[0], { value: 'future_raw_type', label: 'future_raw_type', count: 1 });
 });
 
+test('event-kind options sort by the requested language in live and frozen catalogs', () => {
+  const sessions = [{
+    logicalEvents: [
+      ...['future_type', 'assistant_message', 'patch', 'warning', 'command', 'future-type']
+        .map((kind) => ({ layer: 'main', kind })),
+      ...['task_complete', 'token_count', 'task_started']
+        .map((subtype) => ({ layer: 'protocol', kind: 'protocol', subtype })),
+    ],
+    rawEvents: ['agent_message', 'task_started', 'token_count'].map((payloadType) => ({ payloadType })),
+  }];
+  const expected = {
+    en: {
+      main: ['assistant_message', 'command', 'future-type', 'future_type', 'patch', 'warning'],
+      protocol: ['task_complete', 'task_started', 'token_count'],
+      raw: ['agent_message', 'task_started', 'token_count'],
+    },
+    'zh-CN': {
+      main: ['warning', 'command', 'patch', 'assistant_message', 'future-type', 'future_type'],
+      protocol: ['token_count', 'task_started', 'task_complete'],
+      raw: ['token_count', 'task_started', 'agent_message'],
+    },
+  };
+  for (const [locale, order] of Object.entries(expected)) {
+    for (const catalog of [eventKindCatalog, defaultEventKindCatalog]) {
+      const live = catalog(sessions, { locale });
+      const frozen = withFrozenCodexPresentation(() => catalog(sessions, { locale }));
+      assert.deepEqual(frozen, live);
+      for (const layer of Object.keys(order)) {
+        assert.deepEqual(live[layer].map((option) => option.value), order[layer], `${locale} ${layer}`);
+      }
+    }
+  }
+});
+
 test('zh-CN catalog only keeps approved English terms in display text', () => {
   const offenders = [];
   for (const entry of catalogStrings(i18n.catalogs['zh-CN'])) {
@@ -508,6 +544,16 @@ test('state API localizes display resources while preserving ids', async () => {
     assert.ok(Array.isArray(body.codeModeRequests));
     const rawAgentMessage = body.eventKinds.raw.find((item) => item.value === 'agent_message');
     assert.equal(rawAgentMessage.label, 'agent 消息');
+
+    const english = await requestJson(server, '/api/state?locale=en');
+    assert.equal(english.status, 200);
+    for (const [{ eventKinds }, locale] of [[body, 'zh-CN'], [english.body, 'en']]) {
+      const collator = new Intl.Collator(locale, locale === 'zh-CN' ? { collation: 'pinyin' } : {});
+      for (const kindOptions of Object.values(eventKinds)) {
+        const labels = kindOptions.map((item) => item.label);
+        assert.deepEqual(labels, [...labels].sort(collator.compare));
+      }
+    }
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

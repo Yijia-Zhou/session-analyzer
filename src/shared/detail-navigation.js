@@ -4,9 +4,9 @@ const i18n = require('./i18n');
 const { sanitizeLogicalDetailValue } = require('./logical-detail-sanitizer');
 
 // Only exact recorded identities are navigable; proximity and path similarity are not relations.
-function detailNavigation(session, detail, locale) {
+function detailNavigation(session, detail, locale, lookup) {
   if (!detail) return detail;
-  let targets;
+  let targets = lookup?.targetLayers;
   const targetLayer = (id) => {
     if (!targets) {
       targets = new Map();
@@ -26,7 +26,7 @@ function detailNavigation(session, detail, locale) {
   };
   const inspectorSections = (detail.inspectorSections || []).map(visit);
   if (detail.layer === 'raw') {
-    const owners = (session.logicalEvents || []).filter((event) =>
+    const owners = lookup ? lookup.rawOwners.get(detail.id) || [] : (session.logicalEvents || []).filter((event) =>
       event.rawRefs?.some((ref) => ref.rawId === detail.id));
     const existing = new Set(inspectorSections.filter((section) => section.type === 'event_refs')
       .flatMap((section) => section.items.map((item) => item.id)));
