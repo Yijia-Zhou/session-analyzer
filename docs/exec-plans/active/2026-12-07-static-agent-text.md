@@ -31,6 +31,8 @@ The publisher rechecked `a4b5e25` on Chinese Windows with the real package. The 
 
 The Windows CI Git Bash check launches the generated POSIX command against an extracted synthetic package. It verifies the recorded root, indexed Session count, and a search followed by reading the result. The test also covers selecting `/`, where the exclusion prefix overlaps a local drive path. / Windows CI 的 Git Bash 检查用解压后的合成包运行生成的 POSIX 启动命令，核对记录中的项目根、索引会话数，以及搜索后读取命中的正文。测试也覆盖 `/` 选择，此时排除前缀会与本机盘符路径重叠。
 
+The publisher validated #134 at `2df4611` against the real public package. All 38,891 events across 77 Sessions remained in 377 text blocks, and 30 sampled History reads matched their static text. The remaining fix is to preserve recorded absolute POSIX, drive and UNC paths in diff headers. The synthetic check verifies the headers in History and in the frozen export. / 发布方用真实公开包核验了 #134 的 `2df4611`。377 个文本块仍包含 77 个会话的全部 38,891 条事件，抽查的 30 条历史读取与静态正文相符。最后一项修复是在 diff 文件头保留记录中的 POSIX、盘符和 UNC 绝对路径，合成测试同时核对历史读取与静态导出的文件头。
+
 From the checkout, configure the package directory and recorded project root as in [Phase B](2026-12-06-static-export.md#local-acceptance-powershell--本地验收). Use `--agent-text` in the same PowerShell export command. For example, after setting `$codexHome`, `$recordedRoot` and `$site`, run the following. / 在工作副本中，按[阶段 B](2026-12-06-static-export.md#local-acceptance-powershell--本地验收)配置来源目录与记录项目根。在同一条 PowerShell 导出命令中加入 `--agent-text`。设置 `$codexHome`、`$recordedRoot` 和 `$site` 后可运行下列命令。
 
 ```powershell

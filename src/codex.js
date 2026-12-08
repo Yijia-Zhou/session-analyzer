@@ -1404,8 +1404,11 @@ function parseUnifiedDiffPatchSection(changes, repoRoot = '', { forText = false 
   const files = [];
   for (const [pathname, stats] of Object.entries(changes)) {
     const file = makePatchFile(displayProjectFile(pathname, repoRoot), stats?.type || 'update', pathname);
-    if (typeof stats?.move_path === 'string' && stats.move_path) {
-      setDetailReadback(file, { moveTo: redactEmbeddedDataUrls(displayProjectFile(stats.move_path, repoRoot)).slice(0, 100_000) });
+    const movePath = stats?.move_path;
+    if (typeof movePath === 'string' && movePath) {
+      const moveToIsAbsolute = fsPath.isAbsoluteRecordedPath(movePath);
+      const target = moveToIsAbsolute ? movePath : displayProjectFile(movePath, repoRoot);
+      setDetailReadback(file, { moveTo: redactEmbeddedDataUrls(target).slice(0, 100_000), moveToIsAbsolute });
     }
     const recordedDiff = recordedUnifiedDiff(stats);
     const diff = forText ? recordedDiff : recordedDiff.trimEnd();

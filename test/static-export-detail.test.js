@@ -34,6 +34,19 @@ test('a frozen site preserves a large FileChange and isolates a different invali
   } };
   const pureRename = { type: 'FileChange', id: 'fixture-pure-rename', status: 'completed',
     changes: { 'unchanged.txt': { type: 'update', unified_diff: '', move_path: 'renamed.txt' } } };
+  const posixPatchPath = `${repo}/scripts/reproduce.py`;
+  const posixMoveTo = `${repo}/scripts/renamed.py`;
+  const drivePatchPath = String.raw`C:\sandbox\project\added.txt`;
+  const uncPatchPath = String.raw`\\fileserver\share\deleted.txt`;
+  const uncRenameFrom = String.raw`\\fileserver\share\original.txt`;
+  const uncRenameTo = String.raw`\/fileserver/share/renamed.txt`;
+  const absoluteChanges = {
+    [posixPatchPath]: { type: 'update', unified_diff: '@@ -1 +1 @@\n-before\n+after\n', move_path: posixMoveTo },
+    [drivePatchPath]: { type: 'add', content: 'new file\n' },
+    [uncPatchPath]: { type: 'delete', content: 'old file\n' },
+    [uncRenameFrom]: { type: 'update', unified_diff: '', move_path: uncRenameTo },
+    'relative.txt': { type: 'update', unified_diff: '', move_path: String.raw`\dev\null` },
+  };
   const rows = [
     { type: 'session_meta', payload: { id: sessionId, cwd: repo, cli_version: '0.172.0', originator: 'codex_cli_rs', source: 'cli' } },
     { type: 'event_msg', payload: { type: 'task_started', turn_id: parentTurnId } },
@@ -47,6 +60,8 @@ test('a frozen site preserves a large FileChange and isolates a different invali
     { type: 'event_msg', payload: { type: 'item_completed', thread_id: sessionId, turn_id: childTurnId, item: patchItem } },
     { type: 'event_msg', payload: { type: 'item_completed', thread_id: sessionId, turn_id: childTurnId, item: smallPatch } },
     { type: 'event_msg', payload: { type: 'item_completed', thread_id: sessionId, turn_id: childTurnId, item: pureRename } },
+    { type: 'event_msg', payload: { type: 'patch_apply_end', turn_id: childTurnId, call_id: 'absolute-patch',
+      success: true, changes: absoluteChanges } },
     { type: 'event_msg', payload: { type: 'user_message', message: 'Synthetic event after the invalid detail' } },
     { type: 'event_msg', payload: { type: 'task_complete', turn_id: childTurnId } },
   ];
@@ -74,7 +89,7 @@ test('a frozen site preserves a large FileChange and isolates a different invali
 
   const sessionRoute = `/api/sessions/${sessionId}`;
   const { events } = await transport.request(`${sessionRoute}/timeline`);
-  const [patch, variedPatch, rename] = events.filter(({ kind }) => kind === 'patch');
+  const [patch, variedPatch, rename, absolutePatch] = events.filter(({ kind }) => kind === 'patch');
   const invalid = events.find(({ kind }) => kind === 'web_search');
   const followup = events.find(({ kind }) => kind === 'user_message');
   const routeFor = event => `${sessionRoute}/events/${encodeURIComponent(event.id)}/detail`;
@@ -116,6 +131,10 @@ test('a frozen site preserves a large FileChange and isolates a different invali
       '--- a/newline-only.txt', '+++ b/newline-only.txt', '@@ -1 +1 @@', '-same', '\\ No newline at end of file', '+same',
       '--- /dev/null', '+++ b/empty-add.txt', '--- a/empty-delete.txt', '+++ /dev/null']],
     [rename.id, ['[Patch]', '--- a/unchanged.txt', '+++ b/renamed.txt']],
+    [absolutePatch.id, ['[Patch]', `--- ${posixPatchPath}`, `+++ ${posixMoveTo}`, '@@ -1 +1 @@', '-before', '+after',
+      '--- /dev/null', `+++ ${drivePatchPath}`, '@@ -0,0 +1,1 @@', '+new file',
+      `--- ${uncPatchPath}`, '+++ /dev/null', '@@ -1,1 +0,0 @@', '-old file',
+      `--- ${uncRenameFrom}`, `+++ ${uncRenameTo}`, '--- a/relative.txt', '+++ b//dev/null']],
   ];
   for (const [eventId, expected] of cases) {
     const hit = patches.items.find(({ eventId: found }) => found === eventId);

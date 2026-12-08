@@ -986,7 +986,7 @@ function sanitizeTypedValue(value, state, key = '', sectionRoot = false, preserv
     return setDetailReadback(output, { patch: sanitizeTypedValue(readback.patch, state.readbackBudget, '', true) });
   }
   if (readback.moveTo) {
-    return setDetailReadback(output, { moveTo: sanitizeLeafString(readback.moveTo, state.readbackBudget ?? state) });
+    return setDetailReadback(output, { ...readback, moveTo: sanitizeLeafString(readback.moveTo, state.readbackBudget ?? state) });
   }
   return setDetailReadback(output, readback);
 }

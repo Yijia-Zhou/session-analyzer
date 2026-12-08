@@ -2,12 +2,13 @@
 
 const { randomBytes } = require('node:crypto');
 const { detailReadback, NO_FINAL_NEWLINE } = require('./shared/detail-readback');
+const { isAbsoluteRecordedPath } = require('./shared/fs-path');
 const { LARGE_VALUE_MARKER } = require('./shared/logical-detail-sanitizer');
 
 function failure(code, message) { throw Object.assign(new Error(message), { code }); }
 const HANDLE_LIMIT = 50000;
 const DETAIL_READ_PARTS = ['message', 'request', 'result'];
-const HISTORY_DETAIL_TEXT_REVISION = 2;
+const HISTORY_DETAIL_TEXT_REVISION = 3;
 
 // Handles belong to one fixed service context. They never authorize file access.
 function createHistoryPresentation(contextRef) {
@@ -169,9 +170,10 @@ function markdownText(section) {
     .replace(/&(?:#(?:x[\da-f]+|\d+)|[a-z][a-z\d]*);/giu, unescapeAll).trim();
 }
 
-function patchPath(prefix, path) {
-  const label = `${prefix}/${path}`;
-  return /[\t\r\n"\\]/u.test(label) ? JSON.stringify(label) : label;
+function patchPath(prefix, path, absolute = isAbsoluteRecordedPath(path)) {
+  const label = absolute ? path : `${prefix}/${path}`;
+  const needsQuoting = /[\t\r\n"]/u.test(label) || (!absolute && label.includes('\\'));
+  return needsQuoting ? JSON.stringify(label) : label;
 }
 
 function patchText(section) {
@@ -179,9 +181,13 @@ function patchText(section) {
   for (const file of (detailReadback(section)?.patch ?? section).files) {
     const added = ['add', 'added'].includes(file.changeType);
     const deleted = ['delete', 'deleted'].includes(file.changeType);
-    const target = detailReadback(file)?.moveTo || file.path;
-    lines.push(`--- ${added ? '/dev/null' : patchPath('a', file.path)}`);
-    lines.push(`+++ ${deleted ? '/dev/null' : patchPath('b', target)}`);
+    const recordedPath = file.recordedPath ?? file.path;
+    const absolute = isAbsoluteRecordedPath(recordedPath);
+    const path = absolute ? recordedPath : file.path;
+    const { moveTo, moveToIsAbsolute } = detailReadback(file) ?? {};
+    const source = added ? '/dev/null' : patchPath('a', path, absolute);
+    const target = deleted ? '/dev/null' : patchPath('b', moveTo || path, moveTo ? moveToIsAbsolute : absolute);
+    lines.push(`--- ${source}`, `+++ ${target}`);
     for (const hunk of file.hunks) {
       if (hunk.header) lines.push(hunk.header);
       else if (file.hunks.length === 1 && added) lines.push(`@@ -0,0 +1,${file.additions ?? hunk.lines.length} @@`);
