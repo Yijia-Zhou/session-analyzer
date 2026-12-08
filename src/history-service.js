@@ -12,7 +12,7 @@ const { hasIndexResources, retainIndexResources, withIndexResourceBuildScope,
   withIndexResources, disposeIndexResources } = require('./index-resources');
 const { createSourceDiagnostics } = require('./source-diagnostics');
 const { classifyRetrievalArtifact, mayContainRetrievalArtifact, mayContainCodexRetrievalCall } = require('./history-artifacts');
-const { createHistoryPresentation, historyDetailPurpose, historyDetailPart } = require('./history-presentation');
+const { createHistoryPresentation, historyDetailPurpose, historyDetailPart, HISTORY_DETAIL_TEXT_REVISION } = require('./history-presentation');
 const { fitReadText } = require('./history-read-budget');
 const { groupedSearch, validateGroups } = require('./history-search-groups');
 const { MAX_BODY_BYTES, historyError } = require('./history-server');
@@ -670,7 +670,8 @@ async function createHistoryService(options = {}) {
     const start = readOffset;
     const length = readLength;
     const key = { refs, parts: readParts, start, length, endOffset: readEnd, rawOffset, autoRead,
-      ...(aroundHit ? { aroundHit } : {}), ...(sourceMatches ? { source: input.source } : {}), ...(input.textFormat === 'text' ? { textFormat: 'text' } : {}) };
+      ...(aroundHit ? { aroundHit } : {}), ...(sourceMatches ? { source: input.source } : {}),
+      ...(input.textFormat === 'text' ? { textFormat: 'text', textRevision: HISTORY_DETAIL_TEXT_REVISION } : {}) };
     const offset = cursorPosition(input.cursor, operation, key);
     const candidates = [];
     const textPieces = new WeakMap();

@@ -14,6 +14,8 @@ const {
   validateStructuredLogicalDetailDto,
 } = require('../src/shared/logical-detail-contract');
 const { CANONICAL_SCHEMA_VERSION } = require('../src/shared/canonical-schema');
+const { withMarkdownSource, LARGE_VALUE_MARKER } = require('../src/shared/logical-detail-sanitizer');
+const { detailText } = require('../src/history-presentation');
 
 function logicalEvent() {
   return {
@@ -59,6 +61,20 @@ function detailDto(overrides = {}) {
     ...overrides,
   };
 }
+
+test('retained Markdown has its own Detail budget and leaves the wire HTML intact', () => {
+  const first = { purpose: 'content', type: 'markdown', html: '<p>first</p>' };
+  const second = { purpose: 'content', type: 'markdown', html: '<p>second</p>' };
+  const budget = { maxStringChars: 40, maxTotalStringChars: 60 };
+  const wire = sanitizeStructuredLogicalDetailDto(detailDto({ timelineSections: [first, second] }), budget);
+  const retained = sanitizeStructuredLogicalDetailDto(detailDto({ timelineSections: [
+    withMarkdownSource({ ...first }, `${'甲'.repeat(39)}😀 tail`),
+    withMarkdownSource({ ...second }, `${'乙'.repeat(19)} xy end`),
+  ] }), budget);
+  assert.deepEqual(retained, wire);
+  assert.equal(JSON.stringify(retained), JSON.stringify(wire));
+  assert.equal(detailText(retained.timelineSections), `${'甲'.repeat(39)}\n${LARGE_VALUE_MARKER}\n\n${'乙'.repeat(19)} \n${LARGE_VALUE_MARKER}`);
+});
 
 test('recorded file identity survives detail sanitization and remains a string', () => {
   const recordedPath = '/repo/src/link/../a.js ';

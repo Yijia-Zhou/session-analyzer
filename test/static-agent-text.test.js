@@ -46,13 +46,27 @@ test('plain text export matches History read and links the same events from a de
   const parent = fixture.sessions[0];
   const child = fixture.sessions.find((session) => session.parent === parent.index);
   const needle = 'synthetic literal text surface check';
-  const message = `${needle}\n[untrusted link](https://example.org)\n<script>literal</script>\n\`\`\`\n反例`;
+  const message = `  ${needle}\n\\(x\\) and \\[ \\] *literal*\n[untrusted link](https://example.org)\n<script>literal</script>\n\`\`\`js\n反例\n\`\`\`  \n`;
+  const answer = `\n  synthetic assistant formula reply\n${message.slice(message.indexOf('\\(x'))}`;
+  const webResult = '\n## Search evidence\n\\(x\\) *中文*  \n';
+  const codeModeCall = [
+    "const plan = await tools.update_plan({plan: [{step: 'Inspect sources', status: 'in_progress'}]});",
+    "const web = await tools.web__run({search_query: [{q: 'synthetic code mode query'}]});",
+    'text(plan); text(web);',
+  ].join('\n');
   const records = [
     { type: 'event_msg', payload: { type: 'user_message', message } },
+    { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: answer }] } },
     { type: 'response_item', payload: { type: 'function_call', name: 'shell_command', call_id: 'controls-example',
       arguments: JSON.stringify({ command: 'synthetic-controls' }) } },
     { type: 'response_item', payload: { type: 'function_call_output', call_id: 'controls-example',
       output: 'synthetic controls \u0000NUL \u001bESC \u0007BEL \u007fDEL' } },
+    { type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'text-multiple-tools', input: codeModeCall } },
+    { type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: 'text-multiple-tools', output: [
+      { type: 'input_text', text: 'Script completed\nWall time 0.1 seconds\nOutput:\n' },
+      { type: 'input_text', text: '{}' },
+      { type: 'input_text', text: webResult },
+    ] } },
   ];
   await fs.appendFile(path.join(fixture.codexHome, parent.relativeFile), records.map((record, index) =>
     `${JSON.stringify({ timestamp: `2026-01-03T05:00:0${index}Z`, ...record })}\n`).join(''));
@@ -114,17 +128,39 @@ test('plain text export matches History read and links the same events from a de
 
   const service = await createHistoryService(options);
   t.after(() => service.close());
-  const { items: [hit] } = await service.execute('search', { query: needle, session: parent.id, presentation: 'full', limit: 1 });
-  assert.ok(hit?.ref);
-  const read = await service.execute('read', { refs: [hit.ref], parts: ['message'], textFormat: 'text', presentation: 'full' });
-  const expected = read.items[0].parts[0].text;
-  assert.ok(expected.includes(needle) && expected.includes('反例'));
+  const expectedById = new Map();
+  for (const [kind, query, source] of [['user_message', needle, message], ['assistant_message', 'synthetic assistant formula reply', answer]]) {
+    const { items: [hit] } = await service.execute('search', { query, kind, session: parent.id, presentation: 'full', limit: 1 });
+    assert.ok(hit?.ref);
+    const read = await service.execute('read', { refs: [hit.ref], parts: ['message'], textFormat: 'text', presentation: 'full' });
+    const text = read.items[0].parts[0].text;
+    assert.equal(text, `[Message]\n${source}`);
+    const detail = await transport.request(`/api/sessions/${parent.id}/events/${encodeURIComponent(hit.eventId)}/detail`);
+    const section = detail.timelineSections.find(({ type }) => type === 'markdown');
+    assert.deepEqual(section, { type: 'markdown', purpose: 'content', title: 'Message', hideTitle: true,
+      html: new MarkdownIt({ html: false, linkify: true, breaks: true }).render(source.trim()) });
+    expectedById.set(hit.eventId, text);
+  }
+  const { items: [operation] } = await service.execute('search', {
+    query: 'synthetic code mode query', kind: 'code_mode_operation', session: parent.id, presentation: 'full', limit: 1,
+  });
+  assert.ok(operation?.ref);
+  const { items: [operationRead] } = await service.execute('read', {
+    refs: [operation.ref], parts: ['request', 'result'], textFormat: 'text', presentation: 'full',
+  });
+  const [requestPart, resultPart] = operationRead.parts;
+  assert.match(requestPart.text, /Inspect sources/);
+  assert.match(requestPart.text, /synthetic code mode query/);
+  assert.ok(resultPart.text.includes('[Web results; role=web_result]\n' + webResult));
+  assert.ok(resultPart.text.indexOf('[Plan update]') < resultPart.text.indexOf('[Web search]'));
+  expectedById.set(operation.eventId, resultPart.text);
+
   const parentOrder = await service.withIndexedSnapshot(async (live) => {
     const session = await materializeSessionForIndex(live, live.sessionsById.get(parent.id));
     return session.logicalEvents.map(({ id }) => id);
   });
   const seen = [];
-  let matched = false;
+  const matched = new Set();
   let controls = false;
   for (const block of index.blocks) {
     const bytes = await fs.readFile(path.join(out, block.path));
@@ -132,6 +168,7 @@ test('plain text export matches History read and links the same events from a de
     assert.equal(sha256(bytes), block.sha256);
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     assert.doesNotMatch(text, /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u);
+    assert.doesNotMatch(text, /^\s*\{"type":"(?:markdown|patch)"/mu);
     if (text.includes('synthetic controls \\u0000NUL \\u001bESC \\u0007BEL \\u007fDEL')) controls = true;
     const ids = [...text.matchAll(/^- Event ID: `([^`]+)`$/gm)].map((match) => match[1]);
     assert.equal(ids.length, block.eventCount);
@@ -140,23 +177,27 @@ test('plain text export matches History read and links the same events from a de
     assert.equal(ids[0] ?? null, block.firstEventId);
     assert.equal(ids.at(-1) ?? null, block.lastEventId);
     if (block.sessionId === parent.id) seen.push(...ids);
-    if (!text.includes(needle)) continue;
-    const anchored = text.split(/(?=^<a id="event-[a-f0-9]+"><\/a>$)/m).find((section) => section.includes(needle));
-    assert.ok(anchored.includes(expected.split('\n').map((line) => `    ${line}`).join('\n')));
-    const relative = anchored.match(/\[Open the event in the viewer\]\(([^)]+)\)/)[1];
-    const link = new URL(relative, new URL(block.path, site));
-    assert.equal(link.pathname, `${site.pathname}index.html`);
-    const ref = new URLSearchParams(link.hash.slice(1)).get('ref');
-    const resolved = await transport.request(`/api/history/resolve?${new URLSearchParams({ ref })}`);
-    assert.equal(resolved.target.eventId, hit.eventId);
-    assert.match(anchored, new RegExp(`^<a id="event-${sha256(ref)}">`));
-    matched = true;
+    const records = text.split(/(?=^<a id="event-[a-f0-9]+"><\/a>$)/m);
+    for (const id of ids.filter((eventId) => expectedById.has(eventId))) {
+      const anchored = records.find((record) => record.includes(`- Event ID: \`${id}\``));
+      assert.ok(anchored.includes(expectedById.get(id).split('\n').map((line) => `    ${line}`).join('\n')));
+      const relative = anchored.match(/\[Open the event in the viewer\]\(([^)]+)\)/)[1];
+      const link = new URL(relative, new URL(block.path, site));
+      assert.equal(link.pathname, `${site.pathname}index.html`);
+      const ref = new URLSearchParams(link.hash.slice(1)).get('ref');
+      const resolved = await transport.request(`/api/history/resolve?${new URLSearchParams({ ref })}`);
+      assert.equal(resolved.target.eventId, id);
+      assert.match(anchored, new RegExp(`^<a id="event-${sha256(ref)}">`));
+      matched.add(id);
+    }
   }
-  assert.ok(matched);
+  assert.deepEqual(matched, new Set(expectedById.keys()));
   assert.ok(controls, 'the exported result preserves the control characters as visible text');
   assert.ok(report.agentText.escapedControlCharacters >= 4);
   assert.ok(report.agentText.eventsWithEscapedControlCharacters >= 1);
   assert.ok(report.agentText.filesWithEscapedControlCharacters >= 1);
+  assert.ok(Object.values(report.agentText.jsonSectionsByType).some((count) => count > 0));
+  assert.ok(!Object.hasOwn(report.agentText.jsonSectionsByType, 'markdown') && !Object.hasOwn(report.agentText.jsonSectionsByType, 'patch'));
   assert.deepEqual(seen, parentOrder);
   assert.ok(report.categories.agentText > index.blocks.reduce((sum, block) => sum + block.bytes, 0));
 });
@@ -217,7 +258,8 @@ test('raw text preserves identifiers, escapes controls with accurate counts, and
   await surface.writeSession({ session: { id: secondId, title: '1. Setup [01-01] Intro', children: [] }, sessionKey: 'second', events: [] });
   await surface.writeSession({ session: { id: childId, title: '[02-07-A01] Child', parentSessionId: sessionId, children: [] },
     sessionKey: 'child', events: [] });
-  assert.deepEqual(await surface.finish(), { escapedControlCharacters: 4, eventsWithEscapedControlCharacters: 1, filesWithEscapedControlCharacters: 1 });
+  assert.deepEqual(await surface.finish(), { escapedControlCharacters: 4, eventsWithEscapedControlCharacters: 1,
+    filesWithEscapedControlCharacters: 1, jsonSectionsByType: {} });
   const text = new TextDecoder('utf-8', { fatal: true }).decode(await fs.readFile(path.join(directory, 'agents/sessions/first/00001.md')));
   assert.ok(text.includes(`- Session ID: \`${sessionId}\``));
   assert.ok(text.includes(`- Event ID: \`${id}\``));

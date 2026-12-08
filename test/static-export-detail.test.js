@@ -23,6 +23,17 @@ test('a frozen site preserves a large FileChange and isolates a different invali
   const content = Array.from({ length: 5406 }, (_, index) => `synthetic row ${index}\n`).join('');
   const patchItem = { type: 'FileChange', id: 'fixture-large-add', status: 'completed',
     changes: { 'synthetic.dat': { type: 'add', content } } };
+  const smallPatch = { type: 'FileChange', id: 'fixture-varied-patch', status: 'completed', changes: {
+    'added.txt': { type: 'add', content: 'new file' },
+    'edit.txt': { type: 'update', unified_diff: '@@ -1,2 +1,2 @@ first\n context\n-before\n+after\n@@ -5,2 +5,2 @@ second\n-old\n+new  \n \n', move_path: null },
+    'deleted.txt': { type: 'delete', content: 'deleted file\n' },
+    'original.txt': { type: 'update', unified_diff: '@@ -1 +1 @@\n-before rename\n+after rename\n', move_path: 'moved.txt' },
+    'newline-only.txt': { type: 'update', unified_diff: '@@ -1 +1 @@\n-same\n\\ No newline at end of file\n+same\n' },
+    'empty-add.txt': { type: 'add', content: '' },
+    'empty-delete.txt': { type: 'delete', content: '' },
+  } };
+  const pureRename = { type: 'FileChange', id: 'fixture-pure-rename', status: 'completed',
+    changes: { 'unchanged.txt': { type: 'update', unified_diff: '', move_path: 'renamed.txt' } } };
   const rows = [
     { type: 'session_meta', payload: { id: sessionId, cwd: repo, cli_version: '0.172.0', originator: 'codex_cli_rs', source: 'cli' } },
     { type: 'event_msg', payload: { type: 'task_started', turn_id: parentTurnId } },
@@ -34,6 +45,8 @@ test('a frozen site preserves a large FileChange and isolates a different invali
       turn_attribution: { turn_id: childTurnId, parent_turn_id: parentTurnId } } },
     { type: 'turn_context', payload: { turn_id: childTurnId, cwd: repo, model: 'synthetic-model' } },
     { type: 'event_msg', payload: { type: 'item_completed', thread_id: sessionId, turn_id: childTurnId, item: patchItem } },
+    { type: 'event_msg', payload: { type: 'item_completed', thread_id: sessionId, turn_id: childTurnId, item: smallPatch } },
+    { type: 'event_msg', payload: { type: 'item_completed', thread_id: sessionId, turn_id: childTurnId, item: pureRename } },
     { type: 'event_msg', payload: { type: 'user_message', message: 'Synthetic event after the invalid detail' } },
     { type: 'event_msg', payload: { type: 'task_complete', turn_id: childTurnId } },
   ];
@@ -44,7 +57,7 @@ test('a frozen site preserves a large FileChange and isolates a different invali
   await fs.writeFile(path.join(logs, `rollout-2026-01-02T01-01-01-${sessionId}.jsonl`), `${lines.join('\n')}\n`);
 
   const options = { source: 'codex', codexHome, repo, projectPathSemantics: 'posix' };
-  const report = await exportStaticSite({ ...options, out });
+  const report = await exportStaticSite({ ...options, out, agentText: true });
   const staticUrl = new URL('https://static.example.test/preview/');
   const transport = await loadStaticTransport(staticUrl, { fetchImpl: async (url, { signal } = {}) => {
     assert.equal(url.origin, staticUrl.origin);
@@ -61,7 +74,7 @@ test('a frozen site preserves a large FileChange and isolates a different invali
 
   const sessionRoute = `/api/sessions/${sessionId}`;
   const { events } = await transport.request(`${sessionRoute}/timeline`);
-  const patch = events.find(({ kind }) => kind === 'patch');
+  const [patch, variedPatch, rename] = events.filter(({ kind }) => kind === 'patch');
   const invalid = events.find(({ kind }) => kind === 'web_search');
   const followup = events.find(({ kind }) => kind === 'user_message');
   const routeFor = event => `${sessionRoute}/events/${encodeURIComponent(event.id)}/detail`;
@@ -82,6 +95,38 @@ test('a frozen site preserves a large FileChange and isolates a different invali
   const raw = await transport.request(`${sessionRoute}/raw/${encodeURIComponent(staticPatch.rawRefs[0].rawId)}`);
   assert.equal(raw.raw, lines[rows.findIndex((row) => row.payload.item === patchItem)]);
   assert.equal(raw.parsed.payload.item.changes['synthetic.dat'].content, content);
+  const variedViewer = await transport.request(routeFor(variedPatch));
+  assert.deepEqual(patchFiles(variedViewer), patchFiles(await (await fetch(origin + routeFor(variedPatch))).json()));
+  assert.deepEqual(patchFiles(variedViewer).map(({ path }) => path), ['added.txt', 'edit.txt', 'deleted.txt', 'original.txt', 'newline-only.txt']);
+  assert.deepEqual(patchFiles(variedViewer)[1].hunks[1].lines.map(({ content }) => content), ['old', 'new']);
+  const renameViewer = await transport.request(routeFor(rename));
+  assert.ok(!renameViewer.timelineSections.some(({ type }) => type === 'patch'));
+
+  const patches = await service.execute('search', { kind: 'patch', presentation: 'full' });
+  const textIndex = JSON.parse(await fs.readFile(path.join(out, 'agents/index.json'), 'utf8'));
+  const blocks = await Promise.all(textIndex.blocks.map(({ path: filePath }) => fs.readFile(path.join(out, filePath), 'utf8')));
+  const cases = [
+    [patch.id, ['[Patch]', '--- /dev/null', '+++ b/synthetic.dat', '@@ -0,0 +1,5406 @@',
+      ...Array.from({ length: 2000 }, (_, index) => `+synthetic row ${index}`),
+      '[Patch preview omitted 3406 lines. See Raw for the complete patch.]']],
+    [variedPatch.id, ['[Patch]', '--- /dev/null', '+++ b/added.txt', '@@ -0,0 +1,1 @@', '+new file', '\\ No newline at end of file',
+      '--- a/edit.txt', '+++ b/edit.txt', '@@ -1,2 +1,2 @@ first', ' context', '-before', '+after',
+      '@@ -5,2 +5,2 @@ second', '-old', '+new  ', ' ', '--- a/deleted.txt', '+++ /dev/null', '@@ -1,1 +0,0 @@', '-deleted file',
+      '--- a/original.txt', '+++ b/moved.txt', '@@ -1 +1 @@', '-before rename', '+after rename',
+      '--- a/newline-only.txt', '+++ b/newline-only.txt', '@@ -1 +1 @@', '-same', '\\ No newline at end of file', '+same',
+      '--- /dev/null', '+++ b/empty-add.txt', '--- a/empty-delete.txt', '+++ /dev/null']],
+    [rename.id, ['[Patch]', '--- a/unchanged.txt', '+++ b/renamed.txt']],
+  ];
+  for (const [eventId, expected] of cases) {
+    const hit = patches.items.find(({ eventId: found }) => found === eventId);
+    assert.ok(hit?.ref);
+    const read = await service.execute('read', { refs: [hit.ref], parts: ['result'], textFormat: 'text', presentation: 'full',
+      maxBytes: 100_000, length: 100_000 });
+    const historyText = read.items[0].parts[0].text;
+    assert.equal(historyText.split('\n\n', 1)[0], expected.join('\n'));
+    assert.ok(blocks.some((block) => block.includes(historyText.split('\n').map((line) => `    ${line}`).join('\n'))));
+  }
+  assert.ok(blocks.every((block) => !/^\s*\{"type":"patch"/mu.test(block)));
 
   const invalidRoute = routeFor(invalid);
   const liveFailure = await fetch(origin + invalidRoute);

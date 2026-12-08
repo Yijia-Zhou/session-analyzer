@@ -1,5 +1,7 @@
 'use strict';
 
+const { setDetailReadback, detailReadback } = require('./detail-readback');
+
 const {
   DATA_URL_MARKER,
   LARGE_VALUE_MARKER,
@@ -948,6 +950,14 @@ function isSchemaTokenString(value, key) {
   return typeof value === 'string' && (key === 'purpose' || key === 'type');
 }
 
+function boundMarkdownReadback(readback, state) {
+  const { markdown } = readback;
+  const length = Math.min(markdown.length, state.maxStringChars ?? Infinity, state.remainingStringChars ?? Infinity);
+  if (state.remainingStringChars !== null) state.remainingStringChars -= length;
+  if (length === markdown.length) return readback;
+  return { markdown: markdown.slice(0, length).replace(/[\uD800-\uDBFF]$/u, ''), truncated: true };
+}
+
 function sanitizeTypedValue(value, state, key = '', sectionRoot = false, preserveSchemaTokens = true) {
   if (typeof value === 'string') {
     if (preserveSchemaTokens && isSchemaTokenString(value, key)) return value;
@@ -967,7 +977,18 @@ function sanitizeTypedValue(value, state, key = '', sectionRoot = false, preserv
       writable: true,
     });
   }
-  return output;
+  const readback = detailReadback(value);
+  if (!readback) return output;
+  if (readback.markdown !== undefined && state.readbackBudget) {
+    return setDetailReadback(output, boundMarkdownReadback(readback, state.readbackBudget));
+  }
+  if (readback.patch && state.readbackBudget) {
+    return setDetailReadback(output, { patch: sanitizeTypedValue(readback.patch, state.readbackBudget, '', true) });
+  }
+  if (readback.moveTo) {
+    return setDetailReadback(output, { moveTo: sanitizeLeafString(readback.moveTo, state.readbackBudget ?? state) });
+  }
+  return setDetailReadback(output, readback);
 }
 
 function sanitizeEventRefsSection(section, budget) {
@@ -988,6 +1009,7 @@ function sanitizeEventRefsSection(section, budget) {
 function sanitizeStructuredLogicalDetailDto(dto, options = {}) {
   validateStructuredLogicalDetailDto(dto, options);
   const state = createSanitizerState(options);
+  state.readbackBudget = createSanitizerState(options);
   const navigation = new Map();
   const references = [...dto.timelineSections, ...dto.inspectorSections].filter(section => section.type === 'event_refs');
   for (const section of references) {

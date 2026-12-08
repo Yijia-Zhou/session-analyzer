@@ -3,7 +3,7 @@
 const MarkdownIt = require('markdown-it');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const i18n = require('./shared/i18n');
-const { sanitizeLogicalDetailValue, redactEmbeddedDataUrls } = require('./shared/logical-detail-sanitizer');
+const { sanitizeLogicalDetailValue, redactEmbeddedDataUrls, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
 const { workbuddyRawRef, sanitizeWorkbuddyValue: safe } = require('./workbuddy-logical');
 
 const markdown = new MarkdownIt({ html: false, linkify: true });
@@ -25,7 +25,8 @@ function content(value, purpose = 'content', title = '') {
   // Redact the complete source before clipping or parsing markdown: clipping an
   // embedded URL first would leave a payload tail visible in the rendered HTML.
   const redacted = redactEmbeddedDataUrls(text(value));
-  return [{ type: 'markdown', purpose, ...(title ? { title } : {}), html: markdown.render(redacted.slice(0, TEXT_LIMIT)) },
+  const source = redacted.slice(0, TEXT_LIMIT);
+  return [withMarkdownSource({ type: 'markdown', purpose, ...(title ? { title } : {}), html: markdown.render(source) }, source),
     ...(redacted.length > TEXT_LIMIT ? [notice('Display limited to 32,000 characters; the complete captured record is available through Raw references.', purpose)] : [])];
 }
 function bounded(detail) {

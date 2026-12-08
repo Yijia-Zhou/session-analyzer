@@ -2,7 +2,7 @@
 
 const { compareText, sha256 } = require('./static-export-files');
 
-const AGENT_TEXT_REVISION = 4;
+const AGENT_TEXT_REVISION = 5;
 const TEXT_BLOCK_BYTES = 200_000;
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu;
 const PATH_CONTROLS = /[\u0001-\u001f\u007f]/u;
@@ -246,12 +246,17 @@ function createStaticAgentText({ writer, dataVersion, maxFileBytes, title, packa
   projectPathRules = [], sessionKeys = new Map() }) {
   const sessions = [];
   const blocks = [];
+  const jsonSections = new Map();
   const statistics = { escapedControlCharacters: 0, eventsWithEscapedControlCharacters: 0, filesWithEscapedControlCharacters: 0 };
   const target = Math.min(TEXT_BLOCK_BYTES, maxFileBytes);
 
   function countFileControls(count) {
     statistics.escapedControlCharacters += count;
     if (count) statistics.filesWithEscapedControlCharacters += 1;
+  }
+
+  function countJsonSection(type) {
+    jsonSections.set(type, (jsonSections.get(type) || 0) + 1);
   }
 
   async function writeSession({ session, sessionKey, events }) {
@@ -304,10 +309,10 @@ function createStaticAgentText({ writer, dataVersion, maxFileBytes, title, packa
     const llms = escapeControlCharacters(renderLlms({ title, dataVersion, packageInfo, cases, sessions: directory, project, projectPathRules }));
     await writer.write('llms.txt', llms.text, 'agentText', { data: false });
     countFileControls(llms.count);
-    return statistics;
+    return { ...statistics, jsonSectionsByType: Object.fromEntries(jsonSections) };
   }
 
-  return { writeSession, finish };
+  return { writeSession, finish, countJsonSection };
 }
 
 module.exports = { createStaticAgentText, AGENT_TEXT_REVISION };

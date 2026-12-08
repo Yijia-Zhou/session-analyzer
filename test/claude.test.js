@@ -17,6 +17,7 @@ const {
 } = require('../src/claude');
 const { getTimeline } = require('../src/codex');
 const { buildClaudeEventDetail } = require('../src/claude-detail');
+const { createHistoryService } = require('../src/history-service');
 const {
   materializeSessionForIndex,
   queryForIndex,
@@ -216,6 +217,32 @@ function userRecord(sessionId, cwd, fields) {
     ...fields,
   });
 }
+
+test('Claude History reads the original Markdown while structured Detail keeps rendered HTML', async (t) => {
+  const claudeHome = await makeClaudeHome(t);
+  const repo = path.join(claudeHome, 'repo');
+  const sessionId = '11111111-1111-4111-8111-111111111111';
+  const needle = 'Claude literal readback marker';
+  const content = `\n  ${needle}\n\\(x\\) \\[ \\] *中文*\n\`\`\`\n<i>literal</i>\n\`\`\`  \n`;
+  await fsp.mkdir(repo);
+  await writeJsonl(path.join(claudeHome, 'projects', '-readback-fixture', `${sessionId}.jsonl`), [userRecord(sessionId, repo, {
+    parentUuid: null, uuid: 'readback-user', timestamp: '2026-08-01T02:00:00.000Z', message: { role: 'user', content },
+  })]);
+  const service = await createHistoryService({ source: 'claude-code', repo, claudeHome });
+  try {
+    const { items: [hit] } = await service.execute('search', { query: needle, presentation: 'full', limit: 1 });
+    assert.ok(hit?.ref);
+    const options = { refs: [hit.ref], parts: ['message'], presentation: 'full' };
+    const text = await service.execute('read', { ...options, textFormat: 'text' });
+    assert.equal(text.items[0].parts[0].text, `[User message]\n${content}`);
+    const structured = await service.execute('read', options);
+    const [section] = JSON.parse(structured.items[0].parts[0].text);
+    assert.deepEqual(Object.keys(section).sort(), ['hideTitle', 'html', 'purpose', 'title', 'type']);
+    assert.match(section.html, /<em>中文<\/em>[\s\S]*&lt;i&gt;literal&lt;\/i&gt;/u);
+  } finally {
+    await service.close();
+  }
+});
 
 async function buildRichClaudeFixture(t) {
   const claudeHome = await makeClaudeHome(t);
