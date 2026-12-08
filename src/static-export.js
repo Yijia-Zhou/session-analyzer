@@ -9,7 +9,7 @@ const { promisify } = require('node:util');
 const { version: packageVersion } = require('../package.json');
 const { loadPathConfig } = require('./cli');
 const { createHistoryService } = require('./history-service');
-const { historyReadTextParts } = require('./history-presentation');
+const { historyReadTextParts, HISTORY_DETAIL_TEXT_REVISION } = require('./history-presentation');
 const { projectSelection } = require('./project-path-context');
 const { buildEventDetailForSession, materializeSessionForIndex, queryForIndex, readImagePreviewForSession,
   resolveLegacyRawOwnerForIndex, turnLineageForIndex, legacyRawLookupCapabilityForIndex } = require('./source-adapters');
@@ -302,7 +302,7 @@ async function exportMaterializedSession({ index, indexed, session, writer, conf
         details.set(JSON.stringify([layer, dto.id]), entry);
         if (defaultLocale && layer !== 'raw') {
           if (agentEvents) agentEvents.set(dto.id, { id: dto.id, timestamp: dto.timestamp, kind: dto.kind, layer, ref: reference,
-            parts: historyReadTextParts(dto, entry.default), detailUnavailable: Boolean(entry.defaultError) });
+            parts: historyReadTextParts(dto, entry.default, agentText.countJsonSection), detailUnavailable: Boolean(entry.defaultError) });
           const relation = turnLineageForIndex(index, session.id, dto.id, serverRevision);
           for (const kind of ['parent', 'root']) {
             // All exported owners and destinations receive full Detail and source
@@ -393,7 +393,7 @@ async function exportFrozenSite(input) {
   const dataVersion = sha256(stableJson({ format: EXPORT_FORMAT, packageVersion, dataRevision: DATA_REVISION,
     inputDigest, project: project.path, projectKey: project.key,
     portableRules, locales: options.locales, raw: options.raw, maxFileBytes: options.maxFileBytes, title: options.title,
-    ...(options.agentText && { agentText: { version: AGENT_TEXT_REVISION, cases, packageInfo } }) }));
+    ...(options.agentText && { agentText: { version: AGENT_TEXT_REVISION, textRevision: HISTORY_DETAIL_TEXT_REVISION, cases, packageInfo } }) }));
   const dataRoot = `data/${dataVersion}`;
   const service = await createHistoryService({ ...options, sourceConfigs, pathConfig: undefined });
   let stage;

@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { nativeEditPatch, nativeTool } = require('../src/pi-native-tools');
+const { detailText } = require('../src/history-presentation');
+const { nativeEditPatch, nativePatchSections, nativeTool } = require('../src/pi-native-tools');
 const { buildPiIndex, piAdapter } = require('../src/pi');
 const { materializeSessionForIndex, buildEventDetailForSession, readIndexedRawRecord } = require('../src/source-adapters');
 const { disposeProjectQueryStore, projectQueryProjectionDigestAsync } = require('../src/project-query-store');
@@ -36,6 +37,8 @@ test('native patch admission preserves pinned-producer zero ranges, shifted hunk
     assert.ok(parsed, label);
     assert.equal(parsed.files[0].additions, additions, label);
     assert.equal(parsed.files[0].deletions, deletions, label);
+    assert.equal(detailText(nativePatchSections(parsed)), source.trimEnd()
+      .replace('--- src/a.js', '--- a/src/a.js').replace('+++ src/a.js', '+++ b/src/a.js'), label);
     assert.ok(parsed.files[0].hunks.flatMap((h) => h.lines)
       .every((line) => line.oldLine === null || line.oldLine >= 1), label);
     assert.ok(parsed.files[0].hunks.flatMap((h) => h.lines)

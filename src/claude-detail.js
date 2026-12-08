@@ -6,6 +6,7 @@ const {
   DATA_URL_MARKER,
   sanitizeLogicalDetailDto,
   sanitizeLogicalDetailValue,
+  withMarkdownSource,
 } = require('./shared/logical-detail-sanitizer');
 const {
   CANONICAL_SCHEMA_VERSION,
@@ -109,13 +110,13 @@ function logicalMeta(event) {
 function markdownSection(title, text, options = {}) {
   const sanitized = sanitizeClaudeDetailText(text);
   if (!sanitized.trim()) return null;
-  return {
+  return withMarkdownSource({
     ...(options.purpose ? { purpose: options.purpose } : {}),
     type: 'markdown',
     title,
     html: renderMarkdown(sanitized),
     ...(options.hideTitle ? { hideTitle: true } : {}),
-  };
+  }, sanitized);
 }
 
 function jsonSection(title, value, purpose) {

@@ -2,7 +2,7 @@
 
 const MarkdownIt = require('markdown-it');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
-const { sanitizeLogicalDetailValue, redactEmbeddedDataUrls } = require('./shared/logical-detail-sanitizer');
+const { sanitizeLogicalDetailValue, redactEmbeddedDataUrls, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
 const { qoderRawRef, sanitizeQoderValue: safe } = require('./qoder-logical');
 const { qoderImageSection } = require('./qoder-images');
 const markdown = new MarkdownIt({ html: false, linkify: true });
@@ -18,7 +18,8 @@ const kv = (title, values, purpose = 'context') => ({ type: 'kv', purpose, title
     ? String(value) : '[structured value; see Raw references]' })) });
 function content(value, purpose = 'content') {
   const redacted = redactEmbeddedDataUrls(text(value));
-  return [{ type: 'markdown', purpose, html: markdown.render(redacted.slice(0, 32_000)) },
+  const source = redacted.slice(0, 32_000);
+  return [withMarkdownSource({ type: 'markdown', purpose, html: markdown.render(source) }, source),
     ...(redacted.length > 32_000 ? [notice('Display limited to 32,000 characters; see Raw references for the complete record.', purpose)] : [])];
 }
 function bounded(detail) {

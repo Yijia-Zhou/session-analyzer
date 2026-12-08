@@ -6,6 +6,7 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { zstdCompressSync } = require('node:zlib');
+const { detailText } = require('../src/history-presentation');
 const { buildDeepSeekIndex, deepSeekAdapter } = require('../src/deepseek-harness');
 const { projectQueryProjectionDigestAsync } = require('../src/project-query-store');
 const { buildEventDetailForSession, materializeSessionForIndex } = require('../src/source-adapters');
@@ -60,6 +61,19 @@ for (const version of [0, 4]) for (const compressed of [false, true]) {
 function message(role, content, source) {
   return { id: `synthetic-${role}`, role, content: [{ type: 'text', text: content }], source };
 }
+
+test('Detail readback preserves the recorded user Markdown independently of viewer HTML', async t => {
+  const source = String.raw`  公式 \(x\) *强调*  ` + '\n';
+  const record = { type: 'user/message', surfaceOp: 'append',
+    data: { id: 'synthetic-user', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: source }] } };
+  const data = await fixture(t, [record]);
+  const { event, result } = await data.detail(event => event.kind === 'user_message');
+  assert.equal(event.searchText, source.trim());
+  assert.equal(detailText(result.timelineSections), source);
+  assert.deepEqual(result.timelineSections, [{
+    purpose: 'content', type: 'markdown', html: '<p>公式 (x) <em>强调</em></p>\n',
+  }]);
+});
 
 function toolResult(callId, text, isError = false) {
   return {

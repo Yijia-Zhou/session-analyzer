@@ -25,12 +25,14 @@ const { isDeepStrictEqual } = require('node:util');
 const crypto = require('node:crypto');
 const MarkdownIt = require('markdown-it');
 const { SHELL_EXTERNAL_COMMAND_WORDS } = require('./shared/command-highlighting');
+const { setDetailReadback, copyDetailReadback, NO_FINAL_NEWLINE } = require('./shared/detail-readback');
 const {
   DATA_URL_MARKER: TOOL_DATA_URL_MARKER,
   redactEmbeddedBase64DataUrls,
   redactEmbeddedDataUrls,
   sanitizeLogicalDetailValue: sanitizeToolValue,
   uniqueSanitizedObjectKey,
+  withMarkdownSource,
 } = require('./shared/logical-detail-sanitizer');
 const agentCoordination = require('./shared/agent-coordination');
 const codeModeTools = require('./shared/code-mode-tools');
@@ -774,9 +776,10 @@ function maxObservedTokenValue(payload) {
   return entries.reduce((max, entry) => Math.max(max, entry.value), 0);
 }
 
-function extractContentText(content) {
+function extractContentText(content, { preserveWhitespace = false } = {}) {
   if (!Array.isArray(content)) return '';
-  return content.map((item) => item && typeof item.text === 'string' ? item.text : '').join('\n').trim();
+  const source = content.map((item) => item && typeof item.text === 'string' ? item.text : '').join('\n');
+  return preserveWhitespace ? source : source.trim();
 }
 
 function extractTypedContentText(content, type, budget = REASONING_TEXT_LIMIT) {
@@ -1220,7 +1223,7 @@ function lineStatsFromUnifiedDiff(text) {
   let deletions = 0;
   let inHunk = false;
   for (const line of String(text || '').split(/\r?\n/)) {
-    if (isDiffMetadataLine(line)) continue;
+    if (line === NO_FINAL_NEWLINE) continue;
     if (line.startsWith('@@')) {
       inHunk = true;
       continue;
@@ -1367,8 +1370,9 @@ function patchContentLines(content) {
   return trimmed ? trimmed.split('\n') : [''];
 }
 
-function isDiffMetadataLine(line) {
-  return line === '\\ No newline at end of file';
+function markPatchLineWithoutNewline(hunk) {
+  const line = hunk?.lines.at(-1);
+  if (line) setDetailReadback(line, { noFinalNewline: true });
 }
 
 const PATCH_PREVIEW_LINES = 2_000;
@@ -1391,12 +1395,23 @@ function patchPreview(files) {
   return { type: 'patch', title: 'Patch', files, lineNumbers: files.some((file) => file.lineNumbers) };
 }
 
-function parseUnifiedDiffPatchSection(changes, repoRoot = '') {
+function recordedUnifiedDiff(stats) {
+  return typeof stats?.unified_diff === 'string' ? stats.unified_diff.trimStart().replace(/\r?\n(?![\s\S])/u, '') : '';
+}
+
+function parseUnifiedDiffPatchSection(changes, repoRoot = '', { forText = false } = {}) {
   if (!changes || typeof changes !== 'object') return null;
   const files = [];
   for (const [pathname, stats] of Object.entries(changes)) {
     const file = makePatchFile(displayProjectFile(pathname, repoRoot), stats?.type || 'update', pathname);
-    const diff = typeof stats?.unified_diff === 'string' ? stats.unified_diff.trim() : '';
+    const movePath = stats?.move_path;
+    if (typeof movePath === 'string' && movePath) {
+      const moveToIsAbsolute = fsPath.isAbsoluteRecordedPath(movePath);
+      const target = moveToIsAbsolute ? movePath : displayProjectFile(movePath, repoRoot);
+      setDetailReadback(file, { moveTo: redactEmbeddedDataUrls(target).slice(0, 100_000), moveToIsAbsolute });
+    }
+    const recordedDiff = recordedUnifiedDiff(stats);
+    const diff = forText ? recordedDiff : recordedDiff.trimEnd();
     let hunk = null;
     let oldLine = 1;
     let newLine = 1;
@@ -1406,7 +1421,10 @@ function parseUnifiedDiffPatchSection(changes, repoRoot = '') {
       hunk = null;
     };
     for (const line of diff ? diff.split(/\r?\n/) : []) {
-      if (isDiffMetadataLine(line)) continue;
+      if (line === NO_FINAL_NEWLINE) {
+        markPatchLineWithoutNewline(hunk);
+        continue;
+      }
       if (!hunk && (line.startsWith('---') || line.startsWith('+++'))) continue;
       if (line.startsWith('@@')) {
         flushHunk();
@@ -1448,14 +1466,27 @@ function parseUnifiedDiffPatchSection(changes, repoRoot = '') {
           hunk.lines.push({ kind: 'added', content, oldLine: null, newLine: index + 1, lineNumberReliable: false });
         }
       }
+      if (!/[\r\n]$/u.test(stats.content)) markPatchLineWithoutNewline(hunk);
     }
     flushHunk();
-    if (file.hunks.length) {
+    const headerOnly = stats?.move_path || ['add', 'delete'].includes(file.changeType);
+    if (file.hunks.length || (forText && headerOnly)) {
       file.lineNumbers = hasLineNumbers;
       files.push(file);
     }
   }
   return patchPreview(files);
+}
+
+function patchReadbackSection(changes, repoRoot) {
+  // Rebuild only when the viewer's trimmed preview omits source lines or
+  // there is a recorded file operation without a displayed hunk.
+  const needsReadback = Object.values(changes || {}).some((stats) => {
+    const diff = recordedUnifiedDiff(stats);
+    const emptyFile = stats?.content === '' && ['add', 'delete'].includes(stats?.type);
+    return diff !== diff.trimEnd() || (!diff && (stats?.move_path || emptyFile));
+  });
+  return needsReadback ? parseUnifiedDiffPatchSection(changes, repoRoot, { forText: true }) : null;
 }
 
 function parsePatchSection(text) {
@@ -1478,7 +1509,10 @@ function parsePatchSection(text) {
   };
 
   for (const line of source.split(/\r?\n/)) {
-    if (isDiffMetadataLine(line)) continue;
+    if (line === NO_FINAL_NEWLINE) {
+      markPatchLineWithoutNewline(hunk);
+      continue;
+    }
     const fileMatch = line.match(/^\*\*\* (Add|Update|Delete) File: (.+)$/);
     if (fileMatch) {
       flushFile();
@@ -1488,6 +1522,9 @@ function parsePatchSection(text) {
       continue;
     }
     if (!file) continue;
+    if (line.startsWith('*** Move to: ')) {
+      setDetailReadback(file, { moveTo: redactEmbeddedDataUrls(line.slice('*** Move to: '.length)).slice(0, 100_000) });
+    }
     if (line.startsWith('*** ')) continue;
     if (line.startsWith('@@')) {
       flushHunk();
@@ -1523,7 +1560,7 @@ function parsePatchSection(text) {
 
 function withDetailPurpose(section, purpose) {
   if (!section || !purpose) return section;
-  return { ...section, purpose };
+  return copyDetailReadback(section, { ...section, purpose });
 }
 
 function maybePushPatchSection(sections, title, text, purpose) {
@@ -1551,14 +1588,14 @@ function withoutSectionTypes(sections, types) {
   return (sections || []).filter((section) => !omitted.has(section.type));
 }
 
-function maybePushMarkdownSection(sections, title, text, purpose) {
+function maybePushMarkdownSection(sections, title, text, purpose, readback = text) {
   const source = String(text || '').trim();
   if (!source) return;
-  sections.push(withDetailPurpose({
+  sections.push(withMarkdownSource(withDetailPurpose({
     type: 'markdown',
     title,
     html: renderMarkdownToHtml(source),
-  }, purpose));
+  }, purpose), readback));
 }
 
 function normalizeLanguage(language, fallback = 'text') {
@@ -2692,7 +2729,21 @@ function logicalMeta(event) {
 
 function extractConversationSections(raws, options) {
   const sections = [];
-  maybePushMarkdownSection(sections, 'Message', uniqueNonEmpty(raws.map((raw) => raw.messageText)).join('\n\n'), 'content');
+  const messages = new Map();
+  for (const raw of raws) {
+    const displayed = String(raw.messageText || '').trim();
+    if (!displayed || messages.has(displayed)) continue;
+    const payload = raw.parsed?.payload;
+    // Use the same admitted message and deduplication as the viewer. Recover
+    // edge whitespace only when the recorded body matches its displayed text.
+    let source = raw.messageText;
+    if (raw.recordType === 'response_item' && raw.payloadType === 'message') {
+      const recorded = extractContentText(payload?.content, { preserveWhitespace: true });
+      if (redactEmbeddedDataUrls(recorded).trim() === displayed) source = recorded;
+    }
+    messages.set(displayed, source);
+  }
+  maybePushMarkdownSection(sections, 'Message', [...messages.keys()].join('\n\n'), 'content', [...messages.values()].join('\n\n'));
   hideSectionTitle(sections[0]);
   if (!sections.length) sections.push(makeRawJsonSection('Unmodeled fields', logicalFallbackPayload(raws, options), false, 'fallback'));
   return sections;
@@ -3049,8 +3100,11 @@ function extractPatchSections(raws, event, session = {}, locale = 'en') {
   const patchEnd = raws.find((raw) => raw.recordType === 'event_msg' && raw.payloadType === 'patch_apply_end');
   const patchAny = patchEnd || raws.find((raw) => raw.recordType === 'event_msg' && raw.payloadType.startsWith('patch_apply_'));
   const envelope = toolOutputEnvelope(customOutput);
-  const resultPatchSection = parseUnifiedDiffPatchSection(patchEnd?.parsed?.payload?.changes, session.repoRoot);
+  const changes = patchEnd?.parsed?.payload?.changes;
+  const resultPatchSection = parseUnifiedDiffPatchSection(changes, session.repoRoot);
+  const textPatch = patchReadbackSection(changes, session.repoRoot);
   if (resultPatchSection) {
+    if (textPatch) setDetailReadback(resultPatchSection, { patch: textPatch });
     timelineSections.push(withDetailPurpose(resultPatchSection, 'result'));
   }
   const patchText = customCall?.output || patchAny?.output || '';
@@ -3058,7 +3112,7 @@ function extractPatchSections(raws, event, session = {}, locale = 'en') {
     timelineSections.push({ purpose: 'request', type: 'diff', title: 'Patch', text: patchText.trim() });
   }
 
-  const patchFileEntries = diffStatsEntries(patchEnd?.parsed?.payload?.changes, session.repoRoot);
+  const patchFileEntries = diffStatsEntries(changes, session.repoRoot);
   const fallbackPatchFileEntries = patchFileEntries.length ? [] : diffStatsEntriesFromPatchInput(patchText);
   maybePushKvSection(
     inspectorSections,
@@ -3067,6 +3121,10 @@ function extractPatchSections(raws, event, session = {}, locale = 'en') {
       .map((entry) => ({ ...entry, fact: 'touchedFile' })),
     'context',
   );
+  // A move without any hunks still gives the viewer the existing file list.
+  if (textPatch && !resultPatchSection && inspectorSections.length) {
+    setDetailReadback(inspectorSections.at(-1), { patch: textPatch });
+  }
   if (!patchFileEntries.length && !fallbackPatchFileEntries.length) {
     maybePushKvSection(inspectorSections, 'Touched files', event.touchedFiles.map((file) => ({ key: file, recordedPath: file, value: 'updated', fact: 'touchedFile' })), 'context');
   }
@@ -4050,18 +4108,19 @@ function codeModeWebRequestSection(requestValue) {
 }
 
 function codeModeWebResultSection(resultText) {
+  const original = String(resultText || '');
   const source = truncatePreservingWhitespace(
-    redactEmbeddedDataUrls(String(resultText || '').trim()),
+    redactEmbeddedDataUrls(original.trim()),
     100000,
   );
   if (!source) return null;
-  return {
+  return withMarkdownSource({
     purpose: 'result',
     type: 'markdown',
     role: 'web_result',
     title: 'Web results',
     html: renderMarkdownToHtml(source),
-  };
+  }, original);
 }
 
 function codeModeToolProjectionTitle(toolName, requestValue) {

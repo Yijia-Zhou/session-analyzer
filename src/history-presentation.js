@@ -1,10 +1,14 @@
 'use strict';
 
 const { randomBytes } = require('node:crypto');
+const { detailReadback, NO_FINAL_NEWLINE } = require('./shared/detail-readback');
+const { isAbsoluteRecordedPath } = require('./shared/fs-path');
+const { LARGE_VALUE_MARKER } = require('./shared/logical-detail-sanitizer');
 
 function failure(code, message) { throw Object.assign(new Error(message), { code }); }
 const HANDLE_LIMIT = 50000;
 const DETAIL_READ_PARTS = ['message', 'request', 'result'];
+const HISTORY_DETAIL_TEXT_REVISION = 3;
 
 // Handles belong to one fixed service context. They never authorize file access.
 function createHistoryPresentation(contextRef) {
@@ -151,23 +155,92 @@ function toolAttemptsText(section) {
   return lines.join('\n');
 }
 
-function detailText(sections) {
+function markdownText(section) {
+  const source = detailReadback(section);
+  if (source?.markdown !== undefined) {
+    return source.truncated ? `${source.markdown}\n${LARGE_VALUE_MARKER}` : source.markdown;
+  }
+  // Older Details may contain only renderer-generated HTML. Decode entities
+  // after stripping markup so escaped literal tags stay as text.
+  const { unescapeAll } = require('markdown-it')().utils;
+  return String(section.html || '')
+    .replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/giu, '')
+    .replace(/<br\s*\/?>|<\/(?:p|pre|li|h[1-6]|blockquote|tr|div)\s*>/giu, '\n')
+    .replace(/<\/?[a-z](?:[^"'<>]|"[^"]*"|'[^']*')*>/giu, '')
+    .replace(/&(?:#(?:x[\da-f]+|\d+)|[a-z][a-z\d]*);/giu, unescapeAll).trim();
+}
+
+function patchPath(prefix, path, absolute = isAbsoluteRecordedPath(path)) {
+  const label = absolute ? path : `${prefix}/${path}`;
+  const needsQuoting = /[\t\r\n"]/u.test(label) || (!absolute && label.includes('\\'));
+  return needsQuoting ? JSON.stringify(label) : label;
+}
+
+function patchText(section) {
+  const lines = [];
+  for (const file of (detailReadback(section)?.patch ?? section).files) {
+    const added = ['add', 'added'].includes(file.changeType);
+    const deleted = ['delete', 'deleted'].includes(file.changeType);
+    const recordedPath = file.recordedPath ?? file.path;
+    const absolute = isAbsoluteRecordedPath(recordedPath);
+    const path = absolute ? recordedPath : file.path;
+    const { moveTo, moveToIsAbsolute } = detailReadback(file) ?? {};
+    const source = added ? '/dev/null' : patchPath('a', path, absolute);
+    const target = deleted ? '/dev/null' : patchPath('b', moveTo || path, moveTo ? moveToIsAbsolute : absolute);
+    lines.push(`--- ${source}`, `+++ ${target}`);
+    for (const hunk of file.hunks) {
+      if (hunk.header) lines.push(hunk.header);
+      else if (file.hunks.length === 1 && added) lines.push(`@@ -0,0 +1,${file.additions ?? hunk.lines.length} @@`);
+      else if (file.hunks.length === 1 && deleted) lines.push(`@@ -1,${file.deletions ?? hunk.lines.length} +0,0 @@`);
+      for (const line of hunk.lines) {
+        const prefix = line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ' ';
+        lines.push(`${prefix}${line.content}`);
+        if (detailReadback(line)?.noFinalNewline) lines.push(NO_FINAL_NEWLINE);
+      }
+    }
+    if (file.omittedLines) lines.push(`[Patch preview omitted ${file.omittedLines} lines. See Raw for the complete patch.]`);
+  }
+  return lines.join('\n');
+}
+
+function kvText(section) {
+  return section.entries.map(({ key, value }) => {
+    const label = key.replace(/\r\n|\r|\n/gu, '\\n');
+    const text = String(value).replace(/\r\n|\r|\n/gu, '$&  ');
+    return `${label}: ${text}`;
+  }).join('\n');
+}
+
+function sectionText(section) {
+  if (typeof section.code === 'string') return section.code;
+  if (typeof section.text === 'string') return section.text;
+  switch (section.type) {
+    case 'markdown': return markdownText(section);
+    case 'patch': return patchText(section);
+    case 'kv': return kvText(section);
+    case 'tool_attempts': return toolAttemptsText(section);
+    case 'json': return JSON.stringify(section.value, null, 2);
+    default: return undefined;
+  }
+}
+
+function detailText(sections, countJsonSection) {
   const seen = new Set();
-  const payload = (section) => typeof section.code === 'string' ? section.code
-    : typeof section.text === 'string' ? section.text
-      : section.type === 'tool_attempts' ? toolAttemptsText(section)
-      : section.type === 'json' ? JSON.stringify(section.value, null, 2) : undefined;
   return sections.flatMap((section) => {
-    const text = payload(section);
-    if (text === undefined) return [JSON.stringify(section)]; // Unsupported renderers remain explicit JSON.
+    const text = sectionText(section);
+    if (text === undefined) {
+      countJsonSection?.(section.type);
+      return [JSON.stringify(section)]; // Unsupported renderers remain explicit JSON.
+    }
     // Only the adapter's explicit summary/full pair may omit a differing title.
     // Identical stdout and stderr, or separately titled facts, are not duplicates.
     const fullTitle = ({ 'Request summary': 'Request', 'Response summary': 'Response' })[section.title];
-    if (fullTitle && sections.some((other) => other.title === fullTitle && payload(other) === text
+    if (fullTitle && sections.some((other) => other.title === fullTitle && sectionText(other) === text
         && ['type', 'purpose', 'role', 'stream', 'level'].every((key) => other[key] === section[key]))) return [];
-    const identity = JSON.stringify(section);
+    const identity = JSON.stringify(['patch', 'markdown'].includes(section.type) ? [section, text] : section);
     if (seen.has(identity)) return [];
     seen.add(identity);
+    if (section.type === 'json') countJsonSection?.(section.type);
     const labels = [section.title, ...['stream', 'role', 'level'].flatMap((key) => section[key] ? [`${key}=${section[key]}`] : [])].filter(Boolean);
     return [(labels.length ? `[${labels.join('; ')}]\n` : '') + text];
   }).join('\n\n');
@@ -178,22 +251,38 @@ function historyDetailPurpose(layer, kind, part) {
   return part === 'message' ? 'content' : part;
 }
 
-function historyDetailPart(detail, purpose, textFormat) {
-  const sections = [...(detail?.timelineSections || []), ...(detail?.inspectorSections || [])]
-    .filter((section) => section.purpose === purpose);
-  if (!sections.length) return undefined;
-  return textFormat === 'text' ? detailText(sections) : JSON.stringify(sections);
+function historyDetailPart(detail, purpose, textFormat, countJsonSection) {
+  const all = [...(detail?.timelineSections || []), ...(detail?.inspectorSections || [])];
+  const sections = all.filter((section) => section.purpose === purpose);
+  if (textFormat !== 'text') return sections.length ? JSON.stringify(sections) : undefined;
+
+  if (purpose === 'result') {
+    const unshownPatch = all.find((section) => section.purpose === 'context' && detailReadback(section)?.patch);
+    if (unshownPatch) sections.unshift(detailReadback(unshownPatch).patch);
+  }
+  // Multiple associated Code Mode calls keep their request and result sections
+  // inside per-tool containers. Retain the same tool order in text.
+  const text = [];
+  if (purpose === 'request' || purpose === 'result') {
+    for (const section of all) {
+      if (section.type !== 'code_mode_tool_projection') continue;
+      const nested = section[purpose === 'request' ? 'requestSections' : 'resultSections'];
+      if (nested.length) text.push(`[${section.title || section.toolName}]\n${detailText(nested, countJsonSection)}`);
+    }
+  }
+  if (sections.length) text.push(detailText(sections, countJsonSection));
+  return text.length ? text.join('\n\n') : undefined;
 }
 
-function historyReadTextParts(event, detail) {
+function historyReadTextParts(event, detail, countJsonSection) {
   const parts = [];
   for (const part of DETAIL_READ_PARTS) {
     const purpose = historyDetailPurpose(event.layer, event.kind, part);
     if (!purpose) continue;
-    const text = historyDetailPart(detail, purpose, 'text');
+    const text = historyDetailPart(detail, purpose, 'text', countJsonSection);
     if (text !== undefined) parts.push({ part, text });
   }
   return parts;
 }
 
-module.exports = { createHistoryPresentation, detailText, historyDetailPurpose, historyDetailPart, historyReadTextParts };
+module.exports = { createHistoryPresentation, detailText, historyDetailPurpose, historyDetailPart, historyReadTextParts, HISTORY_DETAIL_TEXT_REVISION };

@@ -2,10 +2,13 @@
   const codeModeTools = typeof module === 'object' && module.exports
     ? require('./code-mode-tools')
     : root.sessionCodeModeTools;
-  const api = factory(codeModeTools);
+  const copyDetailReadback = typeof module === 'object' && module.exports
+    ? require('./detail-readback').copyDetailReadback
+    : (_section, copy) => copy;
+  const api = factory(codeModeTools, copyDetailReadback);
   if (typeof module === 'object' && module.exports) module.exports = api;
   root.sessionI18n = api;
-}(typeof globalThis !== 'undefined' ? globalThis : this, function createI18nApi(codeModeTools) {
+}(typeof globalThis !== 'undefined' ? globalThis : this, function createI18nApi(codeModeTools, copyDetailReadback) {
   'use strict';
 
   const DEFAULT_LOCALE = 'en';
@@ -2838,7 +2841,7 @@
         key: sectionTitle(entry.key, locale),
       }));
     }
-    return next;
+    return copyDetailReadback(section, next);
   }
 
   function codeModeRequestLabel(value, locale) {

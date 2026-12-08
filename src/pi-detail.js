@@ -6,7 +6,7 @@ const { recordedConfiguration, recordedStateSections } = require('./pi-recorded-
 const { readableRecordedStateSections, nativeToolReadingSections } = require('./pi-reading-presentation');
 const { piImagePreviewSection, sanitizePiImageRecord } = require('./pi-images');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
-const { sanitizeLogicalDetailValue } = require('./shared/logical-detail-sanitizer');
+const { sanitizeLogicalDetailValue, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
 const { nestedCallSections } = require('./pi-nested-calls');
 const { piRawRef, sanitizePiValue: safe } = require('./pi-logical');
 const markdown = new MarkdownIt({ html: false, linkify: true });
@@ -26,7 +26,10 @@ const contextText = (value) => value === null || ['string', 'number', 'boolean']
 const kv = (entries, purpose = 'context', title = '') => ({ type: 'kv', purpose, ...(title ? { title } : {}),
   entries: entries.filter(([, value]) => value !== undefined && value !== '').map(([key, value]) => ({ key, value: contextText(value) })) });
 const notice = (text, purpose = 'context') => ({ type: 'notice', purpose, level: 'info', text });
-const content = (text, purpose = 'content') => ({ type: 'markdown', purpose, html: markdown.render(String(text || '').slice(0, 100_000)) });
+function content(text, purpose = 'content') {
+  const source = String(text || '');
+  return withMarkdownSource({ type: 'markdown', purpose, html: markdown.render(source.slice(0, 100_000)) }, source);
+}
 
 function residualFields(raw, event) {
   const record = raw.parsed;

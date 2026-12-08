@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { detailText, createHistoryPresentation } = require('../src/history-presentation');
+const { withMarkdownSource } = require('../src/shared/logical-detail-sanitizer');
 
 test('text projection preserves stdout/stderr, labels and separate titled facts', () => {
   const output = detailText([
@@ -25,8 +26,31 @@ test('only identical sections and explicit equal-payload summary pairs are folde
     { type: 'markdown', purpose: 'content', title: 'Message', html: '<p>original</p>' }]);
   assert.equal(output.match(/complete output/gu).length, 1);
   assert.match(output, /different summary/u);
-  assert.match(output, /"type":"markdown"/u);
-  assert.match(output, /<p>original<\/p>/u);
+  assert.match(output, /\[Message\]\noriginal$/u);
+});
+
+test('text preserves distinct Markdown sources and strips HTML only as a fallback', () => {
+  const section = { type: 'markdown', purpose: 'content', title: 'Message', html: '<p>(x)</p>' };
+  const literal = '  \\(x\\)\n\\[ \\] *word*\n```js\nconst tag = "<em>中文</em>";\n```  ';
+  const fallback = { ...section, html: '<p><strong>Legacy</strong> &amp; &lt;tag&gt;<br>中文 &#x21;</p>' };
+  assert.equal(detailText([withMarkdownSource({ ...section }, literal), withMarkdownSource({ ...section }, '(x)'), fallback]),
+    `[Message]\n${literal}\n\n[Message]\n(x)\n\n[Message]\nLegacy & <tag>\n中文 !`);
+});
+
+test('text indents multiline values and counts only emitted JSON sections', () => {
+  const kv = { type: 'kv', purpose: 'request', title: 'Run context', entries: [
+    { key: 'Directory', value: '/recorded/project' },
+    { key: 'Note', value: 'first\r\nsecond\n\n最后' },
+  ] };
+  const json = { type: 'json', purpose: 'request', title: 'Parameters', value: { retries: 2 } };
+  const fallback = { type: 'web_request', purpose: 'request', groups: [], options: [] };
+  const types = [];
+  assert.equal(detailText([kv, json, json, fallback], (type) => types.push(type)), [
+    '[Run context]\nDirectory: /recorded/project\nNote: first\r\n  second\n  \n  最后',
+    '[Parameters]\n{\n  "retries": 2\n}',
+    JSON.stringify(fallback),
+  ].join('\n\n'));
+  assert.deepEqual(types, ['json', 'web_request']);
 });
 
 test('tool-attempt text keeps phase gaps semantic and omits machine evidence IDs', () => {

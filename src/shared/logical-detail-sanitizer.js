@@ -1,5 +1,7 @@
 'use strict';
 
+const { setDetailReadback, copyDetailReadback } = require('./detail-readback');
+
 const DATA_URL_MARKER = '[embedded data URL omitted; see raw refs]';
 const EMBEDDED_BASE64_MARKER = '[embedded base64 payload omitted; see raw refs]';
 const LARGE_VALUE_MARKER = '[large detail value omitted; see raw refs]';
@@ -174,6 +176,13 @@ function redactEmbeddedDataUrls(value, marker = DATA_URL_MARKER) {
   return redactEmbeddedNonBase64DataUrls(base64Redacted, marker);
 }
 
+function withMarkdownSource(section, text) {
+  const source = redactEmbeddedDataUrls(text);
+  return setDetailReadback(section, source.length > 100_000
+    ? { markdown: source.slice(0, 100_000).replace(/[\uD800-\uDBFF]$/u, ''), truncated: true }
+    : { markdown: source });
+}
+
 function uniqueSanitizedObjectKey(key, usedKeys, marker = DATA_URL_MARKER) {
   const sanitized = redactEmbeddedDataUrls(key, marker);
   if (!usedKeys.has(sanitized)) {
@@ -294,7 +303,7 @@ function sanitizeLogicalDetailValue(value, options = {}, seen = new WeakMap(), s
       count += 1;
     }
     if (hasAdditionalFields) sanitized['[additional fields omitted]'] = true;
-    return sanitized;
+    return copyDetailReadback(value, sanitized);
   }
   for (const [key, item] of Object.entries(value)) {
     if (omitObjectKey(options, key)) continue;
@@ -307,7 +316,7 @@ function sanitizeLogicalDetailValue(value, options = {}, seen = new WeakMap(), s
       writable: true,
     });
   }
-  return sanitized;
+  return copyDetailReadback(value, sanitized);
 }
 
 function sanitizeLogicalDetailSections(detailSections, options = {}) {
@@ -356,4 +365,5 @@ module.exports = {
   sanitizeLogicalDetailSections,
   sanitizeLogicalDetailValue,
   uniqueSanitizedObjectKey,
+  withMarkdownSource,
 };

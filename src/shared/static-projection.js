@@ -1,5 +1,7 @@
 'use strict';
 
+const { copyDetailReadback } = require('./detail-readback');
+
 function stableJson(value) {
   return JSON.stringify(value, (_key, item) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
@@ -22,7 +24,7 @@ function portableProjection(value, { indexRevision, imageUrl, sourceHome } = {})
   function visit(item) {
     if (Array.isArray(item)) return item.map(visit);
     if (!item || typeof item !== 'object') return item;
-    return Object.fromEntries(Object.entries(item).map(([key, child]) => {
+    const projected = Object.fromEntries(Object.entries(item).map(([key, child]) => {
       if (key === 'parsed' || key === 'raw') return [key, child];
       if (key === 'indexRevision' && indexRevision !== undefined) return [key, indexRevision];
       if ((key === 'sourceSnapshotId' || key === 'dependencySetId') && typeof child === 'string') return [key, ''];
@@ -36,6 +38,7 @@ function portableProjection(value, { indexRevision, imageUrl, sourceHome } = {})
       if (key === 'src' && imageUrl && typeof child === 'string') return [key, imageUrl(child)];
       return [key, visit(child)];
     }));
+    return copyDetailReadback(item, projected);
   }
   return visit(value);
 }

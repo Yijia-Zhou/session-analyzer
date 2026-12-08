@@ -3,7 +3,7 @@
 const i18n = require('./shared/i18n');
 const storage = require('./deepseek-harness-storage');
 const { embeddedStreamFacts } = require('./deepseek-harness-stream');
-const { sanitizeLogicalDetailValue } = require('./shared/logical-detail-sanitizer');
+const { sanitizeLogicalDetailValue, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
 
 const SOURCE_KIND = storage.DEEPSEEK_SOURCE_KIND;
 const WORKFLOW_EVENT_TYPES = new Set([
@@ -15,13 +15,13 @@ const WORKFLOW_EVENT_TYPES = new Set([
 
 function sectionMarkdown(text, purpose, title = '', options = {}) {
   if (!text) return null;
-  return {
+  return withMarkdownSource({
     purpose,
     type: 'markdown',
     ...(title ? { title } : {}),
     html: renderMarkdownToHtml(text),
     ...(options.role ? { role: options.role } : {}),
-  };
+  }, options.source ?? text);
 }
 
 function sectionNotice(text, purpose, title = '', level = 'info') {
@@ -188,9 +188,10 @@ function parsedEventsWithRawIds(session, parsedByOrdinal, rawIds) {
 
 function detailForUserMessage(event, session, parsedByOrdinal, locale) {
   const detail = commonDetail(event, locale);
-  const content = sectionMarkdown(event.searchText || event.preview || '', 'content', '');
-  if (content) detail.timelineSections.push(content);
   const sourceEvent = parsedEventsForRawIds(session, parsedByOrdinal, [event.rawRefs?.[0]?.rawId])[0];
+  const sourceText = visibleTextFromContent(sourceEvent?.data?.content);
+  const content = sectionMarkdown(event.searchText || event.preview || '', 'content', '', { source: sourceText || undefined });
+  if (content) detail.timelineSections.push(content);
   const source = sourceEvent?.data?.source;
   if (source?.kind === 'user-question-reply') {
     detail.inspectorSections.push(i18n.localizeSection(sectionKv([

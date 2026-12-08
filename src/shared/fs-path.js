@@ -2,9 +2,17 @@
 
 const path = require('node:path');
 
+const WINDOWS_DRIVE_ROOT = /^[A-Za-z]:[\\/]/u;
+const WINDOWS_UNC_ROOT = /^[\\/]{2}[^\\/]+[\\/][^\\/]+/u;
+
+function isAbsoluteRecordedPath(value) {
+  if (typeof value !== 'string') return false;
+  return value.startsWith('/') || WINDOWS_DRIVE_ROOT.test(value) || WINDOWS_UNC_ROOT.test(value);
+}
+
 function fsPathFlavor(input) {
   const text = String(input || '');
-  if (/^(?:[A-Za-z]:[\\/]|\\\\)/.test(text)) return 'win32';
+  if (WINDOWS_DRIVE_ROOT.test(text) || text.startsWith('\\\\')) return 'win32';
   if (text.startsWith('/')) return 'posix';
   return process.platform === 'win32' ? 'win32' : 'posix';
 }
@@ -32,8 +40,8 @@ function recordedPathIdentity(value) {
   const api = /^[\\/]{2}/.test(value) ? path.win32 : fsPathApi(value);
   if (!api.isAbsolute(value)) return '';
   if (api === path.win32) {
-    const root = api.parse(value).root.replace(/\//g, '\\');
-    if (!/^[A-Za-z]:\\/.test(root) && !/^\\\\[^\\]+\\[^\\]+/.test(root)) return '';
+    const { root } = api.parse(value);
+    if (!WINDOWS_DRIVE_ROOT.test(root) && !WINDOWS_UNC_ROOT.test(root)) return '';
     return `windows:${api.resolve(value).toLowerCase()}`;
   }
   return `posix:${api.resolve(value)}`;
@@ -56,6 +64,7 @@ function isPathInsideOrSame(child, parent) {
 module.exports = {
   fsPathApi,
   fsPathFlavor,
+  isAbsoluteRecordedPath,
   isPathInsideOrSame,
   normalizeFsPath,
   resolveFsPath,

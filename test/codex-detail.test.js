@@ -8,6 +8,7 @@ const path = require('node:path');
 const { __testOnly, buildEventDetail, buildHydratedEventDetail } = require('../src/codex');
 const { createCodexDetailBuilder } = require('../src/codex-detail');
 const { knownCodeModeToolNames } = require('../src/codex-code-mode-declared');
+const { detailText } = require('../src/history-presentation');
 
 const fixtureCodexHome = path.join(__dirname, 'fixtures', 'codex-home');
 const primaryFixtureSessionId = '11111111-1111-1111-1111-111111111111';
@@ -808,6 +809,7 @@ test('Code Mode web projection renders structured request and safe Markdown resu
   const id = 'eeeeeeee-7777-4444-9999-eeeeeeeeeeee';
   const input = "const result = await tools.web__run({ search_query: [{ q: 'site:example.test markdown', domains: ['example.test'] }], response_length: 'long' }); text(result);";
   const webResult = [
+    '',
     '## Example result',
     '',
     '- [Safe source](https://example.test/docs)',
@@ -816,7 +818,8 @@ test('Code Mode web projection renders structured request and safe Markdown resu
     '',
     '<script>alert("unsafe")</script>',
     '',
-    'citeturn0search0',
+    'citeturn0search0  ',
+    '',
   ].join('\n');
   await writeTranscript(codexHome, repoRoot, id, [
     { type: 'session_meta', timestamp: '2026-06-12T10:00:00.000Z', payload: { id, cwd: repoRoot } },
@@ -883,6 +886,7 @@ test('Code Mode web projection renders structured request and safe Markdown resu
   assert.doesNotMatch(result.html, /href="javascript:/);
   assert.match(result.html, /&lt;script&gt;/);
   assert.match(result.html, /citeturn0search0/);
+  assert.equal(detailText([result]), `[Web results; role=web_result]\n${webResult}`);
   assert.equal(detail.inspectorSections.some((section) => section.type === 'code_mode_source'
     && section.title === 'Associated result'), true);
   const eventRefs = detail.inspectorSections.find((section) => section.type === 'event_refs');

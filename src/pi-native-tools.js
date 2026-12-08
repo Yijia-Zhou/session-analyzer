@@ -1,5 +1,7 @@
 'use strict';
 
+const { setDetailReadback, NO_FINAL_NEWLINE } = require('./shared/detail-readback');
+
 const object = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const text = (value) => typeof value === 'string';
 // pi 1.4.0 edit emits createTwoFilesPatch(path, path, ..., FILE_HEADERS_ONLY).
@@ -35,12 +37,13 @@ function nativeEditPatch(value, path) {
     let precedingPrefix = '';
     while (cursor < lines.length && !lines[cursor].startsWith('@@')) {
       const line = lines[cursor++];
-      if (line === '\\ No newline at end of file') {
+      if (line === NO_FINAL_NEWLINE) {
         // The marker belongs to the preceding data line's side(s), and means
         // no later data line may consume that side. It is not a free comment.
         if (!precedingPrefix) return null;
         if (precedingPrefix !== '+') oldEnded = true;
         if (precedingPrefix !== '-') newEnded = true;
+        setDetailReadback(hunk.lines.at(-1), { noFinalNewline: true });
         precedingPrefix = '';
         continue;
       }

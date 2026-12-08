@@ -2,7 +2,7 @@
 
 const MarkdownIt = require('markdown-it');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
-const { sanitizeLogicalDetailValue } = require('./shared/logical-detail-sanitizer');
+const { sanitizeLogicalDetailValue, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
 const { openCodeRawRef, sanitizeOpenCodeValue: safe } = require('./opencode-logical');
 
 const markdown = new MarkdownIt({ html: false, linkify: true });
@@ -11,7 +11,8 @@ const notice = (text, purpose = 'context') => ({ type: 'notice', purpose, level:
 const CONTENT_LIMIT = 100_000;
 function contentSections(text) {
   const value = String(text || '');
-  return [{ type: 'markdown', purpose: 'content', html: markdown.render(value.slice(0, CONTENT_LIMIT)) },
+  const source = value.slice(0, CONTENT_LIMIT);
+  return [withMarkdownSource({ type: 'markdown', purpose: 'content', html: markdown.render(source) }, value),
     ...(value.length > CONTENT_LIMIT ? [notice('Content after the first 100,000 characters is omitted from this detail. Use Raw for the complete captured record.', 'content')] : [])];
 }
 const json = (title, value, purpose = 'context') => ({ type: 'json', purpose, title, value: safe(value) });
