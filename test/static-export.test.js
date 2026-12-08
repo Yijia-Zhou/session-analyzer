@@ -29,7 +29,8 @@ test('CLI distinguishes frozen source paths, explicit scope and output options',
   assert.deepEqual(options.locales, ['zh-CN']);
   assert.equal(options.raw, false);
   assert.equal(options.force, true);
-  assert.throws(() => parseStaticExportArgs([...values, '--overlay', './overlay']), /Unknown option/);
+  assert.equal(parseStaticExportArgs([...values, '--overlay', './overlay']).overlay, './overlay');
+  assert.throws(() => parseStaticExportArgs([...values, '--overlay']), /Missing value/);
   assert.throws(() => parseStaticExportArgs([...values, '--max-file-bytes', String(HARD_FILE_BYTES + 1)]), /positive integer/);
 });
 

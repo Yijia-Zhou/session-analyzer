@@ -24,6 +24,7 @@ const { sourceFile, staticReferenceFromEvent } = require('./shared/static-refere
 const { SUPPORTED_LOCALES } = require('./shared/i18n');
 const { readEventDetailForDelivery } = require('./shared/logical-detail-contract');
 const { createStaticAgentText, AGENT_TEXT_REVISION } = require('./static-agent-text');
+const { readStaticOverlay } = require('./static-overlay');
 
 const checkoutRoot = path.resolve(__dirname, '..');
 const publicRoot = path.join(checkoutRoot, 'public');
@@ -36,7 +37,7 @@ const imageRoute = /^\/api\/sessions\/([^/?#]+)\/events\/([^/?#]+)\/image-previe
 
 const help = `Usage: session-analyzer export-static --source codex --codex-home <path> --repo <recorded project root> --out <directory>
   [--project-path-semantics posix|windows] [--path-config <file>] [--locales en,zh-CN]
-  [--max-file-bytes <bytes>] [--no-raw] [--title <text>] [--force]
+  [--max-file-bytes <bytes>] [--no-raw] [--title <text>] [--force] [--overlay <dir>]
   [--agent-text [--agent-cases <JSON file>] [--package-url <URL> --package-sha256 <digest>]]
 
 Build the browser assets before exporting from a source checkout. Serve the result over HTTP.
@@ -47,7 +48,7 @@ function parseStaticExportArgs(argv) {
   const values = { '--source': 'source', '--codex-home': 'codexHome', '--repo': 'repo', '--out': 'out',
     '--project-path-semantics': 'projectPathSemantics', '--path-config': 'pathConfig', '--locales': 'locales',
     '--max-file-bytes': 'maxFileBytes', '--title': 'title', '--agent-cases': 'agentCases',
-    '--package-url': 'packageUrl', '--package-sha256': 'packageSha256' };
+    '--package-url': 'packageUrl', '--package-sha256': 'packageSha256', '--overlay': 'overlay' };
   const seen = new Set();
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -123,7 +124,7 @@ async function checkBrowserAssets() {
   }
 }
 
-async function copyBrowserAssets(writer, title) {
+async function copyBrowserAssets(writer, title, overlay) {
   async function copy(relative) {
     const filename = path.join(publicRoot, relative);
     const stat = await fs.stat(filename);
@@ -138,10 +139,18 @@ async function copyBrowserAssets(writer, title) {
         .replace(/<head>/i, `<head>\n    <meta name="${STATIC_EXPORT_MARKER}" content="1">`)
         .replace(/\b(src|href)="\/(?!\/)/g, '$1="./')
         .replace(/<title>[^<]*<\/title>/, () => `<title>${htmlTitle}</title>`);
+      if (overlay) contents = contents.replace('</head>', '<link rel="stylesheet" href="./assets/publisher-overlay.css">\n  </head>')
+        .replace('</body>', '  <script src="./assets/publisher-overlay.js"></script>\n  </body>');
     }
     await writer.write(relative, contents, 'browser', { data: false });
   }
   for (const relative of ['index.html', 'styles.css', 'favicon.ico', 'assets', 'vendor']) await copy(relative);
+  if (overlay) {
+    for (const extension of ['js', 'css']) {
+      const source = path.join(checkoutRoot, 'src', 'static-overlay-viewer.' + extension);
+      await writer.write('assets/publisher-overlay.' + extension, await fs.readFile(source), 'browser', { data: false });
+    }
+  }
 }
 
 async function withViewerSnapshot(service, visit) {
@@ -216,16 +225,16 @@ function omittedPatchLines(detail) {
   return omitted;
 }
 
-async function exportSession({ index, indexed, writer, config, sourceHome, catalog, serverRevision, rawLookup, agentText, children, sessionKey }) {
+async function exportSession({ index, indexed, writer, config, sourceHome, catalog, serverRevision, rawLookup, agentText, overlay, children, sessionKey }) {
   const session = await materializeSessionForIndex(index, indexed, { indexRevision: serverRevision });
   if (!session) throw new Error(`Unable to materialize indexed session ${indexed.id}.`);
   return withFrozenCodexSourceRows(index, session, (rawRows, readOptions) => exportMaterializedSession({
-    index, indexed, session, writer, config, sourceHome, catalog, serverRevision, rawLookup, rawRows, readOptions, agentText, children, sessionKey,
+    index, indexed, session, writer, config, sourceHome, catalog, serverRevision, rawLookup, rawRows, readOptions, agentText, overlay, children, sessionKey,
   }));
 }
 
 async function exportMaterializedSession({ index, indexed, session, writer, config, sourceHome, catalog,
-  serverRevision, rawLookup, rawRows, readOptions, agentText, children, sessionKey }) {
+  serverRevision, rawLookup, rawRows, readOptions, agentText, overlay, children, sessionKey }) {
   const query = queryForIndex(index);
   const prefix = `s/${sessionKey}`;
   catalog.sessions[session.id] = prefix;
@@ -301,8 +310,10 @@ async function exportMaterializedSession({ index, indexed, session, writer, conf
         }
         details.set(JSON.stringify([layer, dto.id]), entry);
         if (defaultLocale && layer !== 'raw') {
+          overlay?.visit(indexed, dto, entry.default, reference, row.query);
           if (agentEvents) agentEvents.set(dto.id, { id: dto.id, timestamp: dto.timestamp, kind: dto.kind, layer, ref: reference,
-            parts: historyReadTextParts(dto, entry.default, agentText.countJsonSection), detailUnavailable: Boolean(entry.defaultError) });
+            parts: historyReadTextParts(dto, entry.default, agentText.countJsonSection), detailUnavailable: Boolean(entry.defaultError),
+            ...(overlay && { overlay: overlay.forEvent(session.id, dto.id) }) });
           const relation = turnLineageForIndex(index, session.id, dto.id, serverRevision);
           for (const kind of ['parent', 'root']) {
             // All exported owners and destinations receive full Detail and source
@@ -350,7 +361,7 @@ async function exportMaterializedSession({ index, indexed, session, writer, conf
   return eventCount;
 }
 
-function reportFor(writer, sessionCount, eventCount, diagnosticCounts, dataVersion, agentText) {
+function reportFor(writer, sessionCount, eventCount, diagnosticCounts, dataVersion, agentText, overlay) {
   const entries = [...writer.entries.values()];
   const largestFiles = [...entries].sort((left, right) => right.bytes - left.bytes || compareText(left.path, right.path)).slice(0, 10)
     .map(({ path, bytes }) => ({ path, bytes }));
@@ -365,7 +376,7 @@ function reportFor(writer, sessionCount, eventCount, diagnosticCounts, dataVersi
       totalBytes += bytes;
     }
     report = { format: EXPORT_FORMAT, dataVersion, sessionCount, eventCount, fileCount: files.length, totalBytes, categories,
-      largestFiles, diagnosticCounts, warnings: writer.warnings, ...(agentText && { agentText }) };
+      largestFiles, diagnosticCounts, warnings: writer.warnings, ...(agentText && { agentText }), ...(overlay && { overlay }) };
     const bytes = Buffer.byteLength(stableJson(report));
     if (bytes === reportBytes) return report;
     reportBytes = bytes;
@@ -379,11 +390,13 @@ function exportStaticSite(input) {
 async function exportFrozenSite(input) {
   const options = validateOptions({ ...defaults, ...input });
   const cases = await readAgentCases(options.agentCases);
+  const overlay = await readStaticOverlay(options.overlay);
   const packageInfo = options.packageUrl ? { url: options.packageUrl, sha256: options.packageSha256 } : undefined;
   const sourceConfigs = options.pathConfig ? await loadPathConfig(options.pathConfig) : undefined;
   const sourceHome = path.resolve(sourceConfigs?.codex?.home || options.codexHome);
+  const protectedInputs = [sourceHome, options.codexHome, ...(options.overlay ? [options.overlay] : [])];
   const output = await checkOutputDirectory(options.out, { force: options.force, repoRoot: checkoutRoot,
-    sourceHomes: [sourceHome, options.codexHome] });
+    sourceHomes: protectedInputs });
   await checkBrowserAssets();
   const inputDigest = await inputFingerprint(sourceHome);
   const project = projectSelection(options.repo, undefined, options.projectPathSemantics);
@@ -393,7 +406,8 @@ async function exportFrozenSite(input) {
   const dataVersion = sha256(stableJson({ format: EXPORT_FORMAT, packageVersion, dataRevision: DATA_REVISION,
     inputDigest, project: project.path, projectKey: project.key,
     portableRules, locales: options.locales, raw: options.raw, maxFileBytes: options.maxFileBytes, title: options.title,
-    ...(options.agentText && { agentText: { version: AGENT_TEXT_REVISION, textRevision: HISTORY_DETAIL_TEXT_REVISION, cases, packageInfo } }) }));
+    ...(options.agentText && { agentText: { version: AGENT_TEXT_REVISION, textRevision: HISTORY_DETAIL_TEXT_REVISION, cases, packageInfo } }),
+    ...(overlay && { overlay: overlay.fingerprint }) }));
   const dataRoot = `data/${dataVersion}`;
   const service = await createHistoryService({ ...options, sourceConfigs, pathConfig: undefined });
   let stage;
@@ -420,7 +434,8 @@ async function exportFrozenSite(input) {
         children.get(parent).push(session.id);
       }
       const config = { schemaVersion: 1, dataVersion, locales: options.locales, defaultLocale: options.locales[0], title: options.title,
-        capabilities: { raw: options.raw, overlay: false, agentText: options.agentText }, projectSearchTextMode: projectSearchTextMode(index) };
+        capabilities: { raw: options.raw, overlay: Boolean(overlay), agentText: options.agentText }, projectSearchTextMode: projectSearchTextMode(index),
+        ...(overlay && { overlay: 'overlay/index.json' }) };
       const rawLookup = legacyRawLookupCapabilityForIndex(index).status !== 'unavailable';
       const catalog = { sessions: dictionaries(), logicalEventCounts: dictionaries(), legacyRefSessions: dictionaries(),
         legacyRawFiles: dictionaries(), detailFailures: dictionaries() };
@@ -428,8 +443,8 @@ async function exportFrozenSite(input) {
       stage = await fs.mkdtemp(path.join(path.dirname(output.target), '.sa-export-'));
       const writer = createStaticWriter(stage, dataRoot, options.maxFileBytes);
       const agentText = options.agentText ? createStaticAgentText({ writer, dataVersion, maxFileBytes: options.maxFileBytes,
-        title: options.title, packageInfo, cases, project, projectPathRules: portableRules, sessionKeys }) : null;
-      await copyBrowserAssets(writer, options.title);
+        title: options.title, packageInfo, cases, project, projectPathRules: portableRules, sessionKeys, publisherOverlay: Boolean(overlay) }) : null;
+      await copyBrowserAssets(writer, options.title, overlay);
       await writer.json('static-config.json', config, 'config', { data: false });
       let eventCount = 0;
       await withViewerSnapshot(service, async (get) => {
@@ -445,21 +460,22 @@ async function exportFrozenSite(input) {
         for (const layer of layers) projectFiles[layer] = (await get('/api/file-suggestions', { layer })).files;
         await writer.json('project-files.json', projectFiles, 'index');
         for (const indexed of sessions) eventCount += await exportSession({ index, indexed, writer, config,
-          sourceHome, catalog, serverRevision, rawLookup, agentText, children: children.get(indexed.id) || [], sessionKey: sessionKeys.get(indexed.id) });
+          sourceHome, catalog, serverRevision, rawLookup, agentText, overlay, children: children.get(indexed.id) || [], sessionKey: sessionKeys.get(indexed.id) });
       });
+      const overlayStatistics = await overlay?.write(writer, dataVersion, index.sessionsById);
       const textStatistics = await agentText?.finish();
       await writer.json('catalog.json', catalog, 'index');
       const files = [...writer.entries.values()].filter((entry) => entry.path.startsWith(`${dataRoot}/`))
         .sort((left, right) => compareText(left.path, right.path))
         .map(({ path, bytes, sha256 }) => ({ path: path.slice(dataRoot.length + 1), bytes, sha256 }));
       await writer.json('manifest.json', { schemaVersion: 1, dataVersion, files }, 'manifest');
-      const report = reportFor(writer, index.sessions.length, eventCount, diagnostics.counts, dataVersion, textStatistics);
+      const report = reportFor(writer, index.sessions.length, eventCount, diagnostics.counts, dataVersion, textStatistics, overlayStatistics);
       await writer.json('export-report.json', report, 'report', { data: false });
       return report;
     });
     if (await inputFingerprint(sourceHome) !== inputDigest) throw new Error('Frozen source changed during export.');
     const currentOutput = await checkOutputDirectory(options.out, { force: options.force, repoRoot: checkoutRoot,
-      sourceHomes: [sourceHome, options.codexHome] });
+      sourceHomes: protectedInputs });
     if (currentOutput.target !== output.target || currentOutput.exists !== output.exists) throw new Error('Output changed during export.');
     await installOutput(stage, output);
     stage = undefined;

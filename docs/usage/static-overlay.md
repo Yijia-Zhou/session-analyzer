@@ -1,0 +1,72 @@
+# Publisher overlays / 发布方叠加层
+
+Build the browser assets when working from source. Pass a directory containing either or both of `annotations.json` and `translations.json`. The directory can be empty. Each supplied file must be ordinary UTF-8 JSON. Other files, subdirectories and file symlinks are rejected. / 从源码使用时先构建浏览器资产。向命令提供包含 `annotations.json`、`translations.json` 或两者的目录，也可用空目录。提供的文件须为普通 UTF-8 JSON。其他文件、子目录和文件符号链接会导致导出失败。
+
+```powershell
+npm run build
+node server.js export-static --source codex --codex-home $codexHome --repo $recordedRoot --project-path-semantics posix --out $site --overlay $overlayDir --agent-text
+```
+
+Set `$recordedRoot` to the root from the transcript and select its recorded path semantics. Use `--agent-cases` for named case groups. Export makes the supplied overlay public alongside the viewer. / 将 `$recordedRoot` 设为转录中的项目根并选择对应的路径语义。可用 `--agent-cases` 设置具名案例分组。导出后，所提供的叠加层随查看器一起公开。
+
+## Annotation file / 注释文件
+
+```json
+{
+  "schemaVersion": 1,
+  "annotations": [{
+    "sessionId": "synthetic-session",
+    "eventId": "synthetic-event",
+    "kind": "turning-point",
+    "title": { "zh": "确认约束", "en": "Confirm the constraint" },
+    "note": { "zh": "**测试**覆盖了回归。", "en": "The **test** covers the regression." },
+    "author": "Synthetic reviewer",
+    "date": "2026-12-07",
+    "status": "reviewed"
+  }]
+}
+```
+
+The target must be a Main or Protocol Logical Event in the selected project. `kind` accepts `turning-point`, `dead-end`, `verification` and `retraction`. Both languages are required. Multiple annotations for an event retain input order. `status` accepts `draft` or `reviewed`. Each draft adds an `OVERLAY_DRAFT_ANNOTATION` warning to the report. / 目标须为选定项目的 Main 或 Protocol 逻辑事件。`kind` 可取 `turning-point`、`dead-end`、`verification`、`retraction`。中英文均必填。同一事件的多条注释按输入顺序显示。`status` 可取 `draft` 或 `reviewed`。每条草稿会在报告中产生一条 `OVERLAY_DRAFT_ANNOTATION` 警告。
+
+## Translation file / 译文文件
+
+```json
+{
+  "schemaVersion": 1,
+  "translations": [{
+    "sourceSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "occurrences": [{ "sessionId": "synthetic-session", "eventId": "synthetic-event" }],
+    "sourceLanguage": "zh",
+    "targetLanguage": "en",
+    "text": "Synthetic translation.",
+    "provenance": "machine",
+    "model": "Synthetic model",
+    "date": "2026-12-07",
+    "reviewer": null
+  }]
+}
+```
+
+Replace the example hash and IDs. Use a single entry for multiple occurrences of the same source. Each target must be a `user_message` or `assistant_message` and can have one translation. `provenance` accepts `machine` or `human`. Machine translation requires `model`. Supply a nonempty `reviewer` to record human review. / 替换示例哈希与 ID。同文多处出现可共用一条译文。目标须为 `user_message` 或 `assistant_message`，每个目标只能有一条译文。`provenance` 可取 `machine` 或 `human`。机器翻译须提供 `model`。填写审校人 `reviewer` 表示经过人工审校。
+
+### Computing the source digest / 计算原文摘要
+
+Hash the UTF-8 bytes of the bounded Markdown source from the shared History `message` projection. The section label, text-block indentation and control-character escapes are outside the digest. CRLF, lone CR, LF, spaces, and the presence or absence of a final newline count as recorded. For the normal Codex `Message` section, request the English History projection and remove exactly the first `[Message]\n` label from the decoded JSON string. For messages requiring paging, concatenate the decoded parts by their offsets before removing the label. / 对共享历史 `message` 投影中有界 Markdown 原文的 UTF-8 字节计算哈希。区段标签、文本块缩进和控制字符转义不计入。CRLF、单独 CR、LF、空格以及末尾有无换行均按原文计入。对于普通 Codex `Message` 区段，读取英文投影并仅删除解码后字符串开头的 `[Message]\n` 标签。需分页时，按 offset 拼接解码后的片段，再删除标签。
+
+For a single complete Codex message, pipe the History JSON to Node as below. Replace `REF` with an event reference from that local History service. The script requires a complete single-page message and fails on a different section shape. / 对可以一页完整读取的 Codex 消息，可将 History JSON 按下例交给 Node。将 `REF` 换为该本地服务返回的事件引用。脚本只接受完整的单页消息，遇到其他区段格式会报错。
+
+```sh
+node server.js history read --ref 'REF' --parts message --text-format text --presentation full --length 100000 --max-bytes 1048576 |
+  node -e 'const fs = require("node:fs"); const crypto = require("node:crypto"); const result = JSON.parse(fs.readFileSync(0, "utf8")); const p = result.items?.[0]?.parts?.find(p => p.part === "message"); const prefix = "[Message]\n"; if (!p?.available || p.offset !== 0 || p.nextOffset !== null || !p.text.startsWith(prefix)) throw Error("Read a complete English Codex Message section"); console.log(crypto.createHash("sha256").update(p.text.slice(prefix.length), "utf8").digest("hex"));'
+```
+
+## Export, reading and automation / 导出、阅读与自动化
+
+A failed export lists schema and reference problems together, including stale digests and duplicate occurrences. The report's `overlay` object records annotation totals by kind, translation rows, translated events, and draft warnings. / 失败的导出会汇总格式和引用问题，包括哈希不符和出现位置重复。报告的 `overlay` 对象统计各类注释、译文条目、译文覆盖的事件和草稿警告。
+
+The panel lists annotations in the interface language. Translations appear under their event and disclose the source and review information. **Include translations** adds a translation-matches section to the active session or project search. Original search counts continue to refer to the transcript. Each result links to its event. / 注释面板按界面语言显示。事件下方可展开译文，查看翻译出处与审校信息。选择**包含译文**后，当前会话或项目搜索会多出译文命中区。原有搜索计数仍指日志中的命中。每条结果链接到对应事件。
+
+On an overlay site, `sessionAnalyzer.getAnnotations()` lists all annotations. Pass `{sessionId}` to restrict the list or `{sessionId, eventId}` for a single event. `sessionAnalyzer.getTranslation({sessionId, eventId})` returns the translation and provenance, or `null` when absent. A missing overlay dataset produces `OVERLAY_UNAVAILABLE` on these methods while the base viewer and its APIs remain available. / 在叠加层站点中，`sessionAnalyzer.getAnnotations()` 列出全部注释，可传 `{sessionId}` 限制到会话，或传 `{sessionId, eventId}` 查看单个事件。`sessionAnalyzer.getTranslation({sessionId, eventId})` 返回译文及出处，无译文时返回 `null`。叠加层数据无法加载时，这两个方法返回 `OVERLAY_UNAVAILABLE`，基础查看器和它的 API 仍可用。
+
+With `--agent-text`, text blocks place publisher additions in an explicitly labeled subsection. `llms.txt` indexes turning points by case or by Session and links to both surfaces. Local `history read` reads the source transcript. / 启用 `--agent-text` 时，文本块将发布方附加内容放入有明确标识的小节。`llms.txt` 按案例或会话索引转折点，并链接两个入口。本地 `history read` 读取来源日志。

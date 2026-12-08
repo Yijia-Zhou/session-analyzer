@@ -23,7 +23,7 @@ const { projectPathContains, sameProjectPath } = require('./shared/project-path'
 const { performance } = require('node:perf_hooks');
 const { isDeepStrictEqual } = require('node:util');
 const crypto = require('node:crypto');
-const MarkdownIt = require('markdown-it');
+const { codexMarkdownRenderer } = require('./shared/codex-markdown');
 const { SHELL_EXTERNAL_COMMAND_WORDS } = require('./shared/command-highlighting');
 const { setDetailReadback, copyDetailReadback, NO_FINAL_NEWLINE } = require('./shared/detail-readback');
 const {
@@ -223,7 +223,6 @@ const FULL_RESET_TIME_FORMATTER = new Intl.DateTimeFormat('en-US', {
 const resetTimeCache = new Map();
 const codexHydrationCoordinators = new WeakMap();
 
-let markdownRenderer = null;
 let gb18030ReverseMap = null;
 
 function fsPathFlavor(input) {
@@ -946,21 +945,10 @@ function sameSourceStat(left, right) {
     && left.mtimeMs === right.mtimeMs);
 }
 
-function ensureMarkdownRenderer() {
-  if (markdownRenderer) return markdownRenderer;
-  markdownRenderer = new MarkdownIt({
-    html: false,
-    linkify: true,
-    breaks: true,
-  });
-  markdownRenderer.validateLink = (link) => /^(https?:|mailto:)/i.test(String(link || ''));
-  return markdownRenderer;
-}
-
 function renderMarkdownToHtml(text) {
   const source = String(text || '').trim();
   if (!source) return '';
-  return ensureMarkdownRenderer().render(source);
+  return codexMarkdownRenderer().render(source);
 }
 
 function uniqueNonEmpty(values) {
