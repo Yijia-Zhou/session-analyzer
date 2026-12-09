@@ -1,6 +1,6 @@
 'use strict';
 
-const MarkdownIt = require('markdown-it');
+const { createTranscriptMarkdownRenderer } = require('./shared/transcript-markdown');
 const { nativePatchSections } = require('./pi-native-tools');
 const { recordedConfiguration, recordedStateSections } = require('./pi-recorded-state');
 const { readableRecordedStateSections, nativeToolReadingSections } = require('./pi-reading-presentation');
@@ -9,7 +9,7 @@ const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { sanitizeLogicalDetailValue, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
 const { nestedCallSections } = require('./pi-nested-calls');
 const { piRawRef, sanitizePiValue: safe } = require('./pi-logical');
-const markdown = new MarkdownIt({ html: false, linkify: true });
+const markdown = createTranscriptMarkdownRenderer();
 // Budget each presentation section before the shared contract validates it.
 // Leave identity/Raw references intact; the physical record is never clipped.
 const DETAIL_STRUCTURE_LIMITS = Object.freeze({

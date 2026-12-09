@@ -1,11 +1,11 @@
 'use strict';
 
-const MarkdownIt = require('markdown-it');
+const { createTranscriptMarkdownRenderer } = require('./transcript-markdown');
 let renderer;
 
 function codexMarkdownRenderer() {
   if (!renderer) {
-    renderer = new MarkdownIt({ html: false, linkify: true, breaks: true });
+    renderer = createTranscriptMarkdownRenderer({ breaks: true });
     renderer.validateLink = (link) => /^(https?:|mailto:)/i.test(String(link || ''));
   }
   return renderer;

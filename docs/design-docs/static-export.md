@@ -42,6 +42,8 @@ A Codex diff preview has a shared 2,000-line display budget. Detail retains the 
 
 The export uses existing log renderers and their escaping. Generated paths are derived from safe keys and verified before use. `--no-raw` suppresses the Raw payload routes and files while leaving display and search projections public. / 导出重用现有渲染及转义，使用安全生成键并检查静态路径。`--no-raw` 关闭原始载荷路由和文件，仍公开显示及检索投影。
 
+Detail HTML and publisher Markdown nodes are written during export. The shared transcript renderer disables fuzzy domain matching, so a filename such as `SPEC.md` stays text. Changes to that renderer that affect the exported HTML or nodes require a new data producer revision and a fresh export for existing sites. / 详情 HTML 和发布方 Markdown 节点在导出时写入。共用的日志渲染器关闭域名模糊匹配，因此 `SPEC.md` 这类文件名保留为文本。若渲染器改动影响导出的 HTML 或节点，需提升数据产出修订号，并重新导出现有站点。
+
 ## Text surface / 文本入口
 
 `--agent-text` sets `capabilities.agentText` and adds root-level `llms.txt`, `agents/index.json` and `agents/sessions/<safe-session-key>/<part>.md`. The text index stores the same `dataVersion` as the viewer, Session identity and relationship metadata, and each block's path, event count, first and last event IDs and anchors, UTF-8 byte count and SHA-256. For a small `--max-file-bytes`, the index can use the shared metadata pointer with site-relative fragments under `agents/meta/`. The flag, normalized case mapping and package metadata enter the version digest when present. / `--agent-text` 声明 `capabilities.agentText`，在站点根下生成 `llms.txt`、`agents/index.json` 与 `agents/sessions/<安全会话键>/<块编号>.md`。文本索引保存与查看器相同的 `dataVersion`、会话关系，以及各块的路径、事件数、首末事件 ID 和锚点、UTF-8 字节数及 SHA-256。设置较小的 `--max-file-bytes` 时，索引可用共享元数据指针引用 `agents/meta/` 下相对站点根的分片。文本开关、归一化后的案例映射和包信息在启用时参与版本计算。

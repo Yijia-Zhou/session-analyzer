@@ -7,7 +7,7 @@ const { createSourceDiagnostics } = require('./source-diagnostics');
 const path = require('node:path');
 const fsp = require('node:fs/promises');
 const { isDeepStrictEqual } = require('node:util');
-const MarkdownIt = require('markdown-it');
+const { createTranscriptMarkdownRenderer } = require('./shared/transcript-markdown');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { sanitizeLogicalDetailValue } = require('./shared/logical-detail-sanitizer');
 const { isPathInsideOrSame, resolveFsPath } = require('./shared/fs-path');
@@ -4253,11 +4253,7 @@ const deepSeekAdapter = {
   materializedPrivateFields: ['_forkSegmentsByRawId'],
 };
 
-const markdownRenderer = new MarkdownIt({
-  html: false,
-  linkify: true,
-  breaks: false,
-});
+const markdownRenderer = createTranscriptMarkdownRenderer();
 
 function renderMarkdownToHtml(text) {
   return markdownRenderer.render(String(text || ''));

@@ -1,11 +1,11 @@
 'use strict';
 
-const MarkdownIt = require('markdown-it');
+const { createTranscriptMarkdownRenderer } = require('./shared/transcript-markdown');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { sanitizeLogicalDetailValue, redactEmbeddedDataUrls, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
 const { qoderRawRef, sanitizeQoderValue: safe } = require('./qoder-logical');
 const { qoderImageSection } = require('./qoder-images');
-const markdown = new MarkdownIt({ html: false, linkify: true });
+const markdown = createTranscriptMarkdownRenderer();
 const text = (value) => typeof value === 'string' ? value : '';
 const object = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const display = (value) => sanitizeLogicalDetailValue(text(value), { maxStringChars: 32_000 });

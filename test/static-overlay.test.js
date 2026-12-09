@@ -22,12 +22,12 @@ function loadFrom(out) {
 
 const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'));
 
-test('omitting --overlay preserves the full frozen tree from the accepted #134 export', async (t) => {
+test('the plain export matches the frozen tree for the current data revision', async (t) => {
   const { directory, codexHome, repo } = await createStaticExportFixture();
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const out = path.join(directory, 'site');
   await exportStaticSite({ source: 'codex', codexHome, repo, projectPathSemantics: 'posix', agentText: true, out });
-  assert.equal(sha256(JSON.stringify(await readTree(out))), 'ee99218c1d1eee5a84ccb280549420bd186164392afe07f13846c6579a9e957b');
+  assert.equal(sha256(JSON.stringify(await readTree(out))), 'cf11d839f4dd7cff49ecfb8c96a27a1813bb0b90b4c3ec6f696496c713ad77cf');
 });
 
 test('publisher additions preserve exact source hashing, project search and text evidence', async (t) => {
@@ -62,7 +62,9 @@ test('publisher additions preserve exact source hashing, project search and text
     events.map(({ user_message }) => user_message));
   const viewerPath = '/api/sessions/' + events[0].user_message.sessionId + '/events/'
     + encodeURIComponent(events[0].user_message.eventId) + '/detail';
-  assert.deepEqual(await site.request(viewerPath), await base.request(viewerPath));
+  const detail = await site.request(viewerPath);
+  assert.deepEqual(detail, await base.request(viewerPath));
+  assert.match(detail.timelineSections.find(({ type }) => type === 'markdown').html, /<p>Open SPEC\.md\.<\/p>/u);
   const index = await readJson(path.join(out, 'agents/index.json'));
   const blocks = await Promise.all(index.blocks.map(async ({ path: name }) => fs.readFile(path.join(out, name), 'utf8')));
   const body = blocks.find((block) => block.includes('- Event ID: `' + events[0].user_message.eventId + '`'));

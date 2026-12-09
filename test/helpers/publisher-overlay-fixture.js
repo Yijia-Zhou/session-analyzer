@@ -15,9 +15,9 @@ async function createPublisherOverlayFixture(t) {
   const overlay = path.join(directory, 'publisher-data');
   const repo = '/synthetic/overlay';
   const sessionIds = ['00000000-0021-4000-8000-000000000000', '00000000-0022-4000-8000-000000000000'];
-  const userSource = '  原始问题 \\(x\\)\r\n```text\r单独的回车\n```\n<tag> literal  \n';
+  const userSource = '  原始问题 \\(x\\)\r\n```text\r单独的回车\n```\n<tag> literal\n\nOpen SPEC.md.  \n';
   const assistantSource = '  回答 \\[x\\]\n```js\nanswer()\n```  \n';
-  const translationText = 'Synthetic translation-only needle \\(x\\)\n```text\n译文\n```\n<script>literal</script>\n![remote image](https://example.test/never-loaded.png)';
+  const translationText = 'Synthetic translation-only needle \\(x\\)\n```text\n译文\n```\n<script>literal</script>\n![remote image](https://example.test/never-loaded.png)\n\nRun verify.py. [Source](https://example.test/spec)';
   const day = path.join(codexHome, 'sessions', '2026', '01', '03');
   await fs.mkdir(day, { recursive: true });
   await fs.mkdir(overlay);
@@ -57,7 +57,7 @@ async function createPublisherOverlayFixture(t) {
   const annotations = kinds.map((kind, index) => ({
     ...(index < 3 ? events[0].user_message : events[1].assistant_message),
     kind, title: { en: 'Synthetic ' + kind, zh: '合成注释 ' + (index + 1) },
-    note: { en: 'Publisher **note** <script>literal</script>' + (index === 0 ? '\n\n' + nestedMarkdown : ''), zh: '发布方 **说明** \\(x\\)' },
+    note: { en: 'Publisher **note** <script>literal</script>' + (index === 0 ? '\n\nOpen AGENTS.md.\n\n' + nestedMarkdown : ''), zh: '发布方 **说明** \\(x\\)' },
     author: 'Synthetic reviewer', date: '2026-12-07', status: index === 0 ? 'draft' : 'reviewed',
   }));
   const translations = [
