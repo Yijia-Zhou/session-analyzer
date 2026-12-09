@@ -61,12 +61,34 @@ node server.js history read --ref 'REF' --parts message --text-format text --pre
   node -e 'const fs = require("node:fs"); const crypto = require("node:crypto"); const result = JSON.parse(fs.readFileSync(0, "utf8")); const p = result.items?.[0]?.parts?.find(p => p.part === "message"); const prefix = "[Message]\n"; if (!p?.available || p.offset !== 0 || p.nextOffset !== null || !p.text.startsWith(prefix)) throw Error("Read a complete English Codex Message section"); console.log(crypto.createHash("sha256").update(p.text.slice(prefix.length), "utf8").digest("hex"));'
 ```
 
+In Windows PowerShell 5.1, decode the native command's output as UTF-8 and parse it in PowerShell. This keeps any CR, LF and trailing spaces in the decoded message. / 在 Windows PowerShell 5.1 中，用 UTF-8 解码原生命令输出，再在 PowerShell 内解析。解码后的消息会保留原有的 CR、LF 和尾部空格。
+
+```powershell
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$json = node server.js history read --ref 'REF' --parts message --text-format text --presentation full --length 100000 --max-bytes 1048576
+if ($LASTEXITCODE -ne 0) { throw 'History read failed' }
+$read = ($json -join "`n") | ConvertFrom-Json
+$part = $read.items[0].parts | Where-Object { $_.part -eq 'message' }
+$prefix = "[Message]`n"
+if (-not $part.available -or $part.offset -ne 0 -or $null -ne $part.nextOffset -or
+    -not $part.text.StartsWith($prefix, [StringComparison]::Ordinal)) {
+    throw 'Read a complete English Codex Message section'
+}
+$sha = [Security.Cryptography.SHA256]::Create()
+try {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($part.text.Substring($prefix.Length))
+    [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+} finally {
+    $sha.Dispose()
+}
+```
+
 ## Export, reading and automation / 导出、阅读与自动化
 
-A failed export lists schema and reference problems together, including stale digests and duplicate occurrences. The report's `overlay` object records annotation totals by kind, translation rows, translated events, and draft warnings. / 失败的导出会汇总格式和引用问题，包括哈希不符和出现位置重复。报告的 `overlay` 对象统计各类注释、译文条目、译文覆盖的事件和草稿警告。
+The exporter reports all format errors, including duplicate occurrences, before indexing the transcript. For valid input files, it reports reference errors and stale digests together after checking the events. The report's `overlay` object records annotation totals by kind, translation rows, translated events, and draft warnings. / 导出器在建立日志索引前汇总格式问题，包括出现位置重复。输入格式有效时，导出器核对事件后汇总引用问题及哈希不符。报告的 `overlay` 对象统计各类注释、译文条目、译文覆盖的事件和草稿警告。
 
-The panel lists annotations in the interface language. Translations appear under their event and disclose the source and review information. **Include translations** adds a translation-matches section to the active session or project search. Original search counts continue to refer to the transcript. Each result links to its event. / 注释面板按界面语言显示。事件下方可展开译文，查看翻译出处与审校信息。选择**包含译文**后，当前会话或项目搜索会多出译文命中区。原有搜索计数仍指日志中的命中。每条结果链接到对应事件。
+The panel lists annotations in the interface language. Click an event’s annotation badge to read its notes in the timeline. Translations appear under their event and disclose the source and review information. **Include translations** adds a translation-matches section to the active session or project search. Original search counts continue to refer to the transcript. Each result links to its event. / 注释面板按界面语言显示。在时间线点击事件的注释徽标可直接阅读对应注释。事件下方可展开译文，查看翻译出处与审校信息。选择**包含译文**后，当前会话或项目搜索会多出译文命中区。原有搜索计数仍指日志中的命中。每条结果链接到对应事件。
 
 On an overlay site, `sessionAnalyzer.getAnnotations()` lists all annotations. Pass `{sessionId}` to restrict the list or `{sessionId, eventId}` for a single event. `sessionAnalyzer.getTranslation({sessionId, eventId})` returns the translation and provenance, or `null` when absent. A missing overlay dataset produces `OVERLAY_UNAVAILABLE` on these methods while the base viewer and its APIs remain available. / 在叠加层站点中，`sessionAnalyzer.getAnnotations()` 列出全部注释，可传 `{sessionId}` 限制到会话，或传 `{sessionId, eventId}` 查看单个事件。`sessionAnalyzer.getTranslation({sessionId, eventId})` 返回译文及出处，无译文时返回 `null`。叠加层数据无法加载时，这两个方法返回 `OVERLAY_UNAVAILABLE`，基础查看器和它的 API 仍可用。
 
-With `--agent-text`, text blocks place publisher additions in an explicitly labeled subsection. `llms.txt` indexes turning points by case or by Session and links to both surfaces. Local `history read` reads the source transcript. / 启用 `--agent-text` 时，文本块将发布方附加内容放入有明确标识的小节。`llms.txt` 按案例或会话索引转折点，并链接两个入口。本地 `history read` 读取来源日志。
+With `--agent-text`, text blocks place publisher additions in an explicitly labeled subsection. `llms.txt` indexes turning points by case or by Session, marks drafts, and links to both surfaces. Local `history read` reads the source transcript. / 启用 `--agent-text` 时，文本块将发布方附加内容放入有明确标识的小节。`llms.txt` 按案例或会话索引转折点，标明草稿，并链接两个入口。本地 `history read` 读取来源日志。

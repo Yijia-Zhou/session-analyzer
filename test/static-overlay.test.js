@@ -6,6 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { test } = require('node:test');
+const { startHistoryServer } = require('../src/history-server');
 const { exportStaticSite } = require('../src/static-export');
 const { sha256 } = require('../src/static-export-files');
 const { createStaticExportFixture } = require('../scripts/static-export-fixture');
@@ -78,7 +79,7 @@ test('publisher additions preserve exact source hashing, project search and text
   assert.ok(body.includes('Machine translation / 机器翻译: synthetic model'));
   const llms = await fs.readFile(path.join(out, 'llms.txt'), 'utf8');
   assert.match(llms, /## Turning points \/ 转折点\n[\s\S]*### Synthetic case\n/u);
-  const [, blockPath, anchor, viewer] = llms.match(/\]\((agents\/sessions\/[^)#]+)#(event-[a-f0-9]+)\) · \[Viewer \/ 查看器\]\((index\.html#[^)]+)\)/u);
+  const [, blockPath, anchor, viewer] = llms.match(/\]\((agents\/sessions\/[^)#]+)#(event-[a-f0-9]+)\) \(draft \/ 草稿\) · \[Viewer \/ 查看器\]\((index\.html#[^)]+)\)/u);
   assert.ok((await fs.readFile(path.join(out, blockPath), 'utf8')).includes('id="' + anchor + '"'));
   const ref = new URL(viewer, 'https://example.test/subpath/').hash;
   const resolved = await site.request('/api/history/resolve?' + new URLSearchParams({ ref: new URLSearchParams(ref.slice(1)).get('ref') }));
@@ -98,32 +99,72 @@ test('publisher additions preserve exact source hashing, project search and text
   assert.match(await fs.readFile(path.join(uncased, 'llms.txt'), 'utf8'), /## Turning points[\s\S]+### [^\n]+\n\n- \[Synthetic turning-point/u);
 });
 
-test('invalid overlay aggregates shape, scope, type, duplicate and stale-hash problems and leaves no export', async (t) => {
+test('overlay preflight aggregates format errors before touching the transcript source', async (t) => {
   const fixture = await createPublisherOverlayFixture(t);
-  const { events, overlay, directory, codexHome, repo } = fixture;
+  const { events, overlay, directory, repo } = fixture;
   const out = path.join(directory, 'site');
-  const a = fixture.annotations[0];
-  const tr = fixture.translations[0];
-  const { author: _author, ...missingAuthor } = a;
-  const { model: _model, ...missingModel } = tr;
+  const { author: _author, ...missingAuthor } = fixture.annotations[0];
+  const { model: _model, ...missingModel } = fixture.translations[0];
   await fixture.writeOverlay({
-    annotations: [missingAuthor, { ...a, eventId: 'missing-event' }, { ...a, sessionId: 'missing-session' }],
-    translations: [
-      { ...missingModel, sourceSha256: '0'.repeat(64), occurrences: [events[0].user_message, events[0].warning] },
-      { ...tr, occurrences: [events[0].user_message] },
-    ],
+    annotations: [missingAuthor],
+    translations: [missingModel, { ...fixture.translations[0], occurrences: [events[0].user_message] }],
   });
   await fs.writeFile(path.join(overlay, 'unexpected.json'), '{}');
   const run = promisify(execFile);
-  await assert.rejects(run(process.execPath, ['server.js', 'export-static', '--source', 'codex', '--codex-home', codexHome,
-    '--repo', repo, '--project-path-semantics', 'posix', '--out', out, '--overlay', overlay]), (error) => {
+  await assert.rejects(run(process.execPath, ['server.js', 'export-static', '--source', 'codex',
+    '--codex-home', path.join(directory, 'missing-source'), '--repo', repo, '--project-path-semantics', 'posix',
+    '--out', out, '--overlay', overlay]), (error) => {
     assert.equal(error.code, 1);
-    for (const message of ['unexpected overlay entry', 'annotations[0].author', 'unknown Main or Protocol event',
-      'unknown session', 'translations[0].model', 'sourceSha256 mismatch', 'translation requires a message event',
+    assert.match(error.stderr, /Invalid publisher overlay format/u);
+    for (const message of ['unexpected overlay entry', 'annotations[0].author', 'translations[0].model',
       'duplicate translation for this occurrence']) assert.ok(error.stderr.includes(message), error.stderr);
+    assert.doesNotMatch(error.stderr, /missing-source|unknown session/u);
     return true;
   });
   await assert.rejects(fs.stat(out), { code: 'ENOENT' });
+});
+
+test('valid overlay structure can report all reference, type and stale-hash errors', async (t) => {
+  const fixture = await createPublisherOverlayFixture(t);
+  const { events, overlay, directory, options } = fixture;
+  const out = path.join(directory, 'site');
+  const annotation = fixture.annotations[0];
+  await fixture.writeOverlay({
+    annotations: [{ ...annotation, eventId: 'missing-event' }, { ...annotation, sessionId: 'missing-session' }],
+    translations: [{ ...fixture.translations[0], sourceSha256: '0'.repeat(64),
+      occurrences: [events[0].user_message, events[0].warning] }],
+  });
+  await assert.rejects(exportStaticSite({ ...options, overlay, out }), (error) => {
+    assert.match(error.message, /Invalid publisher overlay references/u);
+    for (const message of ['unknown Main or Protocol event', 'unknown session', 'sourceSha256 mismatch',
+      'translation requires a message event']) assert.ok(error.message.includes(message), error.message);
+    return true;
+  });
+  await assert.rejects(fs.stat(out), { code: 'ENOENT' });
+});
+
+test('documented source hash command preserves Unicode, CRLF and lone CR in the host shell', async (t) => {
+  const { options, directory, events, userSource } = await createPublisherOverlayFixture(t);
+  const server = await startHistoryServer({ ...options, port: 0 });
+  t.after(() => server.close());
+  const { items: [hit] } = await server.service.execute('search', {
+    query: '原始问题', kind: 'user_message', session: events[0].user_message.sessionId, presentation: 'full', limit: 1,
+  });
+  const sourceDoc = await fs.readFile(path.join(__dirname, '../docs/usage/static-overlay.md'), 'utf8');
+  const windows = process.platform === 'win32';
+  const language = windows ? 'powershell' : 'sh';
+  const snippets = [...sourceDoc.matchAll(/^\x60{3}(powershell|sh)\r?\n([\s\S]*?)^\x60{3}\r?$/gmu)];
+  const nativeSnippet = snippets.find(([, name, body]) => name === language && body.includes("history read --ref 'REF'"));
+  assert.ok(nativeSnippet);
+  const script = path.join(directory, windows ? 'digest.ps1' : 'digest.sh');
+  const preamble = windows ? '\uFEFF$ErrorActionPreference = "Stop"\n[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(936)\n' : '';
+  await fs.writeFile(script, preamble + nativeSnippet[2].replace("history read --ref 'REF'",
+    "history read --endpoint " + server.endpoint + " --ref '" + hit.ref + "'"), 'utf8');
+  const args = windows ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script] : [script];
+  const { stdout } = await promisify(execFile)(windows ? 'powershell.exe' : 'sh', args, {
+    cwd: path.join(__dirname, '..'), timeout: 30_000,
+  });
+  assert.equal(stdout.trim(), sha256(userSource));
 });
 
 test('overlay accepts an empty directory and rejects malformed data in either file', async (t) => {

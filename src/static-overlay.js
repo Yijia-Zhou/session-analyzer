@@ -7,7 +7,7 @@ const { historyMessageSource } = require('./history-presentation');
 const { compareText, sha256 } = require('./static-export-files');
 const { stableJson } = require('./shared/static-projection');
 
-const OVERLAY_REVISION = 1;
+const OVERLAY_REVISION = 2;
 const KINDS = ['turning-point', 'dead-end', 'verification', 'retraction'];
 const FILENAMES = ['annotations.json', 'translations.json'];
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -108,9 +108,9 @@ async function readEntries(directory, names, filename, key, issues) {
   return data[key].map((value, index) => ({ value, field: filename + '.' + key + '[' + index + ']' }));
 }
 
-function fail(issues) {
+function fail(stage, issues) {
   if (!issues.length) return;
-  throw new Error('Invalid publisher overlay (' + issues.length + ' issues)\n' + issues.map((issue) => '- ' + issue).join('\n'));
+  throw new Error('Invalid publisher overlay ' + stage + ' (' + issues.length + ' issues)\n' + issues.map((issue) => '- ' + issue).join('\n'));
 }
 
 // Serialize the same Markdown dialect as Codex using a small DOM vocabulary.
@@ -197,6 +197,8 @@ async function readStaticOverlay(directory) {
     }
   }
 
+  fail('format', issues);
+
   function visit(session, event, detail, ref, query) {
     const key = eventKey({ sessionId: session.id, eventId: event.id });
     if (!annotated.has(key) && !translated.has(key)) return;
@@ -208,6 +210,7 @@ async function readStaticOverlay(directory) {
   }
 
   function checkTargets(sessionIds) {
+    const issues = [];
     for (const target of [...annotationTargets, ...translationTargets]) {
       const { key, field, value } = target;
       const identity = ' (' + JSON.stringify(value.sessionId) + ', ' + JSON.stringify(value.eventId) + ')';
@@ -229,11 +232,10 @@ async function readStaticOverlay(directory) {
         issues.push(field + ': sourceSha256 mismatch' + identity + '; expected ' + event.digest);
       }
     }
-    fail(issues);
+    fail('references', issues);
   }
 
   function forEvent(sessionId, eventId) {
-    if (issues.length) return undefined;
     const key = eventKey({ sessionId, eventId });
     return { annotations: annotated.get(key), translation: translated.get(key) };
   }

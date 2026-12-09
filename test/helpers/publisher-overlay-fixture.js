@@ -58,7 +58,7 @@ async function createPublisherOverlayFixture(t) {
     ...(index < 3 ? events[0].user_message : events[1].assistant_message),
     kind, title: { en: 'Synthetic ' + kind, zh: '合成注释 ' + (index + 1) },
     note: { en: 'Publisher **note** <script>literal</script>' + (index === 0 ? '\n\n' + nestedMarkdown : ''), zh: '发布方 **说明** \\(x\\)' },
-    author: 'Synthetic reviewer', date: '2026-12-07', status: index === 1 ? 'draft' : 'reviewed',
+    author: 'Synthetic reviewer', date: '2026-12-07', status: index === 0 ? 'draft' : 'reviewed',
   }));
   const translations = [
     { sourceSha256: sha256(userSource), occurrences: events.map((session) => session.user_message),

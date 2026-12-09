@@ -47,7 +47,19 @@
 }
 
 .publisherAnnotationBadge {
+  cursor: pointer;
   white-space: nowrap;
+}
+
+.publisherAnnotationBadge::before {
+  content: attr(aria-label);
+}
+
+.publisherAnnotationDetails {
+  margin: .5rem .75rem;
+  padding: .55rem .75rem;
+  border-inline-start: 2px solid currentColor;
+  overflow-wrap: anywhere;
 }
 
 .publisherTranslation {

@@ -16,3 +16,7 @@ Compare the complete no-overlay fixture against the built #134 export. Exercise 
 ## Publisher acceptance with real overlay / 发布方真实叠加层验收
 
 The publisher will export the real overlay locally using the [publisher guide](../../usage/static-overlay.md). Record the commit, report counts and warnings, verification of each turning-point link, both viewer languages, translation credits and search, and a comparison of recorded text against History. / 发布方按[使用说明](../../usage/static-overlay.md)在本地导出真实叠加层。记录提交、报告统计和警告、转折点链接、查看器双语渲染、译文出处和搜索，并对照文本面日志部分与历史读取。
+
+The publisher accepted the real overlay on `4172813`. All 38 source hashes matched. The overlay added 34 annotations and translations to 57 events, with 91 publisher sections in the text surface and 14 turning points. The full plain export matched all 1,822 files in the previous export byte for byte. / 发布方在 `4172813` 上通过了真实叠加层验收。38 个原文哈希全部匹配，文本面为 34 条注释及覆盖 57 个事件的译文生成了 91 个发布方小节，转折点共 14 个。无叠加层导出的 1,822 个文件与前一版逐字节一致。
+
+Follow-up checks cover early rejection before source indexing, draft markers in the turning-point index, the documented source digest command on the host shell, and the event annotation disclosure. Browser checks also keep translation matches above expanded annotations on narrow screens and preserve word boundaries in translation excerpts. / 后续检查覆盖建立来源索引前拒绝无效格式、转折点索引的草稿标记、本机 shell 中的原文哈希示例及事件注释展开。浏览器还核对窄屏中的译文命中位于已展开的注释面板之前，以及译文摘录遵循词边界。

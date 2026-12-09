@@ -14,6 +14,7 @@
   const labels = {
     annotations: ['Publisher annotations', '发布方注释'],
     annotation: ['Annotation', '注释'],
+    annotationKind: ['Annotation kind', '注释类型'],
     allKinds: ['All annotation kinds', '全部注释类型'],
     noAnnotations: ['No matching publisher annotations', '没有符合条件的发布方注释'],
     include: ['Include translations', '包含译文'],
@@ -196,10 +197,10 @@
     }
   }
 
-  function annotationCard(annotation) {
+  function annotationCard(annotation, linked = true) {
     const row = makeElement('li', '', 'publisherAnnotation');
-    const title = makeElement('a', localized(annotation.title));
-    title.href = annotation.permalink;
+    const title = makeElement(linked ? 'a' : 'strong', localized(annotation.title));
+    if (linked) title.href = annotation.permalink;
     row.append(title,
       makeElement('p', [label(annotation.kind), annotation.sessionTitle || annotation.sessionId, label(annotation.status)].join(' · '), 'publisherOverlayMeta'));
     const note = makeElement('div', '', 'publisherOverlayMarkdown');
@@ -215,6 +216,25 @@
     select('#sourceDiagnostics').after(notice);
     new MutationObserver(() => { notice.textContent = label('unavailable'); })
       .observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+  }
+
+  const words = new Intl.Segmenter(undefined, { granularity: 'word' });
+
+  function matchExcerpt(source, hit) {
+    const hitEnd = hit.index + hit[0].length;
+    let start = Math.max(0, hit.index - 55);
+    let end = Math.min(source.length, hitEnd + 95);
+    const segments = words.segment(source);
+    const left = segments.containing(start);
+    if (left && left.index < start) {
+      const next = left.index + left.segment.length;
+      start = next <= hit.index ? next : left.index;
+    }
+    const right = segments.containing(end);
+    if (right && right.index < end) {
+      end = right.index >= hitEnd ? right.index : right.index + right.segment.length;
+    }
+    return (start > 0 ? '…' : '') + source.slice(start, end).trim() + (end < source.length ? '…' : '');
   }
 
   function connect({ annotations, byEvent, translationMatches }) {
@@ -257,11 +277,13 @@
     let previousSearch = '';
     let pendingRender = false;
     const expanded = new Set();
+    const openAnnotations = new Set();
+    let disclosureId = 0;
 
     function renderAnnotations() {
       const activeKind = filter.value;
       heading.textContent = label('annotations') + ' (' + annotations.length + ')';
-      filterText.textContent = label('allKinds');
+      filterText.textContent = label('annotationKind');
       filter.replaceChildren(...['', ...Object.keys(kinds)].map((kind) => {
         const option = makeElement('option', label(kind || 'allKinds'));
         option.value = kind;
@@ -269,7 +291,7 @@
       }));
       filter.value = activeKind;
       const matches = annotations.filter((annotation) => !activeKind || annotation.kind === activeKind);
-      annotationList.replaceChildren(...matches.slice(0, annotationLimit).map(annotationCard));
+      annotationList.replaceChildren(...matches.slice(0, annotationLimit).map((annotation) => annotationCard(annotation)));
       noAnnotations.textContent = label('noAnnotations');
       noAnnotations.hidden = matches.length > 0;
       moreAnnotations.textContent = label('more');
@@ -314,24 +336,66 @@
       return select('[aria-current="true"][data-session-id]', sessionList)?.dataset.sessionId || '';
     }
 
+    function renderAnnotationBadge(article, key, annotations, localeChanged) {
+      const header = select(':scope > .eventHeader', article);
+      let badge = header && select('.publisherAnnotationBadge', header);
+      let details = select(':scope > .publisherAnnotationDetails', article);
+      if (details && (details.dataset.key !== key || !header || !annotations?.length)) {
+        details.remove();
+        details = null;
+      }
+      if (!header || !annotations?.length) {
+        badge?.remove();
+        return;
+      }
+      if (badge && badge.dataset.key !== key) {
+        badge.remove();
+        badge = null;
+      }
+      if (!details) {
+        details = makeElement('div', '', 'publisherAnnotationDetails');
+        details.id = 'publisherAnnotationDetails-' + ++disclosureId;
+        details.dataset.key = key;
+        details.attachShadow({ mode: 'open' });
+        details.addEventListener('click', (event) => event.stopPropagation());
+        article.insertBefore(details, select(':scope > .publisherTranslation, :scope > .eventFooterActions', article));
+      }
+      if (!badge) {
+        badge = makeElement('button', '', 'chip publisherAnnotationBadge');
+        badge.type = 'button';
+        badge.dataset.key = key;
+        badge.addEventListener('click', (event) => {
+          event.stopPropagation();
+          if (openAnnotations.has(key)) openAnnotations.delete(key);
+          else openAnnotations.add(key);
+          renderAnnotationBadge(article, key, annotations, false);
+        });
+        header.append(badge);
+      }
+      const caption = label('annotation') + ' (' + annotations.length + ')';
+      badge.setAttribute('aria-label', caption);
+      badge.setAttribute('aria-controls', details.id);
+      const open = openAnnotations.has(key);
+      badge.setAttribute('aria-expanded', String(open));
+      details.hidden = !open;
+      if (open && (localeChanged || !details.shadowRoot.childNodes.length)) {
+        const list = makeElement('ol');
+        list.append(...annotations.map((annotation) => annotationCard(annotation, false)));
+        details.shadowRoot.replaceChildren(
+          makeElement('style', 'ol{margin:0;padding-inline-start:1.3rem} li+li{margin-block-start:.6rem} p{margin:.2rem 0} pre{overflow:auto}'),
+          list,
+        );
+      } else if (!open && details.shadowRoot.childNodes.length) {
+        details.shadowRoot.replaceChildren();
+      }
+    }
+
     let lastLocale = '';
     function renderCards(sessionId, localeChanged) {
       for (const article of timeline.querySelectorAll('article[data-event-id]')) {
-        const eventId = article.dataset.eventId;
-        const key = eventKey({ sessionId, eventId });
+        const key = eventKey({ sessionId, eventId: article.dataset.eventId });
         const entry = byEvent.get(key);
-        const header = select(':scope > .eventHeader', article);
-        const badge = header && select('.publisherAnnotationBadge', header);
-        if (header && entry?.annotations.length) {
-          if (!badge || localeChanged) {
-            badge?.remove();
-            const marker = makeElement('span', '', 'chip publisherAnnotationBadge');
-            const caption = label('annotation') + ' (' + entry.annotations.length + ')';
-            marker.title = caption;
-            marker.attachShadow({ mode: 'open' }).append(makeElement('span', caption));
-            header.append(marker);
-          }
-        } else badge?.remove();
+        renderAnnotationBadge(article, key, entry?.annotations, localeChanged);
         renderTranslation(article, key, entry?.translation, localeChanged);
       }
     }
@@ -350,7 +414,7 @@
       results.hidden = !toggle.checked || !query || (!project && !sessionId);
       if (results.hidden) return;
       // Project search presents the Sessions pane on narrow displays.
-      const activeList = project ? sessionList : timeline;
+      const activeList = project ? panel : timeline;
       if (results.nextElementSibling !== activeList) activeList.before(results);
       const pattern = query.split(/\s+/u).map((term) => term.replace(/[.*+?^$}{()|[\]\\]/gu, '\\$&')).join('\\s+');
       const matcher = new RegExp(pattern, 'iu');
@@ -360,8 +424,7 @@
           || (file && !(project && item.projectFiles || item.files).some((value) => normalizedPath(value).includes(file)))) return [];
         const hit = matcher.exec(item.translation.text);
         if (!hit) return [];
-        const excerpt = item.translation.text.slice(Math.max(0, hit.index - 55), hit.index + hit[0].length + 95);
-        return [{ item, excerpt }];
+        return [{ item, excerpt: matchExcerpt(item.translation.text, hit) }];
       });
       resultTitle.textContent = label('results') + ' (' + matches.length + ')';
       resultList.replaceChildren(...matches.slice(0, resultLimit).map(({ item, excerpt }) => {

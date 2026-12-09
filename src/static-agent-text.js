@@ -249,7 +249,8 @@ function turningPointIndex(turningPoints, cases, sessionLinks) {
     lines.push(`### ${inlineText(title)}`, '');
     for (const { annotation, path, anchor, permalink } of points) {
       const label = inlineText(annotation.title.en) + ' / ' + inlineText(annotation.title.zh);
-      lines.push(`- [${label}](${path}#${anchor}) · [Viewer / 查看器](${permalink})`);
+      const status = annotation.status === 'draft' ? ' (draft / 草稿)' : '';
+      lines.push(`- [${label}](${path}#${anchor})${status} · [Viewer / 查看器](${permalink})`);
     }
     lines.push('');
   }

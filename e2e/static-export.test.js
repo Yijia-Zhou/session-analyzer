@@ -229,6 +229,9 @@ test('static project search displays scan progress and reuses completed queries'
 test('publisher overlay adds localized annotations, translated messages and optional search matches', { timeout: 120000 }, async (t) => {
   const { createPublisherOverlayFixture } = require('../test/helpers/publisher-overlay-fixture');
   const fixture = await createPublisherOverlayFixture(t);
+  const spacedTranslation = 'classification ' + 'padding '.repeat(5) + fixture.translationText
+    .replace('needle', 'needle ' + 'padding '.repeat(11) + 'verification');
+  await fixture.writeOverlay({ translations: [{ ...fixture.translations[0], text: spacedTranslation }, fixture.translations[1]] });
   const site = await startStaticSite(t, fixture, { overlay: fixture.overlay, agentText: true });
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -238,6 +241,7 @@ test('publisher overlay adds localized annotations, translated messages and opti
   const panel = page.locator('.publisherOverlayPanel');
   await panel.getByText('Publisher annotations (4)', { exact: true }).click();
   await panel.getByRole('link', { name: 'Synthetic turning-point' }).waitFor();
+  await panel.getByRole('combobox', { name: 'Annotation kind', exact: true }).getByRole('option', { name: 'All annotation kinds' }).waitFor({ state: 'attached' });
   await panel.locator('blockquote blockquote').getByText('Deep annotation', { exact: false }).last().waitFor();
   await page.locator('#publisherAnnotationFilter').selectOption('turning-point');
   assert.equal(await panel.getByRole('link').count(), 1);
@@ -245,7 +249,16 @@ test('publisher overlay adds localized annotations, translated messages and opti
   await waitForSelectedEvent(page, eventId);
 
   const article = page.locator('#timeline article[data-event-id="' + eventId + '"]');
-  await article.locator('.publisherAnnotationBadge').waitFor();
+  const badge = article.getByRole('button', { name: 'Annotation (3)' });
+  const inlineNotes = article.locator('.publisherAnnotationDetails');
+  await badge.waitFor();
+  assert.equal(await badge.getAttribute('aria-expanded'), 'false');
+  await badge.press('Enter');
+  await inlineNotes.getByText('Synthetic dead-end', { exact: true }).waitFor();
+  assert.equal(await badge.getAttribute('aria-expanded'), 'true');
+  assert.equal(await inlineNotes.getByText('Synthetic retraction', { exact: true }).count(), 0);
+  await badge.click();
+  await inlineNotes.waitFor({ state: 'hidden' });
   const translation = article.locator('.publisherTranslation');
   await translation.getByText('Publisher translation · en', { exact: true }).waitFor();
   assert.equal(await translation.locator('details').evaluate((node) => node.open), false);
@@ -285,6 +298,8 @@ test('publisher overlay adds localized annotations, translated messages and opti
   await page.locator('.publisherOverlayResults').getByText('Translation matches (2)').waitFor();
   const hits = page.locator('.publisherOverlayResults a');
   assert.equal(await hits.count(), 2);
+  const excerpt = await page.locator('.publisherOverlayResults li p').first().textContent();
+  assert.match(excerpt, /^…padding .*needle .*padding…$/u);
   await hits.last().click();
   await waitForSelectedEvent(page, fixture.events[1].user_message.eventId);
 
@@ -292,10 +307,14 @@ test('publisher overlay adds localized annotations, translated messages and opti
   t.after(() => narrow.close());
   await narrow.goto(site.url);
   await narrow.locator('#sessionList .sessionItem').first().waitFor();
+  await narrow.locator('.publisherOverlayPanel summary').click();
   await narrow.evaluate(() => window.sessionAnalyzer.showSearch({ q: 'translation-only needle', layer: 'main' }));
   await narrow.locator('#searchFilterBtn').click();
   await narrow.getByLabel('Include translations').check();
-  await narrow.locator('.sessionsPane .publisherOverlayResults').getByText('Translation matches (2)').waitFor();
+  const narrowResults = narrow.locator('.sessionsPane .publisherOverlayResults');
+  await narrowResults.getByText('Translation matches (2)').waitFor();
+  await narrow.locator('.publisherOverlayPanel[open]').waitFor();
+  assert.equal(await narrowResults.evaluate((node) => node.nextElementSibling.matches('.publisherOverlayPanel')), true);
 
   const failedPage = await browser.newPage({ viewport: { width: 400, height: 850 } });
   t.after(() => failedPage.close());
