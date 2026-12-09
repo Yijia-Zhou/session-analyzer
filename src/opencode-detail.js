@@ -1,11 +1,11 @@
 'use strict';
 
-const MarkdownIt = require('markdown-it');
+const { createTranscriptMarkdownRenderer } = require('./shared/transcript-markdown');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { sanitizeLogicalDetailValue, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
 const { openCodeRawRef, sanitizeOpenCodeValue: safe } = require('./opencode-logical');
 
-const markdown = new MarkdownIt({ html: false, linkify: true });
+const markdown = createTranscriptMarkdownRenderer();
 const limits = { maxDepth: 24, maxNodes: 1_000, maxArrayItems: 128, maxObjectEntries: 128 };
 const notice = (text, purpose = 'context') => ({ type: 'notice', purpose, level: 'info', text });
 const CONTENT_LIMIT = 100_000;

@@ -87,8 +87,8 @@ function sectionRawJson(value, title = 'Residual source fields') {
 let markdownRenderer = null;
 function renderMarkdownToHtml(text) {
   if (!markdownRenderer) {
-    const MarkdownIt = require('markdown-it');
-    markdownRenderer = new MarkdownIt({ html: false, linkify: true, breaks: false });
+    const { createTranscriptMarkdownRenderer } = require('./shared/transcript-markdown');
+    markdownRenderer = createTranscriptMarkdownRenderer();
   }
   return markdownRenderer.render(String(text || ''));
 }

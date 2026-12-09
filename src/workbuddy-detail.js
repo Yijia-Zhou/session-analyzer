@@ -1,12 +1,12 @@
 'use strict';
 
-const MarkdownIt = require('markdown-it');
+const { createTranscriptMarkdownRenderer } = require('./shared/transcript-markdown');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const i18n = require('./shared/i18n');
 const { sanitizeLogicalDetailValue, redactEmbeddedDataUrls, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
 const { workbuddyRawRef, sanitizeWorkbuddyValue: safe } = require('./workbuddy-logical');
 
-const markdown = new MarkdownIt({ html: false, linkify: true });
+const markdown = createTranscriptMarkdownRenderer();
 const TEXT_LIMIT = 32_000;
 const LIMITS = Object.freeze({ maxDepth: 24, maxNodes: 1_000, maxArrayItems: 128, maxObjectEntries: 128,
   maxStringChars: 100_000, maxTotalStringChars: 160_000 });

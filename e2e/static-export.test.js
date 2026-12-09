@@ -244,6 +244,7 @@ test('publisher overlay adds localized annotations, translated messages and opti
   await panel.getByRole('combobox', { name: 'Annotation kind', exact: true }).getByRole('option', { name: 'All annotation kinds' }).waitFor({ state: 'attached' });
   await panel.locator('blockquote blockquote').getByText('Deep annotation', { exact: false }).last().waitFor();
   await page.locator('#publisherAnnotationFilter').selectOption('turning-point');
+  await panel.getByText('Open AGENTS.md.', { exact: true }).waitFor();
   assert.equal(await panel.getByRole('link').count(), 1);
   await panel.getByRole('link', { name: 'Synthetic turning-point' }).click();
   await waitForSelectedEvent(page, eventId);
@@ -265,6 +266,9 @@ test('publisher overlay adds localized annotations, translated messages and opti
   await translation.getByText('Publisher translation · en', { exact: true }).click();
   await translation.getByText(/Machine translation \(synthetic model\).*2026-12-07/u).waitFor();
   await translation.getByText('Synthetic translation-only needle', { exact: false }).waitFor();
+  await translation.getByText('Run verify.py.', { exact: false }).waitFor();
+  assert.equal(await translation.getByRole('link', { name: 'verify.py' }).count(), 0);
+  assert.equal(await translation.getByRole('link', { name: 'Source' }).getAttribute('href'), 'https://example.test/spec');
   assert.equal(await translation.locator('script, img').count(), 0);
   assert.equal(await panel.locator('script').count(), 0);
   const api = await page.evaluate(async (target) => ({

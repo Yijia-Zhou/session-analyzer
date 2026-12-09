@@ -1,6 +1,6 @@
 'use strict';
 
-const MarkdownIt = require('markdown-it');
+const { createTranscriptMarkdownRenderer } = require('./shared/transcript-markdown');
 const i18n = require('./shared/i18n');
 const {
   DATA_URL_MARKER,
@@ -47,11 +47,7 @@ function sanitizeClaudeDetailDto(dto, options = {}) {
 
 function renderMarkdown(text) {
   if (!markdownRenderer) {
-    markdownRenderer = new MarkdownIt({
-      html: false,
-      linkify: true,
-      typographer: false,
-    });
+    markdownRenderer = createTranscriptMarkdownRenderer();
   }
   return markdownRenderer.render(String(text || ''));
 }

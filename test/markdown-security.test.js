@@ -38,6 +38,9 @@ for (const [source, render] of Object.entries(renderers)) {
   test(`${source} Markdown preserves links and code while escaping HTML`, () => {
     const html = render([
       'https://example.com/path and reader@example.com',
+      '[Source](https://example.com/spec)',
+      '',
+      'Open SPEC.md, AGENTS.md, verify.py, or verify.sh. example.com and www.example.com are plain text.',
       '',
       '`https://code.example.com`',
       '',
@@ -51,6 +54,8 @@ for (const [source, render] of Object.entries(renderers)) {
     ].join('\n'));
     assert.match(html, /href="https:\/\/example\.com\/path"/u);
     assert.match(html, /href="mailto:reader@example\.com"/u);
+    assert.match(html, /<a href="https:\/\/example\.com\/spec">Source<\/a>/u);
+    assert.match(html, /<p>Open SPEC\.md, AGENTS\.md, verify\.py, or verify\.sh\. example\.com and www\.example\.com are plain text\.<\/p>/u);
     assert.match(html, /<code>https:\/\/code\.example\.com<\/code>/u);
     assert.match(html, /<pre><code class="language-text">https:\/\/fenced\.example\.com &lt;script&gt;code&lt;\/script&gt;/u);
     assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/u);
