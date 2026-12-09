@@ -1,0 +1,186 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { promisify } = require('node:util');
+const { test } = require('node:test');
+const { startHistoryServer } = require('../src/history-server');
+const { exportStaticSite } = require('../src/static-export');
+const { sha256 } = require('../src/static-export-files');
+const { createStaticExportFixture } = require('../scripts/static-export-fixture');
+const { readTree } = require('../scripts/static-export-tree-hash');
+const { loadStaticTransport } = require('../src/browser/static-transport');
+const { createPublisherOverlayFixture } = require('./helpers/publisher-overlay-fixture');
+
+function loadFrom(out) {
+  return loadStaticTransport('https://example.test/subpath/', {
+    fetchImpl: async (url) => new Response(await fs.readFile(path.join(out, url.pathname.slice('/subpath/'.length)))),
+  });
+}
+
+const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'));
+
+test('omitting --overlay preserves the full frozen tree from the accepted #134 export', async (t) => {
+  const { directory, codexHome, repo } = await createStaticExportFixture();
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const out = path.join(directory, 'site');
+  await exportStaticSite({ source: 'codex', codexHome, repo, projectPathSemantics: 'posix', agentText: true, out });
+  assert.equal(sha256(JSON.stringify(await readTree(out))), 'ee99218c1d1eee5a84ccb280549420bd186164392afe07f13846c6579a9e957b');
+});
+
+test('publisher additions preserve exact source hashing, project search and text evidence', async (t) => {
+  const fixture = await createPublisherOverlayFixture(t);
+  const { overlay, directory, events, options, service, userSource, translationText } = fixture;
+  const out = path.join(directory, 'site');
+  const baselineDir = path.join(directory, 'base');
+  const baseline = await exportStaticSite({ ...options, out: baselineDir, agentText: true });
+  const cases = path.join(directory, 'cases.json');
+  await fs.writeFile(cases, JSON.stringify([{ title: 'Synthetic case', sessionIds: [fixture.sessionIds[0]] }]));
+  const report = await exportStaticSite({ ...options, overlay, out, agentText: true, agentCases: cases });
+  assert.notEqual(report.dataVersion, baseline.dataVersion);
+  assert.deepEqual(report.overlay, { annotations: 4, byKind: { 'turning-point': 1, 'dead-end': 1, verification: 1, retraction: 1 },
+    translations: 2, translatedEvents: 3, draftWarnings: 1 });
+  assert.equal(report.warnings.filter(({ code }) => code === 'OVERLAY_DRAFT_ANNOTATION').length, 1);
+  assert.deepEqual(await readJson(path.join(out, 'export-report.json')), report);
+  const config = await readJson(path.join(out, 'static-config.json'));
+  assert.equal(config.capabilities.overlay, true);
+  const site = await loadFrom(out);
+  const base = await loadFrom(baselineDir);
+  const query = '/api/sessions?q=translation-only+needle';
+  assert.deepEqual((await site.request(query)).sessions, (await base.request(query)).sessions);
+  const data = path.join(out, 'data', report.dataVersion);
+  const manifest = await readJson(path.join(data, config.overlay));
+  assert.equal(manifest.dataVersion, report.dataVersion);
+  const translations = (await Promise.all(manifest.translationPaths.map((file) => readJson(path.join(data, file))))).flat();
+  assert.equal(translations[0].sourceSha256, sha256(userSource));
+  assert.notEqual(translations[0].sourceSha256, sha256(userSource.replace(/\r\n|\r/gu, '\n')));
+  assert.equal(translations[0].occurrences.length, 2);
+  assert.equal(translations[0].text, translationText);
+  assert.deepEqual(translations[0].occurrences.map(({ sessionId, eventId }) => ({ sessionId, eventId })),
+    events.map(({ user_message }) => user_message));
+  const viewerPath = '/api/sessions/' + events[0].user_message.sessionId + '/events/'
+    + encodeURIComponent(events[0].user_message.eventId) + '/detail';
+  assert.deepEqual(await site.request(viewerPath), await base.request(viewerPath));
+  const index = await readJson(path.join(out, 'agents/index.json'));
+  const blocks = await Promise.all(index.blocks.map(async ({ path: name }) => fs.readFile(path.join(out, name), 'utf8')));
+  const body = blocks.find((block) => block.includes('- Event ID: `' + events[0].user_message.eventId + '`'));
+  const { items: [hit] } = await service.execute('search', { query: '原始问题', kind: 'user_message', session: events[0].user_message.sessionId,
+    presentation: 'full', limit: 1 });
+  const read = await service.execute('read', { refs: [hit.ref], parts: ['message'], textFormat: 'text', presentation: 'full' });
+  const literal = read.items[0].parts[0].text;
+  assert.equal(literal, '[Message]\n' + userSource);
+  const indent = (value) => '    ' + value.replace(/\r\n|\r|\n/gu, '$&    ');
+  assert.ok(body.includes(indent(literal) + '\n\n### Publisher additions'));
+  assert.ok(body.includes(indent(translationText).trimStart()));
+  assert.ok(body.includes('中文标题: 合成注释 1') && body.includes('English title: Synthetic turning-point'));
+  assert.ok(body.indexOf('Synthetic turning-point') < body.indexOf('Synthetic dead-end'));
+  assert.ok(body.includes('Machine translation / 机器翻译: synthetic model'));
+  const llms = await fs.readFile(path.join(out, 'llms.txt'), 'utf8');
+  assert.match(llms, /## Turning points \/ 转折点\n[\s\S]*### Synthetic case\n/u);
+  const [, blockPath, anchor, viewer] = llms.match(/\]\((agents\/sessions\/[^)#]+)#(event-[a-f0-9]+)\) \(draft \/ 草稿\) · \[Viewer \/ 查看器\]\((index\.html#[^)]+)\)/u);
+  assert.ok((await fs.readFile(path.join(out, blockPath), 'utf8')).includes('id="' + anchor + '"'));
+  const ref = new URL(viewer, 'https://example.test/subpath/').hash;
+  const resolved = await site.request('/api/history/resolve?' + new URLSearchParams({ ref: new URLSearchParams(ref.slice(1)).get('ref') }));
+  assert.equal(resolved.target.eventId, events[0].user_message.eventId);
+  assert.equal(await fs.readFile(path.join(baselineDir, 'assets/app.js'), 'utf8'), await fs.readFile(path.join(out, 'assets/app.js'), 'utf8'));
+  // JSON member order and formatting are not part of the publication digest.
+  await fs.writeFile(path.join(overlay, 'annotations.json'), JSON.stringify({
+    annotations: fixture.annotations.map((entry) => Object.fromEntries(Object.entries(entry).reverse())), schemaVersion: 1,
+  }));
+  const canonical = await exportStaticSite({ ...options, overlay, out: path.join(directory, 'canonical'), agentText: true, agentCases: cases });
+  assert.equal(canonical.dataVersion, report.dataVersion);
+  await fixture.writeOverlay({ translations: [{ ...fixture.translations[0], text: 'Different translation' }, fixture.translations[1]] });
+  const changed = await exportStaticSite({ ...options, overlay, out: path.join(directory, 'changed'), agentText: true, agentCases: cases });
+  assert.notEqual(changed.dataVersion, report.dataVersion);
+  const uncased = path.join(directory, 'uncased');
+  await exportStaticSite({ ...options, overlay, out: uncased, agentText: true });
+  assert.match(await fs.readFile(path.join(uncased, 'llms.txt'), 'utf8'), /## Turning points[\s\S]+### [^\n]+\n\n- \[Synthetic turning-point/u);
+});
+
+test('overlay preflight aggregates format errors before touching the transcript source', async (t) => {
+  const fixture = await createPublisherOverlayFixture(t);
+  const { events, overlay, directory, repo } = fixture;
+  const out = path.join(directory, 'site');
+  const { author: _author, ...missingAuthor } = fixture.annotations[0];
+  const { model: _model, ...missingModel } = fixture.translations[0];
+  await fixture.writeOverlay({
+    annotations: [missingAuthor],
+    translations: [missingModel, { ...fixture.translations[0], occurrences: [events[0].user_message] }],
+  });
+  await fs.writeFile(path.join(overlay, 'unexpected.json'), '{}');
+  const run = promisify(execFile);
+  await assert.rejects(run(process.execPath, ['server.js', 'export-static', '--source', 'codex',
+    '--codex-home', path.join(directory, 'missing-source'), '--repo', repo, '--project-path-semantics', 'posix',
+    '--out', out, '--overlay', overlay]), (error) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /Invalid publisher overlay format/u);
+    for (const message of ['unexpected overlay entry', 'annotations[0].author', 'translations[0].model',
+      'duplicate translation for this occurrence']) assert.ok(error.stderr.includes(message), error.stderr);
+    assert.doesNotMatch(error.stderr, /missing-source|unknown session/u);
+    return true;
+  });
+  await assert.rejects(fs.stat(out), { code: 'ENOENT' });
+});
+
+test('valid overlay structure can report all reference, type and stale-hash errors', async (t) => {
+  const fixture = await createPublisherOverlayFixture(t);
+  const { events, overlay, directory, options } = fixture;
+  const out = path.join(directory, 'site');
+  const annotation = fixture.annotations[0];
+  await fixture.writeOverlay({
+    annotations: [{ ...annotation, eventId: 'missing-event' }, { ...annotation, sessionId: 'missing-session' }],
+    translations: [{ ...fixture.translations[0], sourceSha256: '0'.repeat(64),
+      occurrences: [events[0].user_message, events[0].warning] }],
+  });
+  await assert.rejects(exportStaticSite({ ...options, overlay, out }), (error) => {
+    assert.match(error.message, /Invalid publisher overlay references/u);
+    for (const message of ['unknown Main or Protocol event', 'unknown session', 'sourceSha256 mismatch',
+      'translation requires a message event']) assert.ok(error.message.includes(message), error.message);
+    return true;
+  });
+  await assert.rejects(fs.stat(out), { code: 'ENOENT' });
+});
+
+test('documented source hash command preserves Unicode, CRLF and lone CR in the host shell', async (t) => {
+  const { options, directory, events, userSource } = await createPublisherOverlayFixture(t);
+  const server = await startHistoryServer({ ...options, port: 0 });
+  t.after(() => server.close());
+  const { items: [hit] } = await server.service.execute('search', {
+    query: '原始问题', kind: 'user_message', session: events[0].user_message.sessionId, presentation: 'full', limit: 1,
+  });
+  const sourceDoc = await fs.readFile(path.join(__dirname, '../docs/usage/static-overlay.md'), 'utf8');
+  const windows = process.platform === 'win32';
+  const language = windows ? 'powershell' : 'sh';
+  const snippets = [...sourceDoc.matchAll(/^\x60{3}(powershell|sh)\r?\n([\s\S]*?)^\x60{3}\r?$/gmu)];
+  const nativeSnippet = snippets.find(([, name, body]) => name === language && body.includes("history read --ref 'REF'"));
+  assert.ok(nativeSnippet);
+  const script = path.join(directory, windows ? 'digest.ps1' : 'digest.sh');
+  const preamble = windows ? '\uFEFF$ErrorActionPreference = "Stop"\n[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(936)\n' : '';
+  await fs.writeFile(script, preamble + nativeSnippet[2].replace("history read --ref 'REF'",
+    "history read --endpoint " + server.endpoint + " --ref '" + hit.ref + "'"), 'utf8');
+  const args = windows ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script] : [script];
+  const { stdout } = await promisify(execFile)(windows ? 'powershell.exe' : 'sh', args, {
+    cwd: path.join(__dirname, '..'), timeout: 30_000,
+  });
+  assert.equal(stdout.trim(), sha256(userSource));
+});
+
+test('overlay accepts an empty directory and rejects malformed data in either file', async (t) => {
+  const fixture = await createPublisherOverlayFixture(t);
+  const { overlay, directory, options } = fixture;
+  for (const name of ['annotations.json', 'translations.json']) await fs.unlink(path.join(overlay, name));
+  const out = path.join(directory, 'site');
+  const report = await exportStaticSite({ ...options, overlay, out });
+  assert.equal((await readJson(path.join(out, 'static-config.json'))).capabilities.overlay, true);
+  assert.equal(report.overlay.annotations + report.overlay.translatedEvents, 0);
+  await fs.writeFile(path.join(overlay, 'annotations.json'), 'not json');
+  await fs.writeFile(path.join(overlay, 'translations.json'), JSON.stringify({ schemaVersion: 2 }));
+  await assert.rejects(exportStaticSite({ ...options, overlay, out: path.join(directory, 'invalid') }), (error) => {
+    assert.match(error.message, /annotations.json: cannot read UTF-8 JSON/u);
+    assert.match(error.message, /translations.json.schemaVersion: expected 1/u);
+    assert.match(error.message, /translations.json.translations: expected an array/u);
+    return true;
+  });
+});

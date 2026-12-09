@@ -599,7 +599,11 @@ Add `--agent-text` to export a JavaScript-free reading surface. `llms.txt` intro
 
 Copy IDs and times directly from the raw Markdown. The complete list places children immediately after their parent. Related Sessions included in the export link to each other's first text blocks. Very large child lists are available in the text index. `llms.txt` includes PowerShell and POSIX shell examples, including Git Bash on Windows, with the recorded project root. Use a version that supports the History commands to search the extracted package. / 可直接从原始 Markdown 复制 ID 和时间。完整会话清单将子会话紧跟在父会话后。纳入导出的父子会话相互链接到对方的首个文本块。很长的子会话清单可从文本索引查看。`llms.txt` 为 PowerShell 和 POSIX shell（含 Windows 的 Git Bash）提供填好项目根路径的示例。用支持历史命令的版本即可查询解压后的包。
 
-Publishers can provide named case entries with `--agent-cases` and a downloadable package with `--package-url` and `--package-sha256` together. The `overlay` capability is reserved for publisher annotations and translations. / 发布方可用 `--agent-cases` 配置具名案例入口，并同时用 `--package-url` 和 `--package-sha256` 提供可下载包的信息。`overlay` 能力留给发布方的注释和译文。[Design / 设计](../design-docs/static-export.md)
+Publishers can provide named case entries with `--agent-cases` and a downloadable package with `--package-url` and `--package-sha256` together. `--overlay <dir>` publishes bilingual annotations and shared translations from a separate validated dataset. / 发布方可用 `--agent-cases` 配置具名案例入口，并同时用 `--package-url` 和 `--package-sha256` 提供可下载包的信息。`--overlay <dir>` 从独立校验的数据集中发布双语注释与共享译文。[Design / 设计](../design-docs/static-export.md)
+
+The overlay viewer opens event annotations from their Timeline badges and offers a kind-filtered annotation list with event links. Message translations can be opened below the recorded content, with provenance and human review shown where supplied. Readers can include translation matches in the current search. A failed overlay read shows a notice while the frozen transcript remains readable. / 读者可从叠加层查看器的时间线徽标展开事件注释，并可按种类筛选注释列表、跳转到对应事件。消息下方可展开译文，查看出处及已提供的人工审校信息。搜索可纳入译文命中。叠加层读取失败时，查看器显示提示并继续提供冻结日志。
+
+With both export flags, agent text adds a labeled publisher subsection and `llms.txt` indexes turning points and marks drafts. The overlay page adds `getAnnotations` and `getTranslation` to the page API. See the publisher guide for file formats, digest calculation and validation. / 同时使用两个导出开关时，文本面增加明确标注的发布方小节，`llms.txt` 索引转折点并标明草稿。启用叠加层的页面 API 增加 `getAnnotations` 和 `getTranslation`。文件格式、摘要计算和校验见发布方使用说明。 [Publisher overlays / 发布方叠加层](../usage/static-overlay.md)
 
 ## Metrics / 指标
 

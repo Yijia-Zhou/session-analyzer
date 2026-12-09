@@ -1,0 +1,71 @@
+.publisherOverlayPanel,
+.publisherOverlayResults,
+.publisherOverlayNotice {
+  padding: .65rem .85rem;
+  margin-block: .35rem;
+  border-block-end: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+}
+
+.publisherOverlayPanel > summary,
+.publisherTranslationToggle {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.publisherOverlayPanel label,
+.publisherTranslationToggle {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  padding-block: .4rem;
+}
+
+.publisherOverlayPanel > :not(summary) {
+  margin-block: .4rem;
+}
+
+.publisherOverlayList {
+  padding-inline-start: 1.25rem;
+}
+
+.publisherOverlayList > li {
+  padding-block: .35rem;
+  overflow-wrap: anywhere;
+}
+
+.publisherOverlayList p {
+  margin-block: .2rem;
+}
+
+.publisherOverlayMeta {
+  font-size: .85em;
+  opacity: .8;
+}
+
+.publisherOverlayMarkdown pre {
+  white-space: pre-wrap;
+}
+
+.publisherAnnotationBadge {
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.publisherAnnotationBadge::before {
+  content: attr(aria-label);
+}
+
+.publisherAnnotationDetails {
+  margin: .5rem .75rem;
+  padding: .55rem .75rem;
+  border-inline-start: 2px solid currentColor;
+  overflow-wrap: anywhere;
+}
+
+.publisherTranslation {
+  display: block;
+  margin: .5rem .75rem;
+  padding: .55rem .75rem;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: .35rem;
+}

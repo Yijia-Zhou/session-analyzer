@@ -224,7 +224,7 @@ function sectionText(section) {
   }
 }
 
-function detailText(sections, countJsonSection) {
+function detailText(sections, countJsonSection, { labels = true } = {}) {
   const seen = new Set();
   return sections.flatMap((section) => {
     const text = sectionText(section);
@@ -241,8 +241,8 @@ function detailText(sections, countJsonSection) {
     if (seen.has(identity)) return [];
     seen.add(identity);
     if (section.type === 'json') countJsonSection?.(section.type);
-    const labels = [section.title, ...['stream', 'role', 'level'].flatMap((key) => section[key] ? [`${key}=${section[key]}`] : [])].filter(Boolean);
-    return [(labels.length ? `[${labels.join('; ')}]\n` : '') + text];
+    const headings = [section.title, ...['stream', 'role', 'level'].flatMap((key) => section[key] ? [`${key}=${section[key]}`] : [])].filter(Boolean);
+    return [(labels && headings.length ? `[${headings.join('; ')}]\n` : '') + text];
   }).join('\n\n');
 }
 
@@ -274,6 +274,14 @@ function historyDetailPart(detail, purpose, textFormat, countJsonSection) {
   return text.length ? text.join('\n\n') : undefined;
 }
 
+function historyMessageSource(event, detail) {
+  const purpose = historyDetailPurpose(event.layer, event.kind, 'message');
+  if (!purpose) return undefined;
+  const sections = [...(detail?.timelineSections || []), ...(detail?.inspectorSections || [])]
+    .filter((section) => section.purpose === purpose && section.type === 'markdown' && detailReadback(section)?.markdown !== undefined);
+  return sections.length ? detailText(sections, undefined, { labels: false }) : undefined;
+}
+
 function historyReadTextParts(event, detail, countJsonSection) {
   const parts = [];
   for (const part of DETAIL_READ_PARTS) {
@@ -285,4 +293,4 @@ function historyReadTextParts(event, detail, countJsonSection) {
   return parts;
 }
 
-module.exports = { createHistoryPresentation, detailText, historyDetailPurpose, historyDetailPart, historyReadTextParts, HISTORY_DETAIL_TEXT_REVISION };
+module.exports = { createHistoryPresentation, detailText, historyDetailPurpose, historyDetailPart, historyMessageSource, historyReadTextParts, HISTORY_DETAIL_TEXT_REVISION };
