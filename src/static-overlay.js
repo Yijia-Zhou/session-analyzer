@@ -133,7 +133,9 @@ function markdownNodes(source) {
         stack.push(node.children);
       } else if (token.type === 'fence' || token.type === 'code_block') {
         children.push({ tag: 'pre', children: [{ tag: 'code', children: [token.content] }] });
-      } else if (token.type === 'code_inline') children.push({ tag: 'code', children: [token.content] });
+      } else if (token.type === 'math_block') children.push({ tag: 'p', children: [token.meta?.raw ?? token.content] });
+      else if (token.type === 'math_inline') children.push(token.meta?.raw ?? token.content);
+      else if (token.type === 'code_inline') children.push({ tag: 'code', children: [token.content] });
       else if (token.type === 'hardbreak' || token.type === 'softbreak') children.push({ tag: 'br' });
       else if (token.type === 'hr') children.push({ tag: 'hr' });
       else if (token.type === 'image') children.push(token.content);

@@ -5044,6 +5044,18 @@ body[data-project-mode='selecting'] .searchAssist {
   margin: 0.75rem 0 0;
 }
 
+.mdBlock .katex {
+  overflow-wrap: normal;
+}
+
+.mdBlock .katex-display {
+  margin: 0.75rem 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.2rem 0;
+}
+
 .webRequestBlock,
 .webResultMarkdown {
   background: #fbfcfd;

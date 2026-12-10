@@ -370,3 +370,93 @@ test('publisher overlay adds localized annotations, translated messages and opti
     .then(() => null).catch((error) => error.code), { sessionId, eventId }), 'OVERLAY_UNAVAILABLE');
   assert.deepEqual(failedErrors, []);
 });
+
+test('static export renders KaTeX math offline with vendored fonts and keeps search highlights out of math DOM', { timeout: 120000 }, async (t) => {
+  const fixture = await createStaticExportFixture();
+  t.after(() => fs.rm(fixture.directory, { recursive: true, force: true }));
+  const first = fixture.sessions[0];
+  const turn = `${first.id}-turn-math`;
+  const mathMessage = [
+    'Math probe \\(x_1 + x_2\\), inline $S(\\rho) \\ge V_5$, currency $5 and $10, \\[y_1^2\\],',
+    '',
+    '$$',
+    '\\sum_{k=1}^{n} \\psi_k = 0',
+    '$$',
+  ].join('\n');
+  const rows = [
+    { type: 'event_msg', timestamp: new Date(Date.UTC(2026, 0, 3, 2, 0, 0)).toISOString(), payload: { type: 'task_started', turn_id: turn } },
+    { type: 'turn_context', timestamp: new Date(Date.UTC(2026, 0, 3, 2, 0, 1)).toISOString(), payload: { turn_id: turn, cwd: fixture.repo, model: 'synthetic-model' } },
+    { type: 'response_item', timestamp: new Date(Date.UTC(2026, 0, 3, 2, 0, 2)).toISOString(), payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: mathMessage }] } },
+    { type: 'event_msg', timestamp: new Date(Date.UTC(2026, 0, 3, 2, 0, 3)).toISOString(), payload: { type: 'task_complete', turn_id: turn } },
+  ];
+  await fs.appendFile(path.join(fixture.codexHome, first.relativeFile), `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`);
+
+  const site = await startStaticSite(t, fixture);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ locale: 'en-US' });
+  const fontResponses = [];
+  const cssResponses = [];
+  const externalRequests = [];
+  const errors = [];
+  page.on('request', (request) => {
+    const u = new URL(request.url());
+    if (u.origin !== site.origin || !u.pathname.startsWith('/viewer/')) externalRequests.push(u.href);
+  });
+  page.on('response', (response) => {
+    const u = new URL(response.url());
+    if (u.pathname.endsWith('/katex.min.css')) cssResponses.push(response.status());
+    if (u.pathname.endsWith('.woff2')) fontResponses.push({ status: response.status(), ct: response.headers()['content-type'] });
+  });
+  page.on('pageerror', (error) => errors.push(error.message));
+  t.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+    assert.deepEqual(externalRequests, []);
+  });
+
+  await page.goto(site.url);
+  await page.waitForFunction(() => window.sessionAnalyzer && document.querySelector('#sessionList .sessionItem'));
+
+  const { events } = await site.transport.request(`/api/sessions/${first.id}/timeline?limit=500`);
+  const mathEvent = events.find((event) => event.kind === 'assistant_message' && String(event.preview || '').includes('Math probe'));
+  assert.ok(mathEvent, 'math assistant message exists');
+
+  await page.evaluate((target) => window.sessionAnalyzer.openEvent(target), { sessionId: first.id, eventId: mathEvent.id });
+  await waitForSelectedEvent(page, mathEvent.id);
+  const toggle = page.locator(`#timeline article[data-event-id="${mathEvent.id}"] > .eventHeader > .eventToggle`);
+  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+  await page.locator(`#timeline article[data-event-id="${mathEvent.id}"] .mdBlock .katex`).first().waitFor({ state: 'visible' });
+  await page.evaluate(() => document.fonts.ready);
+
+  const metrics = await page.evaluate((eventId) => {
+    const card = document.querySelector(`#timeline article[data-event-id="${CSS.escape(eventId)}"] .mdBlock`);
+    const inlineMath = card?.querySelectorAll('.katex') || [];
+    const displayMath = card?.querySelectorAll('.katex-display') || [];
+    const boxes = [...inlineMath].map((el) => {
+      const r = el.getBoundingClientRect();
+      return { width: r.width, height: r.height };
+    });
+    return {
+      text: card?.textContent || '',
+      inlineCount: inlineMath.length,
+      displayCount: displayMath.length,
+      boxes,
+    };
+  }, mathEvent.id);
+  assert.equal(metrics.inlineCount, 4);
+  assert.equal(metrics.displayCount, 2);
+  assert.ok(metrics.boxes.every((box) => box.width > 0 && box.height > 0), JSON.stringify(metrics.boxes));
+  assert.match(metrics.text, /currency \$5 and \$10/u);
+
+  await page.evaluate((sessionId) => window.sessionAnalyzer.showSearch({
+    sessionId, q: 'Math probe', layer: 'main',
+  }), first.id);
+  await page.waitForFunction((eventId) => Boolean(document.querySelector(`#timeline article[data-event-id="${CSS.escape(eventId)}"] mark.searchMark`)), mathEvent.id);
+  const markInsideKatex = await page.evaluate(() => Boolean(document.querySelector('.katex mark.searchMark')));
+  assert.equal(markInsideKatex, false);
+
+  assert.deepEqual(cssResponses, [200]);
+  assert.ok(fontResponses.length > 0, 'KaTeX .woff2 font requests should fire');
+  assert.ok(fontResponses.every((item) => item.status === 200 && item.ct === 'font/woff2'), JSON.stringify(fontResponses));
+});

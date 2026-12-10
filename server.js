@@ -60,6 +60,7 @@ const MIME = {
   '.ico': 'image/x-icon',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
 };
 
 const OPENCODE_PUBLIC_ERROR_CODES = new Set([

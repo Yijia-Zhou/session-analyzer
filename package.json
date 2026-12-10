@@ -187,6 +187,7 @@
   },
   "dependencies": {
     "acorn": "8.15.0",
+    "katex": "0.19.1",
     "markdown-it": "14.3.2"
   },
   "allowScripts": {
