@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { zstdCompressSync } = require('node:zlib');
 const { detailText } = require('../src/history-presentation');
-const { buildDeepSeekIndex, deepSeekAdapter } = require('../src/deepseek-harness');
+const { buildDeepSeekIndex, deepSeekAdapter, renderMarkdownToHtml } = require('../src/deepseek-harness');
 const { projectQueryProjectionDigestAsync } = require('../src/project-query-store');
 const { buildEventDetailForSession, materializeSessionForIndex } = require('../src/source-adapters');
 const { validateStructuredLogicalDetailDto } = require('../src/shared/logical-detail-contract');
@@ -71,8 +71,10 @@ test('Detail readback preserves the recorded user Markdown independently of view
   assert.equal(event.searchText, source.trim());
   assert.equal(detailText(result.timelineSections), source);
   assert.deepEqual(result.timelineSections, [{
-    purpose: 'content', type: 'markdown', html: '<p>公式 (x) <em>强调</em></p>\n',
+    purpose: 'content', type: 'markdown', html: renderMarkdownToHtml(source),
   }]);
+  assert.match(result.timelineSections[0].html, /class="katex"/u);
+  assert.match(result.timelineSections[0].html, /<em>强调<\/em>/u);
 });
 
 function toolResult(callId, text, isError = false) {
