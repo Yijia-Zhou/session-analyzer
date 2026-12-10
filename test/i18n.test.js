@@ -62,6 +62,7 @@ const allowedZhPhrases = [
   'JS REPL',
 ];
 const allowedZhTermsByPath = new Map([
+  ['ui.qoderProjectWorkspaces', new Set(['qoder'])],
   ['ui.projectPathLegacyBadge', new Set(['posix'])],
   ['ui.projectPathLegacyNotice', new Set(['posix', 'unc'])],
   ['ui.projectPathRuleEmpty', new Set(['posix'])],

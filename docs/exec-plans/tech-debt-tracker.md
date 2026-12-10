@@ -1,5 +1,14 @@
 # Tech Debt Tracker / 技术债跟踪器
 
+<a id="adapter-project-chooser-review"></a>
+
+## Project chooser review across adapters / 跨来源适配器的项目选择器复核
+
+Qoder's saved history exposed three kinds of noisy chooser entries: automatic workspaces, remote task directories, and working directories used only by child Sessions. Its chooser now groups those entries while preserving path selection and index scope. Codex, Claude Code, DeepSeek Harness, pi, OpenCode and WorkBuddy are pending review during their next adapter round. Record findings separately for each source. [Qoder project chooser evidence and rules](../design-docs/qoder-native-sessions.md#project-chooser-groups--项目选择器分组) / Qoder 历史中发现三类干扰项目列表的入口，即自动工作区、远程任务目录和只有子会话使用的工作目录。选择器已分组展示这些入口，保留原路径选择和索引范围。Codex、Claude Code、DeepSeek Harness、pi、OpenCode 和 WorkBuddy 待各自在下一轮适配时复核，逐来源记录结果。[Qoder 项目选择器依据与规则](../design-docs/qoder-native-sessions.md#project-chooser-groups--项目选择器分组)
+
+- Compare discovered project entries with a sample of actual indexed Sessions. Look for automatic workspace or task directories, child-only working directories, and overlap between parent and descendant entries. Record representative shapes and counts, or the inspected scope when no case is found. / 对照项目发现列表与实际索引的会话样本，留意自动工作区或任务目录、仅子会话使用的工作目录，以及父项目和子目录入口重叠。记录代表性形态及数量；未发现时记录检查范围。
+- Use that source's native evidence to distinguish intentional projects from automatic directories and to confirm child ownership. If the evidence supports grouping, verify that original paths and sessions remain reachable and that chooser counts and index scope are understood. / 依据该来源的原生记录区分用户实际使用的项目与自动目录，并确认子会话归属。有依据进行分组时，核验原始路径及会话仍可访问，并明确选择器计数与索引范围。
+
 <a id="unc-project-path-association"></a>
 
 ## UNC project path association / UNC 项目路径归属

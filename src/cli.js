@@ -26,12 +26,18 @@ async function loadPathConfig(filePath) {
         || typeof entry.home !== 'string' || !entry.home.trim() || entry.home.includes('\0')) {
       throw Object.assign(new Error('Each path configuration entry requires a supported source, home and optional projectPathRules.'), { code: 'INVALID_PROJECT_PATH_POLICY' });
     }
-    if (Object.hasOwn(entry, 'desktopDb') && (typeof entry.desktopDb !== 'string' || !entry.desktopDb.trim() || entry.desktopDb.includes('\0'))) {
-      throw Object.assign(new Error('qoder.desktopDb must be a non-empty database path.'), { code: 'INVALID_PROJECT_PATH_POLICY' });
+    if (Object.hasOwn(entry, 'desktopDb') && (typeof entry.desktopDb !== 'string' || entry.desktopDb.includes('\0')
+      || (entry.desktopDb && !entry.desktopDb.trim()))) {
+      throw Object.assign(new Error('qoder.desktopDb must be a database path or an empty string to disable titles.'), { code: 'INVALID_PROJECT_PATH_POLICY' });
     }
     const home = path.resolve(path.dirname(absolute), entry.home);
-    result[kind] = { home, ...(entry.desktopDb !== undefined ? { desktopDb: path.resolve(path.dirname(absolute), entry.desktopDb) } : {}), ...(entry.projectPathRules !== undefined
-      ? { projectPathRules: normalizeProjectPathRules(entry.projectPathRules, home) } : {}) };
+    result[kind] = { home };
+    if (entry.desktopDb !== undefined) {
+      result[kind].desktopDb = entry.desktopDb ? path.resolve(path.dirname(absolute), entry.desktopDb) : '';
+    }
+    if (entry.projectPathRules !== undefined) {
+      result[kind].projectPathRules = normalizeProjectPathRules(entry.projectPathRules, home);
+    }
   }
   return result;
 }
@@ -269,7 +275,8 @@ function formatHelp() {
     '  --opencode-home <path> OpenCode data directory or SQLite database. Used only with --source opencode. Defaults to OPENCODE_DB or the OpenCode XDG data directory.',
     '  --workbuddy-home <path> WorkBuddy / CodeBuddy config root containing projects/. Used only with --source workbuddy. Defaults to CODEBUDDY_CONFIG_DIR or ~/.codebuddy.',
     '  --qoder-home <path>    Qoder home directory containing projects/. Used only with --source qoder. Defaults to ~/.qoder-cn.',
-    '  --qoder-desktop-db <file> Optional Qoder desktop title database. Captured during indexing; JSONL remains the transcript source.',
+    '  --qoder-desktop-db <file> Override the desktop title database inferred for a standard Qoder CN Windows or WSL home.',
+    '                           Set qoder.desktopDb to "" in --path-config to disable desktop titles.',
     '  --path-config <file>   Analyzer sourceConfigs JSON with home and scoped projectPathRules. Configured homes take precedence over home flags; relative homes use the file directory.',
     '  --project-path-semantics <windows|posix> Explicit interpretation of --repo only; historical cwd interpretation uses scoped path rules.',
     '  --port <port>          Local server port. Must be an integer from 1 to 65535. Defaults to 17890.',

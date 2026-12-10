@@ -133,7 +133,7 @@ npm run dev -- --source qoder --repo /path/to/project --qoder-home /path/to/.qod
 
 The root contains `projects/` and defaults to `~/.qoder-cn`. Native messages, thinking, tool results, child Sessions and saved inline images are readable through the existing views. This is source-checkout functionality; see [coverage and real-case gaps](docs/design-docs/qoder-native-sessions.md).
 
-Optionally add `--qoder-desktop-db /path/to/main.sqlite` for verified desktop session titles; the History CLI accepts the same flag. Explicit JSONL custom titles retain priority, and desktop renames appear after project reindex. Missing or unsupported metadata preserves native reading with diagnostics; the database location is never guessed.
+For the standard Qoder CN Windows home or its WSL mount, the web server and `history serve` automatically try the desktop title database in the same Windows profile. Use `--qoder-desktop-db /path/to/main.sqlite` for a custom location. If the default file is absent, titles fall back to JSONL. Explicit JSONL custom titles retain priority, and desktop renames appear after project reindex. See the [Qoder startup guide](docs/usage/agent-quickstart.md#native-qoder-in-this-checkout--此-checkout-的原生-qoder) for the default paths and how to disable desktop titles.
 
 ## Native WorkBuddy / CodeBuddy sessions in this checkout
 

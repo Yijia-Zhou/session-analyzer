@@ -32,6 +32,67 @@ function mapped(rows, sourceFile = 'container/synthetic.jsonl') {
 const main = (session) => session.logicalEvents.filter((event) => event.layer === 'main');
 const tools = (session) => session.logicalEvents.filter((event) => event.toolName);
 
+function monitorRows() {
+  return [
+    row('user', 'u', [text('Watch the sample')]),
+    row('assistant', 'launch', [call('monitor-call', 'Monitor', { command: 'printf sample', persistent: true })], 'u'),
+    row('user', 'receipt', [result('monitor-call', 'Monitor started')], 'launch',
+      { sourceToolAssistantUUID: 'launch', toolUseResult: { taskId: 'monitor-task', timeoutMs: 3000, persistent: true } }),
+  ];
+}
+
+function monitorNotice(uuid, status, fields = {}) {
+  const { callId = 'monitor-call', taskId = 'monitor-task', ...record } = fields;
+  return { type: 'attachment', uuid, parentUuid: 'receipt', sessionId: 'synthetic', ...record,
+    attachment: { type: 'queued_command', commandMode: 'task-notification',
+      prompt: ['<task-notification>', '<task-id>' + taskId + '</task-id>', '<tool-use-id>' + callId + '</tool-use-id>',
+        '<output-file>/synthetic/output.txt</output-file>', '<status>' + status + '</status>',
+        '<summary>MONITOR_TERMINAL_MARKER</summary>', '</task-notification>'].join('\n') } };
+}
+
+test('Qoder Monitor launch and unique queued terminal preserve recorded outcomes and Raw evidence', () => {
+  const rows = monitorRows();
+  const launch = tools(mapped(rows))[0];
+  assert.equal(launch.status, 'incomplete');
+  assert.equal(launch.kind, 'other_tool_call');
+  assert.deepEqual(launch.rawRefs.map((ref) => ref.line), [2, 3]);
+  for (const [recorded, expected] of [['completed', 'success'], ['killed', 'cancelled']]) {
+    const session = mapped([...rows, monitorNotice('notice', recorded)]);
+    const event = tools(session)[0];
+    assert.equal(event.status, expected);
+    assert.equal(event.qoder.backgroundTask.terminal.status, recorded);
+    assert.match(event.searchText, /MONITOR_TERMINAL_MARKER/);
+    assert.deepEqual(event.rawRefs.map((ref) => ref.line), [2, 3, 4]);
+    assert.equal(session.counts.userMessages, 1);
+    assert.ok(session.logicalEvents.some((item) => item.layer === 'protocol' && item.rawRefs[0].line === 4));
+  }
+});
+
+test('Qoder keeps ambiguous, foreign and progress notices separate from the Monitor launch', () => {
+  const rows = monitorRows();
+  const progress = monitorNotice('progress', 'completed');
+  progress.attachment.prompt = '<task-notification>\n<task-id>monitor-task</task-id>\n'
+    + '<summary>Monitor event</summary>\n<event><status>completed</status></event>\n</task-notification>';
+  for (const extra of [
+    [monitorNotice('other-call', 'completed', { callId: 'other' })],
+    [monitorNotice('other-task', 'completed', { taskId: 'other' })],
+    [monitorNotice('foreign', 'completed', { sessionId: 'different' })],
+    [monitorNotice('child', 'completed', { agentId: 'different-agent' })],
+    [monitorNotice('notice', 'completed'), monitorNotice('duplicate', 'killed')],
+    [monitorNotice('reused-uuid', 'completed'), monitorNotice('reused-uuid', 'completed'), monitorNotice('notice', 'killed')],
+    [progress],
+    [row('user', 'mirror', [text(monitorNotice('notice', 'completed').attachment.prompt)], 'receipt',
+      { isMeta: true, origin: { kind: 'task-notification' } })],
+  ]) {
+    const event = tools(mapped([...rows, ...extra]))[0];
+    assert.equal(event.status, 'incomplete');
+    assert.equal(event.rawRefs.length, 2);
+    assert.equal(event.qoder.backgroundTask.terminal, undefined);
+  }
+  const event = tools(mapped([rows[0], rows[1], monitorNotice('early', 'completed'), rows[2]]))[0];
+  assert.equal(event.status, 'incomplete');
+});
+
 test('Qoder preserves native content order, exact block references, message counts and canonical shape', () => {
   const session = mapped([
     row('user', 'u', [text('Synthetic request'), text('Second paragraph')]),

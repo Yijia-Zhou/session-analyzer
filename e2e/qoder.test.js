@@ -49,6 +49,15 @@ async function nativeFixture(t) {
     message('assistant', 'agent-call', 'image-input', [call('agent-1', 'Agent', {
       description: 'Inspect the synthetic child', subagent_type: 'general-purpose', prompt: 'QODER_AGENT_PROMPT',
     })]),
+    message('assistant', 'watch-call', 'agent-call', [call('watch-1', 'Monitor', { command: 'printf WATCH', persistent: true })]),
+    message('user', 'watch-launch', 'watch-call', [result('watch-1', 'QODER_MONITOR_LAUNCH')], {
+      toolUseResult: { taskId: 'watch-task', timeoutMs: 3000, persistent: true },
+    }),
+    { type: 'attachment', uuid: 'watch-stop', parentUuid: 'watch-launch', sessionId: nativeId, cwd: repo,
+      attachment: { type: 'queued_command', commandMode: 'task-notification',
+        prompt: ['<task-notification>', '<task-id>watch-task</task-id>', '<tool-use-id>watch-1</tool-use-id>',
+          '<output-file>/synthetic/watch</output-file>', '<status>killed</status>',
+          '<summary>QODER_MONITOR_TERMINAL</summary>', '</task-notification>'].join('\n') } },
   ];
   const childRows = [
     message('user', 'child-user', null, [text('QODER_CHILD_INPUT')], {
@@ -125,6 +134,15 @@ for (const width of [1440, 390]) test(`Qoder native labels, command, diff, saved
   assert.match(rawText, /QODER_COMMAND_REQUEST/);
   assert.match(rawText, /command-1/);
   assert.match(rawText, /tool_result/);
+
+  const monitor = await openHit('QODER_MONITOR_TERMINAL');
+  assert.equal(monitor.status, 'cancelled');
+  const terminalStatus = page.locator('#timeline article.selected .kvTable td').filter({ hasText: /^killed$/ });
+  await terminalStatus.waitFor();
+  if (width < 760) await page.getByRole('button', { name: 'Detail', exact: true }).click();
+  await page.locator('#detail [data-detail-action="raw"]').click();
+  await page.waitForFunction(() => document.querySelector('#detail .rawRefsView')?.textContent.includes('QODER_MONITOR_TERMINAL'));
+  assert.match(await page.locator('#detail .rawRefsView').innerText(), /watch-stop/);
 
   await openHit('QODER_DIFF_NEW');
   await page.locator('#timeline article.selected .diffLine.added').waitFor();

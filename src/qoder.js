@@ -51,6 +51,44 @@ async function parseQoderSessionArtifact(filePath, relFile, _repoRoot, signal, o
   return logical.makeQoderSession(document, relFile, options.desktopTitle);
 }
 
+function qoderProjectGroup(projectPath) {
+  if (projectPath.namespace !== 'windows-drive') return '';
+  const [users, profile, ...rest] = projectPath.components.map((part) => part.toLowerCase());
+  if (users !== 'users' || !profile) return '';
+  const relative = rest.join('/');
+  if (/^\.qoderworkcn\/workspace\/[^/]+$|^documents\/qoder(?:cn)?\/\d{4}-\d{2}-\d{2}\/[^/]+$/u.test(relative)) {
+    return 'qoder-workspaces';
+  }
+  if (/^appdata\/roaming\/com\.qodercn\.app\.stable\/remote-control\/sessions\/[^/]+\/[^/]+$/u.test(relative)) {
+    return 'qoder-remote-tasks';
+  }
+  return '';
+}
+
+function annotateQoderProjectParents(projects, parents, childrenByParent, incompleteParents) {
+  const verified = new Map();
+  for (const [sourceFile, children] of childrenByParent) {
+    const parent = parents.get(sourceFile);
+    if (!parent || incompleteParents.has(sourceFile)) continue;
+    const callCounts = new Map();
+    for (const { callId } of children) callCounts.set(callId, (callCounts.get(callId) || 0) + 1);
+    for (const { projectPath, callId } of children) {
+      if (!projectPath || projectPath.key === parent.projectPath.key || !projectPathContains(projectPath, parent.projectPath)
+        || !parent.agentCalls.has(callId) || callCounts.get(callId) !== 1) continue;
+      const candidate = verified.get(projectPath.key) || { parents: new Set(), count: 0 };
+      candidate.parents.add(parent.projectPath.key);
+      candidate.count++;
+      verified.set(projectPath.key, candidate);
+    }
+  }
+  for (const [key, candidate] of verified) {
+    const project = projects.get(key);
+    if (candidate.count === project.sessionCount && candidate.parents.size === 1) {
+      project.chooserParentKey = candidate.parents.values().next().value;
+    }
+  }
+}
+
 async function discoverQoderProjects(options) {
   const { signal, onDiagnostic } = options;
   const context = createProjectPathContext({ ...options, sourceKind: SOURCE_KIND });
@@ -58,12 +96,25 @@ async function discoverQoderProjects(options) {
   const sessionsRoot = rootFor(sourceHome);
   const files = await storage.collectQoderFiles(sessionsRoot, signal, onDiagnostic);
   const projects = new Map();
-  for (const file of files) {
+  const parents = new Map();
+  const childrenByParent = new Map();
+  const incompleteParents = new Set();
+  const artifacts = files.map((file) => {
+    const parts = path.relative(sessionsRoot, file).split(path.sep);
+    return { file, sourceFile: parts.join('/'),
+      parentFile: parts.length === 4 ? parts[0] + '/' + parts[1] + '.jsonl' : '' };
+  });
+  const parentFiles = new Set(artifacts.map(({ parentFile }) => parentFile).filter(Boolean));
+  for (const { file, sourceFile, parentFile } of artifacts) {
     storage.abort(signal);
     try {
-      const document = storage.parseQoderDocument(await storage.readQoderSnapshot(file, { sessionsRoot, signal }), path.relative(sessionsRoot, file));
-      if (!document.cwd) continue;
+      const document = storage.parseQoderDocument(await storage.readQoderSnapshot(file, { sessionsRoot, signal }), sourceFile);
       const projectPath = projectPathFor(document.cwd, context, file, onDiagnostic);
+      if (parentFile) {
+        const children = childrenByParent.get(parentFile) || [];
+        children.push({ projectPath: projectPath.status === 'valid' ? projectPath : null, callId: document.parentToolUseId });
+        childrenByParent.set(parentFile, children);
+      }
       if (projectPath.status !== 'valid') continue;
       const repoRoot = projectPath.path;
       const project = projects.get(projectPath.key) || { repoRoot, projectPath,
@@ -76,9 +127,18 @@ async function discoverQoderProjects(options) {
       const updatedAt = document.rows.map((row) => logical.iso(row.parsed?.timestamp)).filter(Boolean).at(-1) || '';
       if (updatedAt > project.updatedAt) project.updatedAt = updatedAt;
       projects.set(projectPath.key, project);
-    } catch (error) { report(error, file, onDiagnostic, signal); }
+      if (parentFiles.has(sourceFile)) {
+        parents.set(sourceFile, { projectPath, agentCalls: logical.uniqueAgentCallIds(document.rows, document.id) });
+      }
+    } catch (error) {
+      if (parentFile) incompleteParents.add(parentFile);
+      report(error, file, onDiagnostic, signal);
+    }
   }
+  annotateQoderProjectParents(projects, parents, childrenByParent, incompleteParents);
   for (const project of projects.values()) {
+    const chooserGroup = qoderProjectGroup(project.projectPath);
+    if (chooserGroup) project.chooserGroup = chooserGroup;
     try { project.exists = (await fsp.stat(project.repoRoot)).isDirectory(); } catch { project.exists = false; }
   }
   return [...projects.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.repoRoot.localeCompare(b.repoRoot));

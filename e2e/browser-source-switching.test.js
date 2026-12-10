@@ -370,6 +370,44 @@ test('browser chooser selects Qoder and reads native message Detail and Raw', as
 
 });
 
+test('Qoder chooser folds temporary projects and keeps verified subagent directories openable', async (t) => {
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'qoder-chooser-groups-'));
+  t.after(() => fsp.rm(home, { recursive: true, force: true }));
+  const directory = path.join(home, 'projects', 'fixture');
+  const subagents = path.join(directory, 'parent', 'subagents');
+  await fsp.mkdir(subagents, { recursive: true });
+  const project = path.join(home, 'repository');
+  const child = path.join(project, 'subagent-cwd');
+  const workspace = 'C:\\Users\\Fixture\\.qoderworkcn\\workspace\\temporary';
+  const remote = 'C:\\Users\\Fixture\\AppData\\Roaming\\com.qodercn.app.stable\\remote-control\\sessions\\device\\task';
+  const userRow = (cwd, text, fields = {}) => ({ type: 'user', uuid: 'u', sessionId: 'parent', cwd,
+    message: { role: 'user', content: text }, ...fields });
+  const write = (filename, records) => fsp.writeFile(filename, records.map((row) => JSON.stringify(row)).join('\n') + '\n');
+  await write(path.join(directory, 'parent.jsonl'), [userRow(project, 'Main project'),
+    { type: 'assistant', uuid: 'a', parentUuid: 'u', cwd: project, sessionId: 'parent', message: { role: 'assistant',
+      content: [{ type: 'tool_use', id: 'agent-call', name: 'Agent', input: {} }] } }]);
+  await write(path.join(subagents, 'agent-child.jsonl'), [userRow(child, 'QODER_GROUPED_CHILD', { agentId: 'child', parent_tool_use_id: 'agent-call' })]);
+  await write(path.join(directory, 'temporary.jsonl'), [userRow(workspace, 'Temporary Qoder workspace')]);
+  await write(path.join(directory, 'remote.jsonl'), [userRow(remote, 'Qoder remote task')]);
+
+  const { page } = await openSourceSwitchChooser(t, { server: { source: 'qoder', qoderHome: home } });
+  const groups = page.locator('#projectList details[data-project-group]');
+  await groups.first().waitFor();
+  assert.equal(await groups.count(), 3);
+  assert.equal(await page.locator('#projectList .projectItem:visible').count(), 1);
+  const workspaceGroup = page.locator('details[data-project-group="qoder-workspaces"]');
+  await workspaceGroup.locator('summary').click();
+  assert.equal(await workspaceGroup.locator('.projectItem').isVisible(), true);
+  const remoteGroup = page.locator('details[data-project-group="qoder-remote-tasks"]');
+  await remoteGroup.locator('summary').click();
+  assert.equal(await remoteGroup.locator('.projectItem').isVisible(), true);
+  const childGroup = page.locator('.projectWithSubagents details');
+  assert.equal(await childGroup.locator('.projectItem').isVisible(), false);
+  await childGroup.locator('summary').click();
+  await childGroup.locator('.projectItem').click();
+  await page.waitForFunction(() => document.querySelector('#timeline')?.textContent.includes('QODER_GROUPED_CHILD'));
+});
+
 test('browser source replacement preserves the remembered Main Trajectory presentation without stale event ownership', async (t) => {
   const fixture = await makeClaudeSwitchFixture(t);
   const { page } = await openSourceSwitchChooser(t, {
