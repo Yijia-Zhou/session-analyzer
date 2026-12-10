@@ -22,12 +22,14 @@ function loadFrom(out) {
 
 const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'));
 
-test('the plain export matches the frozen tree for the current data revision', async (t) => {
+test('the plain export matches the frozen data and agent text snapshot', async (t) => {
   const { directory, codexHome, repo } = await createStaticExportFixture();
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const out = path.join(directory, 'site');
   await exportStaticSite({ source: 'codex', codexHome, repo, projectPathSemantics: 'posix', agentText: true, out });
-  assert.equal(sha256(JSON.stringify(await readTree(out))), '384ecc228c9452e257250217001522a1b3b18bf0f4d1d1fb7bfeb75945623f78');
+  const files = await readTree(out, { snapshot: true });
+  assert.equal(sha256(JSON.stringify(files)), '0a5a710097548800c49eb0dc33cff36c8345af62d4081329c2ad75afa799e67c',
+    'Regenerate with node scripts/static-export-tree-hash.js --snapshot');
 });
 
 test('publisher additions preserve exact source hashing, project search and text evidence', async (t) => {
