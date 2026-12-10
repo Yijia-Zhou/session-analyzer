@@ -29,7 +29,7 @@ const { readStaticOverlay } = require('./static-overlay');
 const checkoutRoot = path.resolve(__dirname, '..');
 const publicRoot = path.join(checkoutRoot, 'public');
 // Increment when the same released package version can produce different data bytes.
-const DATA_REVISION = 3;
+const DATA_REVISION = 4;
 const layers = ['main', 'protocol', 'raw'];
 const defaults = { maxFileBytes: 5 * 1024 * 1024, locales: ['en', 'zh-CN'], title: 'Session Analyzer', raw: true, agentText: false };
 const supportedImages = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif' };

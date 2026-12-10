@@ -91,6 +91,7 @@ test('package metadata exposes the session-analyzer CLI', () => {
   assert.equal(pkg.scripts.prepublishOnly, 'npm run release:check');
   assert.deepEqual(pkg.dependencies, {
     acorn: '8.15.0',
+    katex: '0.19.1',
     'markdown-it': '14.3.2',
   });
   assert.deepEqual(pkg.allowScripts, {
@@ -217,15 +218,37 @@ test('trusted publishing stages only verified bytes behind a human approval boun
   assert.doesNotMatch(stage, /npm ci|npm run|npx |npm publish(?:\s|$)/u);
 });
 
-test('packaged third-party notice preserves the Highlight.js license', () => {
+test('packaged third-party notice preserves the Highlight.js and KaTeX licenses and assets', () => {
   const normalizeEol = (value) => value.replace(/\r\n/gu, '\n').trim();
   const notice = normalizeEol(fs.readFileSync(path.join(repoRoot, 'THIRD_PARTY_NOTICES.md'), 'utf8'));
   const highlightLicense = normalizeEol(fs.readFileSync(path.join(repoRoot, 'node_modules', 'highlight.js', 'LICENSE'), 'utf8'));
+  const katexLicense = normalizeEol(fs.readFileSync(path.join(repoRoot, 'node_modules', 'katex', 'LICENSE'), 'utf8'));
 
   assert.match(notice, /Highlight\.js 11\.11\.1/u);
   assert.match(notice, /public\/vendor\/highlightjs\/highlight\.min\.js/u);
   assert.match(notice, /public\/vendor\/highlightjs\/github\.min\.css/u);
   assert.ok(notice.includes(highlightLicense));
+
+  assert.match(notice, /KaTeX 0\.19\.1/u);
+  assert.match(notice, /public\/vendor\/katex\/katex\.min\.css/u);
+  assert.match(notice, /public\/vendor\/katex\/fonts\/\*\.woff2/u);
+  assert.ok(notice.includes(katexLicense));
+
+  const vendorKatexCss = fs.readFileSync(path.join(repoRoot, 'public', 'vendor', 'katex', 'katex.min.css'), 'utf8');
+  const distKatexCss = fs.readFileSync(path.join(repoRoot, 'node_modules', 'katex', 'dist', 'katex.min.css'), 'utf8')
+    .replace(/,url\(fonts\/[^)]+\.woff\)\s*format\("woff"\),url\(fonts\/[^)]+\.ttf\)\s*format\("truetype"\)/gu, '')
+    .replace(/\r\n?/gu, '\n')
+    .trimEnd() + '\n';
+  assert.equal(vendorKatexCss, distKatexCss);
+  assert.doesNotMatch(vendorKatexCss, /\.(?:woff|ttf)\)/u);
+
+  const vendorFonts = fs.readdirSync(path.join(repoRoot, 'public', 'vendor', 'katex', 'fonts')).sort();
+  const distFonts = fs.readdirSync(path.join(repoRoot, 'node_modules', 'katex', 'dist', 'fonts')).filter((f) => f.endsWith('.woff2')).sort();
+  assert.deepEqual(vendorFonts, distFonts);
+  for (const font of vendorFonts) {
+    assert.ok(fs.readFileSync(path.join(repoRoot, 'public', 'vendor', 'katex', 'fonts', font))
+      .equals(fs.readFileSync(path.join(repoRoot, 'node_modules', 'katex', 'dist', 'fonts', font))), font);
+  }
 });
 
 test('source setup docs bootstrap exact npm before strict installation', () => {
@@ -347,6 +370,27 @@ test('npm pack manifest contains only approved runtime and documentation files',
     'public/styles.css',
     'public/vendor/highlightjs/github.min.css',
     'public/vendor/highlightjs/highlight.min.js',
+    'public/vendor/katex/katex.min.css',
+    'public/vendor/katex/fonts/KaTeX_AMS-Regular.woff2',
+    'public/vendor/katex/fonts/KaTeX_Caligraphic-Bold.woff2',
+    'public/vendor/katex/fonts/KaTeX_Caligraphic-Regular.woff2',
+    'public/vendor/katex/fonts/KaTeX_Fraktur-Bold.woff2',
+    'public/vendor/katex/fonts/KaTeX_Fraktur-Regular.woff2',
+    'public/vendor/katex/fonts/KaTeX_Main-BoldItalic.woff2',
+    'public/vendor/katex/fonts/KaTeX_Main-Bold.woff2',
+    'public/vendor/katex/fonts/KaTeX_Main-Italic.woff2',
+    'public/vendor/katex/fonts/KaTeX_Main-Regular.woff2',
+    'public/vendor/katex/fonts/KaTeX_Math-BoldItalic.woff2',
+    'public/vendor/katex/fonts/KaTeX_Math-Italic.woff2',
+    'public/vendor/katex/fonts/KaTeX_SansSerif-Bold.woff2',
+    'public/vendor/katex/fonts/KaTeX_SansSerif-Italic.woff2',
+    'public/vendor/katex/fonts/KaTeX_SansSerif-Regular.woff2',
+    'public/vendor/katex/fonts/KaTeX_Script-Regular.woff2',
+    'public/vendor/katex/fonts/KaTeX_Size1-Regular.woff2',
+    'public/vendor/katex/fonts/KaTeX_Size2-Regular.woff2',
+    'public/vendor/katex/fonts/KaTeX_Size3-Regular.woff2',
+    'public/vendor/katex/fonts/KaTeX_Size4-Regular.woff2',
+    'public/vendor/katex/fonts/KaTeX_Typewriter-Regular.woff2',
     'server.js',
     'skills/history-retrieval/SKILL.md',
     'skills/history-retrieval/references/browser-handoff.md',
@@ -489,6 +533,7 @@ test('npm pack manifest contains only approved runtime and documentation files',
     'src/shared/static-reference.js',
     'src/shared/terminal-text.js',
     'src/shared/transcript-markdown.js',
+    'src/shared/transcript-math.js',
     'src/source-adapter-contract.js',
     'src/static-agent-text.js',
     'src/static-overlay.js',

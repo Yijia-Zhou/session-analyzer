@@ -97,3 +97,26 @@ for (const shape of ['soft-broken emails', 'unregistered schemes']) {
     assert.equal(result.status, 0, result.stderr);
   });
 }
+
+test('KaTeX rendering blocks unsafe URLs, HTML injection, and runaway macro expansion', () => {
+  const payload = [
+    '$\\href{javascript:alert(1)}{click}$',
+    '$\\url{javascript:alert(1)}$',
+    '$\\htmlClass{evil}{x}$',
+    '$\\htmlStyle{color:red}{x}$',
+    '$\\includegraphics{https://evil.example/x.png}$',
+    '$<script>alert(1)</script>$',
+    '\\(<script>alert(2)</script>\\)',
+    '$\\def\\a{\\a}\\a$',
+    `$${'x+'.repeat(5000)}y$`,
+    '$\\frac{1$',
+  ].join('\n\n');
+
+  for (const [source, render] of Object.entries(renderers)) {
+    const html = render(payload);
+    assert.doesNotMatch(html, /<script|<img|href="javascript:|src="https:\/\/evil\.example|class="evil"|style="color:\s*red/iu,
+      `${source} blocked unsafe KaTeX constructs`);
+    assert.match(html, /class="katex-error"/u, `${source} safely fell back on invalid/infinite-macro math`);
+    assert.match(html, /style="color:#cc0000;">\\href<\/span>/u, `${source} disabled \\href via trust=false`);
+  }
+});
