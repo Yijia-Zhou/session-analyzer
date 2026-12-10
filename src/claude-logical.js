@@ -7,9 +7,13 @@ function createClaudeLogicalBuilder(deps) {
     blockText,
     blockSearchText,
     claudeBashEditDiff,
+    deltaNamesFile,
     rawRef,
+    recordedDuration,
+    sameRecordedCommand,
     stringifyValue,
     stringifySearchValue,
+    taskStopReceiptEchoesResult,
     toolInputFiles,
     truncate,
   } = deps;
@@ -150,7 +154,7 @@ function createClaudeLogicalBuilder(deps) {
 
   function toolKind(name) {
     const normalized = String(name || '').toLowerCase();
-    if (normalized === 'bash') return 'command';
+    if (['bash', 'powershell'].includes(normalized)) return 'command';
     if (normalized === 'read') return 'read';
     if (['write', 'edit', 'multiedit', 'notebookedit'].includes(normalized)) return 'patch';
     if (['websearch', 'webfetch'].includes(normalized)) return 'web_search';
@@ -166,6 +170,7 @@ function createClaudeLogicalBuilder(deps) {
   function toolLabel(kind, name, status, lifecycle = null) {
     if (lifecycle?.kind === 'background_command') {
       if (status === 'failed') return 'Failed background command';
+      if (status === 'incomplete' && lifecycle.terminal?.status === 'stopped') return 'Stopped background command';
       if (status === 'incomplete') return 'Incomplete background command';
       return 'Background command';
     }
@@ -188,11 +193,18 @@ function createClaudeLogicalBuilder(deps) {
     if (kind === 'web_search') return String(name).toLowerCase() === 'webfetch' ? 'Web fetch' : 'Web search';
     if (kind === 'agent_coordination') return 'Agent coordination';
     if (kind === 'mcp_call') return 'MCP call';
+    if (name === 'AskUserQuestion') return 'User input';
     return 'Other tool call';
   }
 
   function toolPreview(call, kind) {
     const input = call.input || {};
+    if (call.name === 'AskUserQuestion' && Array.isArray(input.questions)) {
+      const prompts = input.questions.slice(0, 16)
+        .map((item) => typeof item?.question === 'string' ? item.question.slice(0, 240).trim() : '')
+        .filter(Boolean);
+      return prompts.length ? truncate(prompts.join(' · ')) : call.name;
+    }
     if (call.name === 'TaskCreate') return truncate(input.subject || input.description || call.name);
     if (call.name === 'TaskUpdate') {
       const task = input.taskId ? `Task #${input.taskId}` : call.name;
@@ -296,6 +308,8 @@ function createClaudeLogicalBuilder(deps) {
     const callsById = new Map();
     const resultsById = new Map();
     for (const raw of raws) {
+      // Request mirrors repeat tool IDs and can fill in placeholder results.
+      if (raw.recordType !== 'assistant' && raw.recordType !== 'user') continue;
       for (const call of raw.toolCalls || []) {
         const match = { raw, call };
         callByBlock.set(blockIdentity(raw, call.blockIndex), match);
@@ -653,19 +667,20 @@ function createClaudeLogicalBuilder(deps) {
         resultRawIndex: resultMatch.raw.rawIndex,
       };
     }
-    if (
-      callMatch.call.name === 'Bash'
-      && typeof structured.backgroundTaskId === 'string'
-      && structured.backgroundTaskId.trim()
-      && Number.isFinite(structured.timedOutAfterMs)
-      && structured.timedOutAfterMs > 0
-    ) {
+    const backgroundTaskId = taskIdentifier(structured.backgroundTaskId);
+    const timedOut = Number.isFinite(structured.timedOutAfterMs) && structured.timedOutAfterMs > 0;
+    const requestedBackground = callMatch.call.input.run_in_background === true && structured.timedOutAfterMs == null;
+    if (['Bash', 'PowerShell'].includes(callMatch.call.name) && backgroundTaskId
+        && (timedOut || requestedBackground) && structured.interrupted !== true
+        && callMatch.raw.recordType === 'assistant' && resultMatch.raw.recordType === 'user'
+        && (!resultMatch.raw.sourceToolAssistantUUID || resultMatch.raw.sourceToolAssistantUUID === callMatch.raw.uuid)
+        && resultStatus(resultMatch) === 'success') {
       return {
         callKey,
         call: callMatch.call,
         kind: 'background_command',
-        taskId: structured.backgroundTaskId.trim(),
-        timedOutAfterMs: structured.timedOutAfterMs,
+        taskId: backgroundTaskId,
+        timedOutAfterMs: timedOut ? structured.timedOutAfterMs : null,
         resultRawIndex: resultMatch.raw.rawIndex,
       };
     }
@@ -723,6 +738,30 @@ function createClaudeLogicalBuilder(deps) {
       };
     }
     return null;
+  }
+
+  function commandStopsByTaskId(toolCorrelation) {
+    const stops = new Map();
+    for (const [callKey, { raw, call }] of toolCorrelation.callByBlock) {
+      if (call.name !== 'TaskStop' || raw.recordType !== 'assistant') continue;
+      const match = toolCorrelation.resultByCallBlock.get(callKey);
+      if (match?.raw.recordType !== 'user' || resultStatus(match) !== 'success') continue;
+      if (match.raw.sourceToolAssistantUUID && match.raw.sourceToolAssistantUUID !== raw.uuid) continue;
+      const receipt = uniquelyOwnedStructuredResult(match);
+      const taskId = taskIdentifier(receipt?.task_id);
+      const summary = `Successfully stopped task: ${taskId}`;
+      const prefix = `${summary} (`;
+      const { task_id: requestedTask, shell_id: requestedShell } = call.input;
+      if (!taskId || taskId !== receipt.task_id || taskId !== (requestedTask ?? requestedShell)
+          || (requestedShell != null && requestedShell !== taskId)
+          || receipt.task_type !== 'local_bash' || typeof receipt.command !== 'string' || !receipt.command.trim()
+          || typeof receipt.message !== 'string' || receipt.message.length <= prefix.length + 1
+          || !receipt.message.startsWith(prefix)
+          || !receipt.message.endsWith(')')
+          || !taskStopReceiptEchoesResult(receipt, match.result.content)) continue;
+      appendIndexedValue(stops, taskId, { callIndex: raw.rawIndex, command: receipt.command, summary });
+    }
+    return stops;
   }
 
   function buildAsyncLifecycleCorrelation(raws, toolCorrelation) {
@@ -796,6 +835,7 @@ function createClaudeLogicalBuilder(deps) {
       appendIndexedValue(notificationsByCall, owner.callKey, notification);
     }
 
+    const commandStops = commandStopsByTaskId(toolCorrelation);
     const lifecycleByCallBlock = new Map();
     const matchedNotificationRawIds = new Set();
     for (const launch of launches) {
@@ -838,6 +878,20 @@ function createClaudeLogicalBuilder(deps) {
       const acceptedNotificationRaws = ambiguous
         ? []
         : notifications.map((notification) => notification.raw);
+      if (launch.kind === 'background_command' && !notifications.length
+          && initialLaunchesByTaskId.get(launch.taskId)?.length === 1) {
+        const stops = commandStops.get(launch.taskId) || [];
+        const [stop] = stops;
+        if (stops.length === 1 && stop.callIndex > launch.resultRawIndex
+            && sameRecordedCommand(stop.command, launch.call.input.command)) {
+          // The TaskStop event owns the receipt. Adding its Raw References
+          // here would make a copied launch span the fork boundary.
+          acceptedNotifications.push({
+            status: 'stopped', summary: stop.summary, sourceText: '',
+            outputFile: '', result: '', recovery: '', usage: null, exitCode: null,
+          });
+        }
+      }
       if (!ambiguous) {
         for (const notification of notifications) {
           matchedNotificationRawIds.add(notification.raw.rawId);
@@ -878,11 +932,11 @@ function createClaudeLogicalBuilder(deps) {
     return { lifecycleByCallBlock, matchedNotificationRawIds };
   }
 
-  function deltaTouchedFiles(rows) {
+  function deltaTouchedFiles(rows, inputFiles) {
     return rows.flatMap((raw) => {
       const record = raw.parsed || {};
       return [
-        record.trackingPath,
+        inputFiles.some((file) => deltaNamesFile(record, file)) ? '' : record.trackingPath,
         record.filePath,
         record.file_path,
         record.path,
@@ -898,6 +952,21 @@ function createClaudeLogicalBuilder(deps) {
     if (text) return text;
     if (!hasUniqueStructuredResultOwner(match)) return '';
     return raw.output || stringifySearchValue(raw.toolUseResult);
+  }
+
+  function webSearchDuration(structured) {
+    const seconds = recordedDuration(structured?.durationSeconds);
+    return seconds == null ? null : recordedDuration(Math.round(seconds * 1000));
+  }
+
+  function shellErrorExitCode(kind, match) {
+    if (kind !== 'command' || !match?.result.isError || !hasUniqueStructuredResultOwner(match)) return null;
+    const { raw, result } = match;
+    if (typeof result.content !== 'string' || raw.toolDenialKind
+        || raw.toolUseResult !== `Error: ${result.content}`) return null;
+    const exit = /^Exit code (-?\d+)(?:\r?\n|$)/u.exec(result.content);
+    const code = exit ? Number(exit[1]) : 0;
+    return Number.isSafeInteger(code) && code !== 0 ? code : null;
   }
 
   function lifecycleSearchText(lifecycle) {
@@ -947,9 +1016,10 @@ function createClaudeLogicalBuilder(deps) {
     const searchableResult = bashEditDiff
       ? Object.fromEntries(Object.entries(structuredResult).filter(([key]) => key !== 'bashEditDiff'))
       : structuredResult;
+    const inputFiles = toolInputFiles(call.name, call.input);
     const touchedFiles = [
-      ...toolInputFiles(call.name, call.input),
-      ...deltaTouchedFiles(supplements),
+      ...inputFiles,
+      ...deltaTouchedFiles(supplements, inputFiles),
       ...bashEditFiles,
     ];
     const raws = [callRaw, result, ...supplements, ...(lifecycle?.notificationRaws || [])];
@@ -991,10 +1061,11 @@ function createClaudeLogicalBuilder(deps) {
       outputStats: {
         exitCode: lifecycle?.terminal?.exitCode
           ?? (ownsResultMetadata ? result?.exitCode : null)
+          ?? (lifecycle ? null : shellErrorExitCode(ordinaryKind, resultMatch))
           ?? null,
         durationMs: lifecycle?.terminal?.usage?.durationMs
-          ?? (ownsResultMetadata ? result?.durationMs : 0)
-          ?? 0,
+          ?? (ownsResultMetadata ? result?.durationMs : null)
+          ?? (call.name === 'WebSearch' ? webSearchDuration(structuredResult) : null),
       },
       raws,
       channels: raws.map((raw) => raw?.recordType),

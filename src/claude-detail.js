@@ -14,7 +14,9 @@ const {
   blockText,
   claudeBashEditDiff,
   claudeRawRef,
+  isPlainObject,
   rawEventsForLogicalEvent,
+  singleToolResultText,
   stringifyValue,
 } = require('./claude-source');
 
@@ -266,6 +268,138 @@ function taskToolPlanSection(call, structured, locale) {
   return null;
 }
 
+function questionCardFits(questions, answers) {
+  if (!Array.isArray(questions) || !questions.length || questions.length > 16) return false;
+  let remainingOptions = 64;
+  let remainingChars = 16_000;
+  function countText(...values) {
+    for (const value of values) {
+      if (typeof value === 'string') remainingChars -= value.length;
+    }
+    return remainingChars >= 0;
+  }
+
+  for (const question of questions) {
+    if (!isPlainObject(question)) continue;
+    const { header, question: prompt, options } = question;
+    if (!countText(header, prompt, recordedAnswer(answers, prompt))) return false;
+    if (!Array.isArray(options)) continue;
+    remainingOptions -= options.length;
+    if (remainingOptions < 0) return false;
+    for (const option of options) {
+      if (isPlainObject(option) && !countText(option.label, option.description)) return false;
+    }
+  }
+  return true;
+}
+
+function recordedAnswer(answers, prompt) {
+  return typeof prompt === 'string' && !prompt.includes(DATA_URL_MARKER)
+    && Object.hasOwn(answers, prompt) && typeof answers[prompt] === 'string'
+    ? answers[prompt]
+    : '';
+}
+
+function uniqueMultiSelectLabels(answer, labels) {
+  const separator = ', ';
+  const starts = [0];
+  for (let comma = answer.indexOf(separator); comma !== -1; comma = answer.indexOf(separator, comma + separator.length)) {
+    starts.push(comma + separator.length);
+  }
+
+  const ambiguous = Symbol('ambiguous selection');
+  const suffixes = new Map([[answer.length, { label: '', rest: null }]]);
+  for (const start of starts.reverse()) {
+    if (start === answer.length) continue;
+    let match;
+    for (const label of labels) {
+      if (!answer.startsWith(label, start)) continue;
+      const end = start + label.length;
+      const atEnd = end === answer.length;
+      if (!atEnd && (end + separator.length >= answer.length || !answer.startsWith(separator, end))) continue;
+      const rest = suffixes.get(atEnd ? end : end + separator.length);
+      if (!rest) continue;
+      if (match || rest === ambiguous) {
+        match = ambiguous;
+        break;
+      }
+      match = { label, rest };
+    }
+    if (match) suffixes.set(start, match);
+  }
+
+  const selection = suffixes.get(0);
+  if (!selection || selection === ambiguous) return [];
+  const selected = [];
+  for (let item = selection; item.label; item = item.rest) selected.push(item.label);
+  return new Set(selected).size === selected.length ? selected : [];
+}
+
+function userInputSection(request, structured) {
+  const recorded = isPlainObject(structured?.answers) ? structured.answers : {};
+  if (!questionCardFits(request.questions, recorded)) return null;
+
+  const text = (value) => typeof value === 'string' ? sanitizeClaudeDetailText(value).trim() : '';
+  const questions = request.questions.map((question) => {
+    if (!isPlainObject(question)) return null;
+    const prompt = text(question.question);
+    if (!prompt) return null;
+    const options = (Array.isArray(question.options) ? question.options : []).filter((option) => (
+      isPlainObject(option) && typeof option.label === 'string' && option.label.trim()
+    ));
+    const answer = recordedAnswer(recorded, question.question);
+    const labels = new Set(options.map((option) => option.label));
+    const selected = answer.includes(DATA_URL_MARKER) ? [] : question.multiSelect === true
+      ? uniqueMultiSelectLabels(answer, labels)
+      : labels.has(answer) ? [answer] : [];
+    const answers = selected.length ? selected : answer.trim() ? [answer] : [];
+    return {
+      id: '',
+      title: text(question.header),
+      prompt,
+      options: options.map((option) => ({
+        label: text(option.label),
+        description: text(option.description),
+        selected: selected.includes(option.label),
+      })),
+      answers: answers.map((value) => sanitizeClaudeDetailText(value)),
+    };
+  }).filter(Boolean);
+  // The preflight bounds the work. Account for JSON escaping and card fields
+  // in the final size before handing the section to shared Detail sanitization.
+  if (!questions.length || JSON.stringify(questions).length > 16_000) return null;
+  return { purpose: 'content', type: 'user_input', title: 'User input', questions };
+}
+
+function userInputRepeatsResult(section, event, request, structured, content) {
+  if (event.status !== 'success' || section.questions.length !== request.questions.length
+      || !section.questions.every((question) => question.answers.length)
+      || !isPlainObject(structured?.answers)) return false;
+  if (!Object.entries(structured).every(([key, value]) => ['questions', 'answers'].includes(key)
+      || (key === 'annotations' && isPlainObject(value) && !Object.keys(value).length))) return false;
+
+  const prompts = new Set(request.questions.map((question) => question.question));
+  const answers = Object.entries(structured.answers);
+  if (prompts.size !== section.questions.length || answers.length !== prompts.size
+      || !answers.every(([prompt]) => prompts.has(prompt))) return false;
+
+  // Compare the entire recorded text with the known writer's answer echo.
+  // A single text block can still carry notes after the echoed answers.
+  const text = singleToolResultText(content);
+  if (!text || text.includes(DATA_URL_MARKER)) return false;
+  const pairs = answers.map(([prompt, answer]) => `"${prompt}"="${answer}"`).join(', ');
+  return text === `User has answered your questions: ${pairs}. You can now continue with the user's answers in mind.`;
+}
+
+function terminalNotice(status, text, purpose) {
+  return noticeSection(
+    status === 'stopped' ? 'Stopped' : 'Completion',
+    text,
+    ['failed', 'error'].includes(status) ? 'error' : status === 'stopped' ? 'warning' : 'info',
+    purpose,
+  );
+}
+
 function lifecycleDetailSections(event, locale) {
   const lifecycle = event?.lifecycle;
   if (!lifecycle) return { timelineSections: [], inspectorSections: [] };
@@ -316,16 +450,11 @@ function lifecycleDetailSections(event, locale) {
     );
   const timelineSections = [];
   const inspectorSections = [noticeSection('Lifecycle', launchText, terminal ? 'info' : 'warning', 'context')];
-  if (terminal) inspectorSections.unshift(noticeSection('Completion',
+  if (terminal) inspectorSections.unshift(terminalNotice(terminal.status,
     [terminal.summary || terminal.status, terminal.exitCode != null ? (locale === 'zh-CN' ? `进程退出码 ${terminal.exitCode}` : `Process exit code ${terminal.exitCode}`) : ''].filter(Boolean).join(' · '),
-    ['failed', 'error'].includes(terminal.status) ? 'error' : 'info', 'content'));
+    'content'));
   for (const notification of notifications) {
-    timelineSections.push(noticeSection(
-      'Completion',
-      notification.summary,
-      ['failed', 'error'].includes(notification.status) ? 'error' : 'info',
-      'result',
-    ));
+    timelineSections.push(terminalNotice(notification.status, notification.summary, 'result'));
     if (isWorkflow) {
       inspectorSections.push(jsonSection('Workflow terminal', {
         status: notification.status,
@@ -397,10 +526,22 @@ function toolDetailSections(raws, event, locale) {
   }
 
   if (event.kind === 'command') {
-    timelineSections.push(codeSection('Command', request.command || stringifyValue(request), 'bash', 'command', 'request'));
-    timelineSections.push(terminalSection('stdout', structuredResult?.stdout || (event.lifecycle ? '' : resultText), 'stdout', 'result'));
-    timelineSections.push(terminalSection('stderr', structuredResult?.stderr, 'stderr', 'result'));
+    const isPowerShell = call?.name.toLowerCase() === 'powershell';
+    const language = isPowerShell ? 'powershell' : 'bash';
+    const { stdout, stderr } = structuredResult || {};
+    const streams = [stdout, stderr].filter(Boolean);
+    timelineSections.push(codeSection('Command', request.command || stringifyValue(request), language, 'command', 'request'));
+    timelineSections.push(terminalSection('stdout', stdout, 'stdout', 'result'));
+    timelineSections.push(terminalSection('stderr', stderr, 'stderr', 'result'));
+    if (resultText && !streams.includes(resultText) && streams.join('\n') !== resultText) {
+      const stream = event.status === 'failed' ? 'stderr' : 'stdout';
+      const title = event.lifecycle ? 'Launch result' : streams.length ? 'Result' : stream;
+      timelineSections.push(terminalSection(title, resultText, stream, 'result'));
+    }
     inspectorSections.push(jsonSection('Arguments', request, 'request'));
+    if (isPowerShell) {
+      inspectorSections.push(jsonSection(event.lifecycle ? 'Launch result' : 'Structured result', structuredResult, 'result'));
+    }
     if (call?.name === 'Bash' && structuredResult?.bashEditDiff != null) {
       const diff = event.status !== 'declined' ? claudeBashEditDiff(structuredResult) : null;
       if (diff) {
@@ -442,11 +583,13 @@ function toolDetailSections(raws, event, locale) {
       'result',
     ));
   } else {
+    const userInput = call?.name === 'AskUserQuestion' ? userInputSection(request, structuredResult) : null;
+    timelineSections.push(userInput);
     inspectorSections.push(jsonSection('Request', request, 'request'));
     if (structuredResult && typeof structuredResult === 'object') {
       inspectorSections.push(jsonSection(event.lifecycle ? 'Launch result' : 'Structured result', structuredResult, 'result'));
     }
-    if (!event.lifecycle) {
+    if (!event.lifecycle && !(userInput && userInputRepeatsResult(userInput, event, request, structuredResult, resultBlock?.content))) {
       timelineSections.push(terminalSection('Result', resultText, event.status === 'failed' ? 'stderr' : 'stdout', 'result'));
     }
   }

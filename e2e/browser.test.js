@@ -419,7 +419,7 @@ for (const locale of ['en', 'zh-CN']) test(`Codex reverted rollout chain reads o
   assert.ok((await page.locator('#timeline .event.searchHit').textContent()).includes('CURRENT_CHAIN_INPUT'));
 });
 
-for (const locale of ['en', 'zh-CN']) test(`Claude background terminal evidence stays on the owning MCP and Monitor operation (${locale})`, async (t) => {
+for (const locale of ['en', 'zh-CN']) test(`Claude background terminal evidence stays on the owning operation (${locale})`, async (t) => {
   const claudeHome = await fsp.mkdtemp(path.join(os.tmpdir(), 'claude-background-browser-'));
   t.after(() => fsp.rm(claudeHome, { recursive: true, force: true }));
   const project = path.join(claudeHome, 'repo');
@@ -443,9 +443,23 @@ for (const locale of ['en', 'zh-CN']) test(`Claude background terminal evidence 
     rows.push({ type: 'user', origin: { kind: 'task-notification' }, promptSource: 'system',
       message: { content: `<task-notification><task-id>${taskId}</task-id>${name === 'Monitor' ? `<tool-use-id>${id}</tool-use-id>` : ''}<status>${status}</status><summary>Synthetic ${status}</summary><${tag}>${result}</${tag}></task-notification>` } });
   }
+  const command = 'synthetic-long-running-command';
+  const taskId = 'synthetic-shell';
+  const stopMessage = `Successfully stopped task: ${taskId} (${command})`;
+  rows.push(
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'shell', name: 'Bash',
+      input: { command, run_in_background: true } }] } },
+    { type: 'user', toolUseResult: { backgroundTaskId: taskId }, message: { content: [{
+      type: 'tool_result', tool_use_id: 'shell', content: 'Launched',
+    }] } },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'stop', name: 'TaskStop',
+      input: { task_id: taskId } }] } },
+    { type: 'user', toolUseResult: { task_id: taskId, task_type: 'local_bash', command, message: stopMessage },
+      message: { content: [{ type: 'tool_result', tool_use_id: 'stop', content: stopMessage }] } },
+  );
   await writeJsonl(path.join(claudeHome, 'projects', 'synthetic', `${sourceId}.jsonl`), rows.map((record, i) => ({
     uuid: `synthetic-${i}`, ...record, cwd: project, sessionId: sourceId, version: '2.1.283',
-    timestamp: `2026-09-29T10:00:0${i}.000Z`,
+    timestamp: new Date(Date.UTC(2026, 8, 29, 10, 0, i)).toISOString(),
   })));
   const index = await buildClaudeSourceBackedIndex({ repoRoot: project, claudeHome });
   const sessionId = analyzerSessionId(sourceId);
@@ -466,6 +480,62 @@ for (const locale of ['en', 'zh-CN']) test(`Claude background terminal evidence 
     await page.locator('#detail [data-detail-action="raw"]').click();
     await waitForDetailView(page, 'rawRefs');
     await page.waitForFunction(text => document.querySelector('#detail .rawRefsView')?.textContent.includes(text), output);
+  }
+  const stopped = session.logicalEvents.find((item) => item.callId === 'shell');
+  assert.equal(stopped.status, 'incomplete');
+  assert.equal(stopped.lifecycle.terminal.status, 'stopped');
+  const card = page.locator(`#timeline .event[data-event-id="${stopped.id}"]`);
+  assert.match(await card.innerText(), locale === 'en' ? /Stopped background command/u : /已停止的后台命令/u);
+  await card.click();
+  await waitForDetailView(page, 'inspector');
+  await page.waitForFunction(({ id, text }) => document.querySelector(`[data-event-id="${id}"]`)?.textContent.includes(text),
+    { id: stopped.id, text: `Successfully stopped task: ${taskId}` });
+});
+
+test('Claude question cards keep a recorded note alongside the chosen option', async (t) => {
+  const claudeHome = await fsp.mkdtemp(path.join(os.tmpdir(), 'claude-question-browser-'));
+  t.after(() => fsp.rm(claudeHome, { recursive: true, force: true }));
+  const project = path.join(claudeHome, 'repo');
+  await fsp.mkdir(project);
+  const sourceId = 'synthetic-question-browser';
+  const questions = [{
+    question: 'Which view?', header: 'Display',
+    options: [{ label: 'Timeline', description: 'Read events' }, { label: 'Overview', description: 'Scan activity' }],
+  }];
+  const answers = { 'Which view?': 'Timeline' };
+  const receipt = 'User has answered your questions: "Which view?"="Timeline". You can now continue with the user\'s answers in mind.';
+  const rows = [
+    { type: 'user', message: { content: 'Choose how to show this session' } },
+    ...['question-with-note', 'repeated-answer'].flatMap((id) => [
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input: { questions } }] } },
+      { type: 'user', toolUseResult: { questions, answers }, message: { content: [{
+        type: 'tool_result', tool_use_id: id,
+        content: [{ type: 'text', text: id === 'question-with-note' ? receipt + ' Note: use the compact view.' : receipt }],
+      }] } },
+    ]),
+  ];
+  await writeJsonl(path.join(claudeHome, 'projects', 'synthetic', `${sourceId}.jsonl`), rows.map((record, i) => ({
+    uuid: `synthetic-${i}`, ...record, cwd: project, sessionId: sourceId, version: '2.1.330',
+    timestamp: new Date(Date.UTC(2026, 10, 2, 0, 0, i)).toISOString(),
+  })));
+  const index = await buildClaudeSourceBackedIndex({ repoRoot: project, claudeHome });
+  const sessionId = analyzerSessionId(sourceId);
+  const session = await materializeIndexedSession(index, sessionId);
+  const { page } = await openApp(t, index, { locale: 'zh-CN', skipProjectReindex: true });
+  await page.locator(`[data-session-id="${sessionId}"]`).click();
+  for (const id of ['question-with-note', 'repeated-answer']) {
+    const event = session.logicalEvents.find((item) => item.callId === id);
+    const card = page.locator(`#timeline .event[data-event-id="${event.id}"]`);
+    await card.click();
+    await waitForDetailView(page, 'inspector');
+    await card.locator('.userInputOption.selected').waitFor();
+    assert.match(await card.locator('.userInputOption.selected').innerText(), /Timeline/);
+    assert.match(await card.locator('.userInputPrompt').innerText(), /Which view\?/u);
+    if (id === 'question-with-note') {
+      assert.match(await card.innerText(), /Note: use the compact view\./u);
+    } else {
+      assert.doesNotMatch(await card.innerText(), /User has answered your questions/u);
+    }
   }
 });
 

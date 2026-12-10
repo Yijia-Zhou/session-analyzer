@@ -2839,13 +2839,13 @@ test('Claude lifecycle correlation fails closed for untrusted, duplicate, and no
   assert.equal(multiBlockCalls.length, 2);
   assert.ok(multiBlockCalls.every((event) => event.status === 'success' && !event.lifecycle));
   assert.ok(multiBlockCalls.every((event) => (
-    event.outputStats.exitCode === null && event.outputStats.durationMs === 0
+    event.outputStats.exitCode === null && event.outputStats.durationMs === null
   )));
   assert.ok(multiBlockCalls.every((event) => !event.searchText.includes('ambiguous-denial')));
   const multiBlockResultRaw = session.rawEvents.find((raw) => raw.uuid === 'multi-launch-results');
   assert.equal(multiBlockResultRaw.status, 'success');
   assert.equal(multiBlockResultRaw.exitCode, null);
-  assert.equal(multiBlockResultRaw.durationMs, 0);
+  assert.equal(multiBlockResultRaw.durationMs, null);
   assert.equal(multiBlockResultRaw.toolUseResult.exitCode, 9, 'Raw evidence remains intact');
   assert.equal(multiTaskCalls.length, 2);
   for (const event of multiTaskCalls) {

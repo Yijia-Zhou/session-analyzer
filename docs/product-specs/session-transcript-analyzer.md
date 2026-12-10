@@ -279,6 +279,8 @@ While opening a project, temporary failures to query indexing status are retried
 
 ## User-facing behavior / 面向用户的行为
 
+Claude Code Detail shows recorded choices and answers for `AskUserQuestion`. Result text stays visible when it contains additional information, such as a note. Tool durations are blank when unknown, and a recorded zero is shown as 0 ms. Multi-block results show their text without structural type tags. File changes count a history path once when the recorded directory confirms it refers to the same file. A confirmed stop labels the original background command as stopped. / Claude Code 详情展示 `AskUserQuestion` 已记录的选项和回答。含备注等附加信息的结果文本继续显示。未知的工具耗时留空，记录为零的耗时显示为 0 ms。多 block 结果展示正文，省略结构类型标记。记录的目录能够确认同一文件时，文件改动只计一次。已确认停止的后台命令显示为已停止。
+
 When a source supplies no event label, Main cards and search results show the localized event kind (for example, `Reasoning` / `推理`) instead of an empty badge. Recorded custom labels remain available; Protocol events retain their subtype labels. / 当来源未提供事件标签时，Main 卡片与搜索结果显示本地化事件类型（例如 Reasoning／推理），避免空标签。已记录的自定义标签继续保留；Protocol 事件继续使用其子类型标签。
 
 Detail metadata tables wrap long paths and identifiers within the reading column, including on mobile, while retaining the complete recorded value. / 详情元数据表格中的长路径与标识符会在阅读栏内换行，移动端同样适用，并保留完整记录值。
