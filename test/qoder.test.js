@@ -47,6 +47,37 @@ test('Qoder native discovery and materialization agree without retaining transcr
   assert.equal(await fs.readFile(f.file, 'utf8'), f.text);
 });
 
+test('background Bash failure is searchable on the command and links to the saved terminal record', async (t) => {
+  const receipt = { ...result(), toolUseResult: { kind: 'backgrounded', taskId: 'background-task' }, sourceToolAssistantUUID: 'c' };
+  const notification = { type: 'attachment', uuid: 'notification', parentUuid: 'r',
+    attachment: { type: 'queued_command', commandMode: 'task-notification',
+      prompt: ['<task-notification>', '<task-id>background-task</task-id>', '<tool-use-id>call1</tool-use-id>',
+        '<output-file>/synthetic/absent.txt</output-file>', '<status>failed</status>',
+        '<summary>BACKGROUND_FAILURE_MARKER</summary>', '</task-notification>'].join('\n') } };
+  const f = await fixture(t, [user(), call(), receipt, notification]);
+  const { index, session } = await materialized(t, f);
+  const command = session.logicalEvents.find((event) => event.kind === 'command');
+  assert.equal(command.status, 'failed');
+  assert.equal(command.outputStats.exitCode, undefined);
+  assert.equal(session.counts.failedCommands, 1);
+  assert.equal(session.counts.userMessages, 1);
+  assert.match(command.searchText, /BACKGROUND_FAILURE_MARKER/);
+  assert.equal(await projectQueryProjectionDigestAsync(session, qoderAdapter.query.projectQueryPresentation), index.sessions[0].queryProjectionDigest);
+  const detail = await buildEventDetailForSession(index, session, command.id, 'main');
+  assert.deepEqual(detail.rawRefs.map((ref) => ref.line), [2, 3, 4]);
+  assert.match(JSON.stringify(detail.timelineSections), /BACKGROUND_FAILURE_MARKER/);
+  assert.equal(detail.timelineSections.find((section) => section.type === 'notice' && section.level === 'error')?.text,
+    'The recorded background task notification reports failure.');
+  assert.match(JSON.stringify(detail.timelineSections), /synthetic\/absent\.txt/);
+  assert.equal((await readIndexedRawRecord(index, session, detail.rawRefs.at(-1).rawId)).raw, f.text.split('\n')[3]);
+  const history = await createHistoryService({ repo: f.repoRoot, source: 'qoder', qoderHome: f.sourceHome });
+  t.after(() => history.close());
+  const found = await history.execute('search', { query: 'BACKGROUND_FAILURE_MARKER', tool: 'Bash', status: 'failed' });
+  assert.equal(found.scan.matchedEvents, 1);
+  const read = await history.execute('read', { refs: [found.items[0].ref], parts: ['result'] });
+  assert.match(JSON.stringify(read.items), /BACKGROUND_FAILURE_MARKER/);
+});
+
 test('Qoder physical child sessions retain parent identity, and duplicate native ids in other containers do not collide', async (t) => {
   const f = await fixture(t); const childDir = path.join(path.dirname(f.file), 'native-session', 'subagents');
   await fs.mkdir(childDir, { recursive: true }); await fs.writeFile(path.join(childDir, 'agent-child.jsonl'), f.text);
@@ -55,6 +86,71 @@ test('Qoder physical child sessions retain parent identity, and duplicate native
   const child = index.sessions.find((s) => s.parentSessionId); assert.ok(child);
   const parent = index.sessionsById.get(child.parentSessionId); assert.equal(parent.sourceFile, 'opaque-container/native-session.jsonl');
   assert.equal(child.primarySessionMetaKind, 'subagent');
+});
+
+test('Qoder discovery groups automatic Windows directories and verified subagent-only paths', async (t) => {
+  const agentCall = (id, name = 'Agent') => ({ type: 'tool_use', id, name, input: {} });
+  const f = await fixture(t, [user(), message('assistant', 'c', 'u',
+    [agentCall('owned'), agentCall('shared'), agentCall('conflicted'), agentCall('conflicted', 'Bash'),
+      agentCall('duplicate-child'), agentCall('unc-competing'), agentCall('outside')]),
+    message('assistant', 'copied', 'u', [agentCall('copied')], { sessionId: 'foreign-session' }),
+    message('assistant', 'foreign-agent', 'u', [agentCall('foreign-agent')], { agentId: 'foreign-agent' })]);
+  const write = async (relative, cwd, row) => {
+    const file = path.join(path.dirname(f.file), relative);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify({ sessionId: 'native-session', ...row, cwd }) + '\n');
+  };
+  const writeChild = (id, cwd, callId) => write('native-session/subagents/agent-' + id + '.jsonl', cwd,
+    { ...user(), agentId: id, parent_tool_use_id: callId });
+  const childDir = path.join(f.repoRoot, 'child-only');
+  const sharedDir = path.join(f.repoRoot, 'has-primary');
+  const conflictDir = path.join(f.repoRoot, 'conflicting-tool');
+  const duplicateDir = path.join(f.repoRoot, 'duplicate-child');
+  const copiedDir = path.join(f.repoRoot, 'copied-branch');
+  const foreignAgentDir = path.join(f.repoRoot, 'foreign-agent');
+  const uncCompetingDir = path.join(f.repoRoot, 'unc-competing');
+  const outsideDir = path.join(f.sourceHome, 'outside-parent');
+  await writeChild('owned', childDir, 'owned');
+  await writeChild('shared', sharedDir, 'shared');
+  await write('explicit.jsonl', sharedDir, user());
+  await writeChild('conflicted', conflictDir, 'conflicted');
+  await writeChild('duplicate-a', duplicateDir, 'duplicate-child');
+  await writeChild('duplicate-b', duplicateDir, 'duplicate-child');
+  await writeChild('copied', copiedDir, 'copied');
+  await writeChild('foreign-agent', foreignAgentDir, 'foreign-agent');
+  await writeChild('unc-competing', uncCompetingDir, 'unc-competing');
+  await writeChild('unc-incomplete', '//server', 'unc-competing');
+  await writeChild('outside', outsideDir, 'outside');
+  const workspace = 'C:\\Users\\Fixture\\.qoderworkcn\\workspace\\workspace-id';
+  const dated = 'C:\\Users\\Fixture\\Documents\\Qoder\\2026-12-01\\chat';
+  const datedCn = 'C:\\Users\\Fixture\\Documents\\QoderCN\\2026-12-01\\chat';
+  const remote = 'C:\\Users\\Fixture\\AppData\\Roaming\\com.qodercn.app.stable\\remote-control\\sessions\\device\\task';
+  const regular = 'C:\\Users\\Fixture\\Documents\\Qoder\\real-project';
+  for (const [i, cwd] of [workspace, dated, datedCn, remote, regular].entries()) await write('group-' + i + '.jsonl', cwd, user());
+  const incompleteProject = path.join(f.sourceHome, 'incomplete');
+  const incompleteChild = path.join(incompleteProject, 'child');
+  await write('incomplete.jsonl', incompleteProject,
+    message('assistant', 'other', null, [agentCall('incomplete')], { sessionId: 'incomplete' }));
+  await write('incomplete/subagents/agent-child.jsonl', incompleteChild,
+    { ...user(), sessionId: 'incomplete', agentId: 'child', parent_tool_use_id: 'incomplete' });
+  await fs.writeFile(path.join(path.dirname(f.file), 'incomplete/subagents/agent-truncated.jsonl'), '{"inflight":');
+
+  const projectPathRules = [{ scope: 'artifact', interpretation: 'unc',
+    path: 'projects/opaque-container/native-session/subagents/agent-unc-incomplete.jsonl' }];
+  const projects = new Map((await discoverQoderProjects({ ...f, projectPathRules })).map((project) => [project.repoRoot, project]));
+  assert.equal(projects.get(childDir).chooserParentKey, projects.get(f.repoRoot).projectPath.key);
+  for (const cwd of [sharedDir, conflictDir, duplicateDir, copiedDir, foreignAgentDir, outsideDir, uncCompetingDir, incompleteChild]) {
+    assert.equal(projects.get(cwd).chooserParentKey, undefined);
+  }
+  for (const cwd of [workspace, dated, datedCn]) assert.equal(projects.get(cwd).chooserGroup, 'qoder-workspaces');
+  assert.equal(projects.get(remote).chooserGroup, 'qoder-remote-tasks');
+  assert.equal(projects.get(regular).chooserGroup, undefined);
+  assert.equal(projects.get(f.repoRoot).sessionCount, 1);
+  const parentIndex = await indexed(t, f);
+  assert.ok(parentIndex.sessions.some((session) => session.projectAssociation === childDir));
+  const childIndex = await indexed(t, { ...f, repoRoot: childDir });
+  assert.equal(childIndex.sessions.length, 1);
+  assert.equal(childIndex.sessions[0].projectAssociation, childDir);
 });
 
 test('accepted-prefix Raw and warm Detail survive append but reject rewrite, truncation and replacement', async (t) => {

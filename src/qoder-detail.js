@@ -70,7 +70,9 @@ function protocolSections(row, facts) {
 function toolSections(detail, event, facts) {
   const sections = detail.timelineSections;
   const args = object(facts.arguments) && facts.argumentsValid !== false ? facts.arguments : null;
-  if (args && event.kind === 'command') sections.push(code('Command', facts.command || args.command, 'request', 'bash'));
+  if (args && (event.kind === 'command' || (event.toolName === 'Monitor' && typeof args.command === 'string'))) {
+    sections.push(code('Command', facts.command || args.command, 'request', 'bash'));
+  }
   else if (args && ['read', 'write', 'edit', 'delete'].includes(facts.activity)) {
     sections.push(kv('Requested file operation', [['Operation', facts.activity], ['File', args.file_path], ['Offset', args.offset],
       ['Limit', args.limit], ['Start line', args.start_line], ['End line', args.end_line]], 'request'));
@@ -107,7 +109,16 @@ function toolSections(detail, event, facts) {
   }
   if (facts.output) sections.push({ type: 'terminal', purpose: 'result', title: 'Recorded tool result', text: display(facts.output) });
   else sections.push(notice(event.rawRefs.length < 2 ? 'No unique completed result is recorded for this call.' : 'No text result was recorded.', 'result'));
-  if (event.status === 'failed') sections.push({ type: 'notice', purpose: 'result', level: 'error', text: 'The recorded tool result reports failure.' });
+  const task = facts.backgroundTask;
+  if (task) {
+    const terminal = task.terminal;
+    sections.push(kv('Recorded background task', [['Task ID', task.taskId], ['Timeout (ms)', task.timeoutMs],
+      ['Persistent', task.persistent], ['Recorded status', terminal?.status ?? 'launched'],
+      ['Output file', terminal?.outputFile && display(terminal.outputFile)]], 'result'));
+    if (terminal) sections.push(code('Recorded task summary', terminal.summary, 'result'));
+  }
+  if (event.status === 'failed') sections.push({ type: 'notice', purpose: 'result', level: 'error',
+    text: task?.terminal ? 'The recorded background task notification reports failure.' : 'The recorded tool result reports failure.' });
   if (result.persistedOutput || result.outputFile || result.outputPath) detail.inspectorSections.push(notice(
     'External output paths are recorded references only. The inline result and preview are available; external files are not loaded.'));
   if (event.toolName === 'AskUserQuestion' && object(result.answers)) sections.push(json('Recorded answers', result.answers, 'result'));

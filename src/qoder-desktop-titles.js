@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const { setImmediate: yieldImmediate } = require('node:timers/promises');
 const { copySqliteMetadataSnapshot } = require('./sqlite-metadata-snapshot');
@@ -13,6 +14,24 @@ const SNAPSHOT_CLEANUP_FAILED = 'QODER_DESKTOP_TITLE_SNAPSHOT_CLEANUP_FAILED';
 const scalar = (v) => typeof v === 'string' && v.trim().length > 0 && v.length <= 4096 && !v.includes('\0');
 const titleSources = new Set(['ai', 'custom', 'fallback', 'legacy']);
 const voicePlaceholders = new Set(['新语音会话', 'New voice chat', 'New voice session']);
+
+function defaultQoderDesktopDb(sourceHome, {
+  platform = process.platform, userHome = os.homedir(), appData = process.env.APPDATA,
+} = {}) {
+  const profileDirectory = 'com.qodercn.app.stable';
+  if (platform === 'win32') {
+    const windows = path.win32;
+    const defaultHome = windows.join(userHome, '.qoder-cn');
+    if (windows.resolve(sourceHome).toLowerCase() !== windows.resolve(defaultHome).toLowerCase()) return undefined;
+    const roaming = appData && windows.isAbsolute(appData) ? appData : windows.join(userHome, 'AppData', 'Roaming');
+    return windows.join(roaming, profileDirectory, 'main.sqlite');
+  }
+  if (platform === 'linux') {
+    const profile = /^(\/mnt\/[a-z]\/Users\/[^/]+)\/\.qoder-cn$/i.exec(sourceHome)?.[1];
+    if (profile) return path.posix.join(profile, 'AppData', 'Roaming', profileDirectory, 'main.sqlite');
+  }
+  return undefined;
+}
 
 // Qoder CN desktop 0.4.9: missing title state is legacy, except voice placeholders.
 // Unknown or malformed explicit state is kept out rather than guessed.
@@ -39,10 +58,11 @@ function validTitle(value, sessionId, cwd) {
     && titleSources.has(value.source) && Number.isSafeInteger(value.revision) && value.revision >= 0;
 }
 
-async function readDesktopTitles(filename, candidates, { signal, onDiagnostic, physicalIdentities,
+async function readDesktopTitles(configuredDb, candidates, { signal, onDiagnostic, physicalIdentities,
   scanComplete, projectPathContext } = {}) {
   const titles = new Map();
   signal?.throwIfAborted();
+  const filename = configuredDb ?? defaultQoderDesktopDb(projectPathContext.sourceHome);
   if (!filename || !candidates.some((c) => c.sourceFile.split('/').length === 2)) return titles;
   const reportUnavailable = () => onDiagnostic?.({ code: 'QODER_DESKTOP_TITLES_UNAVAILABLE', path: filename,
     message: 'Optional desktop titles could not be captured (missing, busy, unsupported or over budget); JSONL sessions remain readable.' });
@@ -50,6 +70,13 @@ async function readDesktopTitles(filename, candidates, { signal, onDiagnostic, p
     message: `Private desktop title snapshot cleanup failed (${error.code || 'unknown error'}). Remove this temporary directory once its files are no longer in use.` });
   let snapshot; let db;
   try {
+    if (configuredDb === undefined) {
+      try { await fs.lstat(filename); }
+      catch (error) {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return titles;
+        throw error;
+      }
+    }
     if (!scanComplete || candidates.length > MAX_CANDIDATES) throw new Error('Incomplete or oversized candidate set');
     const root = await fs.realpath(path.dirname(filename));
     snapshot = await copySqliteMetadataSnapshot(filename, { root, signal,
@@ -123,4 +150,4 @@ function titleDependency(value) {
     directoryEntries: [], evidence: { title: value } };
 }
 
-module.exports = { SNAPSHOT_CLEANUP_FAILED, readDesktopTitles, titleState, validTitle, titleDependency };
+module.exports = { SNAPSHOT_CLEANUP_FAILED, defaultQoderDesktopDb, readDesktopTitles, titleState, validTitle, titleDependency };

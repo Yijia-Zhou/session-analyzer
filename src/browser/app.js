@@ -3601,7 +3601,7 @@ function sourceConfigForHome(kind, home) {
     : rememberedProjectPathRules(kind, home);
   const desktopDb = kind === 'qoder' && current && projectPathHomeKey(current.home) === projectPathHomeKey(home)
     ? current.desktopDb : undefined;
-  return { home, ...(desktopDb ? { desktopDb } : {}), ...(rules === undefined ? {} : { projectPathRules: rules }) };
+  return { home, ...(desktopDb === undefined ? {} : { desktopDb }), ...(rules === undefined ? {} : { projectPathRules: rules }) };
 }
 
 function persistProjectPathRules() {
@@ -5048,6 +5048,50 @@ function resetProjectViewState() {
   syncMainPresentationUi();
 }
 
+function renderQoderProjectGroups(renderProject, loadingRoot) {
+  const expanded = new Set([...el.projectList.querySelectorAll('details[data-project-group][open]')]
+    .map((group) => group.dataset.projectGroup));
+  const projectKeys = new Set(state.projects.map((project) => projectDescriptor(project).key));
+  const workspaces = [];
+  const remoteTasks = [];
+  const primary = [];
+  const subagentDirectories = new Map();
+  for (const project of state.projects) {
+    if (project.chooserParentKey && projectKeys.has(project.chooserParentKey)) {
+      const children = subagentDirectories.get(project.chooserParentKey) || [];
+      children.push(project);
+      subagentDirectories.set(project.chooserParentKey, children);
+    } else if (project.chooserGroup === 'qoder-workspaces') {
+      workspaces.push(project);
+    } else if (project.chooserGroup === 'qoder-remote-tasks') {
+      remoteTasks.push(project);
+    } else {
+      primary.push(project);
+    }
+  }
+  const renderGroup = (key, label, projects, renderEntry) => {
+    if (!projects.length) return '';
+    const open = expanded.has(key) || projects.some((project) => project.repoRoot === loadingRoot
+      || subagentDirectories.get(projectDescriptor(project).key)?.some((child) => child.repoRoot === loadingRoot));
+    return `<details class="projectGroup" data-project-group="${escapeHtml(key)}"${open ? ' open' : ''}>
+      <summary>${escapeHtml(t(label))} (${projects.length})</summary>
+      <div class="projectList">${projects.map(renderEntry).join('')}</div>
+    </details>`;
+  };
+  const renderEntry = (project) => {
+    const key = projectDescriptor(project).key;
+    const row = renderProject(project);
+    const children = subagentDirectories.get(key);
+    if (!children) return row;
+    return `<div class="projectWithSubagents">${row}${renderGroup(
+      'subagent:' + key, 'qoderProjectSubagentDirectories', children, renderProject,
+    )}</div>`;
+  };
+  return primary.map(renderEntry).join('')
+    + renderGroup('qoder-workspaces', 'qoderProjectWorkspaces', workspaces, renderEntry)
+    + renderGroup('qoder-remote-tasks', 'qoderProjectRemoteTasks', remoteTasks, renderEntry);
+}
+
 function renderProjects() {
   renderSourceDiagnostics();
   renderProjectFailure();
@@ -5066,7 +5110,7 @@ function renderProjects() {
   const saved = readLastSelectedRepo(state.sourceKind) || '';
   const savedDescriptor = readJsonStorage(projectPathStorageKey(state.sourceKind), null)?.projectPath
     || interpretProjectPath(saved, { legacyNamespace: true });
-  el.projectList.innerHTML = state.projects.map((project) => {
+  const renderProject = (project) => {
     const isSaved = sameProjectRoot(projectDescriptor(project), savedDescriptor);
     const isLoading = project.repoRoot === loadingRoot;
     const statsPending = Boolean(project.statsPending);
@@ -5096,7 +5140,9 @@ function renderProjects() {
       </span>
       <span class="projectAction">${action}</span>
     </button>`;
-  }).join('');
+  };
+  el.projectList.innerHTML = state.sourceKind === 'qoder'
+    ? renderQoderProjectGroups(renderProject, loadingRoot) : state.projects.map(renderProject).join('');
   renderSourceSwitch();
 }
 

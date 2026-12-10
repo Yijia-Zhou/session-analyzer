@@ -13,6 +13,9 @@ const preview = (value) => redactEmbeddedDataUrls(string(value)).trim().slice(0,
 const MEDIA_TYPES = new Set(['image', 'input_image', 'output_image', 'audio', 'input_audio', 'base64']);
 const OMIT_KEYS = new Set(['signature', 'thinkingSignature', 'encrypted_content']);
 const FILE_ACTIVITIES = new Map([['Read', 'read'], ['Write', 'write'], ['Edit', 'edit'], ['DeleteFile', 'delete']]);
+const TASK_IDENTIFIER = /^[A-Za-z0-9_-]{1,256}$/u;
+const TASK_TERMINAL_STATUS = { completed: 'success', failed: 'failed', killed: 'cancelled' };
+const TASK_TERMINAL_FIELDS = /^<task-notification>\s*<task-id>([^<>]+)<\/task-id>\s*<tool-use-id>([^<>]+)<\/tool-use-id>\s*<output-file>([^<>]+)<\/output-file>\s*<status>(completed|failed|killed)<\/status>\s*<summary>([^<>]+)<\/summary>\s*<\/task-notification>$/u;
 const searchPolicy = { opaqueTypes: MEDIA_TYPES, excludedKeys: OMIT_KEYS, redactString: redactEmbeddedDataUrls };
 const search = (value) => projectSearchJson(value, searchPolicy);
 
@@ -77,6 +80,26 @@ function messageBlocks(row) {
 function identified(row) {
   return object(row) && Boolean(string(row.uuid)) && (row.parentUuid === null || row.parentUuid === undefined || typeof row.parentUuid === 'string');
 }
+function recordedToolBlocks(row) {
+  return identified(row) && ['user', 'assistant'].includes(row.type) && row.message?.role === row.type
+    ? messageBlocks(row) : [];
+}
+function isToolCall(block) {
+  return object(block) && block.type === 'tool_use' && string(block.id) && string(block.name);
+}
+function uniqueAgentCallIds(entries, sessionId) {
+  const calls = new Map();
+  for (const { parsed: row } of entries) {
+    if (row?.type !== 'assistant') continue;
+    const kind = classifyMessage(row).kind;
+    for (const block of recordedToolBlocks(row)) {
+      if (isToolCall(block)) calls.set(block.id, !calls.has(block.id) && block.name === 'Agent'
+        && row.sessionId === sessionId && row.agentId === undefined
+        && (kind === 'assistant_message' || kind === 'error'));
+    }
+  }
+  return new Set([...calls].filter(([, unique]) => unique).map(([id]) => id));
+}
 function classifyMessage(row) {
   const fallback = { kind: 'protocol', startsTurn: false, titleEligible: false };
   if (!identified(row) || !['user', 'assistant'].includes(row.type) || row.message?.role !== row.type) return fallback;
@@ -103,6 +126,7 @@ function nativeTool(block) {
   if (!args) return result;
   const name = block.name;
   if (name === 'Bash' && typeof args.command === 'string') return { ...result, activity: 'command', command: args.command };
+  if (name === 'Monitor' && typeof args.command === 'string') return { ...result, command: args.command };
   const activity = FILE_ACTIVITIES.get(name);
   if (activity && typeof args.file_path === 'string' && args.file_path) return { ...result, activity, paths: [args.file_path] };
   if (['Grep', 'Glob', 'SearchCodebase', 'SearchKnowledge', 'SearchMemory'].includes(name)) return { ...result, activity: 'search' };
@@ -115,7 +139,46 @@ function nativeTool(block) {
   return result;
 }
 
-function toolOutcome(name, result, row) {
+function backgroundTaskLaunch(name, args, receipt) {
+  if (!string(args?.command).trim() || !TASK_IDENTIFIER.test(string(receipt.taskId))) return null;
+  if (name === 'Bash' && receipt.kind === 'backgrounded' && receipt.exitCode === undefined) {
+    return { taskId: receipt.taskId };
+  }
+  if (name === 'Monitor' && Number.isSafeInteger(receipt.timeoutMs) && receipt.timeoutMs >= 0
+    && typeof receipt.persistent === 'boolean') {
+    return { taskId: receipt.taskId, timeoutMs: receipt.timeoutMs, persistent: receipt.persistent };
+  }
+  return null;
+}
+
+function queuedTaskTerminal(row) {
+  const item = row.attachment;
+  if (item?.type !== 'queued_command' || item.commandMode !== 'task-notification' || item.origin !== undefined
+    || typeof item.prompt !== 'string' || item.prompt.length > 65536) return null;
+  // Progress and prompt mirrors have different envelopes and cannot
+  // supply a terminal status.
+  const match = TASK_TERMINAL_FIELDS.exec(item.prompt.trim());
+  if (!match) return null;
+  const [, task, call, file, status, text] = match;
+  const taskId = task.trim(); const callId = call.trim();
+  const outputFile = file.trim(); const summary = text.trim();
+  if (!TASK_IDENTIFIER.test(taskId) || !TASK_IDENTIFIER.test(callId) || !outputFile || !summary) return null;
+  return { taskId, callId, facts: { status, summary, outputFile } };
+}
+
+function sameTaskScope(left, right) {
+  return Boolean(string(left.sessionId)) && left.sessionId === right.sessionId && left.agentId === right.agentId;
+}
+
+function taskTerminalFor(queued, task, rows, callIndex, resultIndex) {
+  const call = rows[callIndex];
+  if (!queued || !sameTaskScope(call, rows[resultIndex])) return null;
+  const candidates = queued.filter(({ rowIndex }) => rowIndex > resultIndex && sameTaskScope(call, rows[rowIndex]));
+  const candidate = candidates[0];
+  return candidates.length === 1 && candidate.uniqueIdentity && candidate.taskId === task.taskId ? candidate : null;
+}
+
+function toolOutcome(name, args, result, row) {
   if (!result) return { status: 'incomplete', outputStats: {}, resultStatus: '' };
   const receipt = object(row.toolUseResult) ? row.toolUseResult : {};
   const resultStatus = string(receipt.status) || string(receipt.state) || string(receipt.kind);
@@ -128,10 +191,11 @@ function toolOutcome(name, result, row) {
   // Cancellation is separately recorded and must not become a success simply
   // because an exit code was omitted.
   const cancelled = receipt.status === 'cancelled' || receipt.kind === 'cancelled';
-  const unfinished = receipt.isAsync === true || receipt.status === 'async_launched'
+  const task = failed || cancelled || receipt.interrupted === true ? null : backgroundTaskLaunch(name, args, receipt);
+  const unfinished = task || receipt.isAsync === true || receipt.status === 'async_launched'
     || (name === 'Bash' && string(receipt.taskId) && exitCode === null)
     || receipt.interrupted === true;
-  return { status: cancelled ? 'incomplete' : failed ? 'failed' : unfinished ? 'incomplete' : 'success', outputStats, resultStatus };
+  return { status: cancelled ? 'incomplete' : failed ? 'failed' : unfinished ? 'incomplete' : 'success', outputStats, resultStatus, task };
 }
 
 function summarize(session) {
@@ -190,7 +254,7 @@ function makeQoderSession(document, sourceFile, desktopTitle) {
   }
   const rows = document.rows.map((row) => object(row.parsed) ? row.parsed : {});
   const classes = rows.map(classifyMessage);
-  const ids = new Map(); const calls = new Map(); const results = new Map();
+  const ids = new Map(); const calls = new Map(); const results = new Map(); const taskTerminals = new Map();
   function add(map, key, value) { const values = map.get(key) || []; values.push(value); map.set(key, values); }
   rows.forEach((row, index) => { if (string(row.uuid)) add(ids, row.uuid, index); });
   const turnIds = [];
@@ -229,10 +293,16 @@ function makeQoderSession(document, sourceFile, desktopTitle) {
   // Native message UUIDs establish ancestry, while tool_use_id establishes the
   // block identity. Neither visible names nor physical proximity prove pairing.
   rows.forEach((row, rowIndex) => {
-    if (!identified(row) || row.message?.role !== row.type || !['user', 'assistant'].includes(row.type)) return;
-    for (const [blockIndex, block] of messageBlocks(row).entries()) {
+    if (row.type === 'attachment') {
+      const terminal = queuedTaskTerminal(row);
+      if (terminal && identified(row)) {
+        add(taskTerminals, terminal.callId, { ...terminal, rowIndex, uniqueIdentity: ids.get(row.uuid)?.length === 1 });
+      }
+      return;
+    }
+    for (const [blockIndex, block] of recordedToolBlocks(row).entries()) {
       if (!object(block)) continue;
-      if (row.type === 'assistant' && block.type === 'tool_use' && string(block.id) && string(block.name)) add(calls, block.id, { rowIndex, blockIndex, block });
+      if (row.type === 'assistant' && isToolCall(block)) add(calls, block.id, { rowIndex, blockIndex, block });
       if (row.type === 'user' && block.type === 'tool_result' && string(block.tool_use_id)) add(results, block.tool_use_id, { rowIndex, blockIndex, block });
     }
   });
@@ -329,18 +399,22 @@ function makeQoderSession(document, sourceFile, desktopTitle) {
         const receiptRow = resultRow && messageBlocks(resultRow).filter((item) => item?.type === 'tool_result').length === 1 ? resultRow : null;
         if (result) consumed.add(`${result.rowIndex}:${result.blockIndex}`);
         const native = nativeTool(block); const output = textOf(result?.block.content);
-        const outcome = toolOutcome(block.name, result?.block, receiptRow || {});
-        const { status, outputStats } = outcome;
+        const outcome = toolOutcome(block.name, native.arguments, result?.block, receiptRow || {});
+        const terminal = outcome.task && taskTerminalFor(taskTerminals.get(block.id), outcome.task, rows, index, result.rowIndex);
+        const status = terminal ? TASK_TERMINAL_STATUS[terminal.facts.status] : outcome.status;
         const rawRefs = [qoderRawRef(raw)]; if (result) rawRefs.push(qoderRawRef(session.rawEvents[result.rowIndex]));
+        if (terminal) rawRefs.push(qoderRawRef(session.rawEvents[terminal.rowIndex]));
         session.logicalEvents.push(eventFor(session, raw, `call:${blockIndex}`, { kind: native.activity === 'command' ? 'command' : 'other_tool_call', subtype: block.name,
-          role: 'assistant', toolName: block.name, status, severity: status === 'failed' ? 'error' : 'normal', touchedFiles: native.paths, outputStats,
+          role: 'assistant', toolName: block.name, status, severity: status === 'failed' ? 'error' : 'normal', touchedFiles: native.paths, outputStats: outcome.outputStats,
           preview: native.command || `${block.name}${native.paths.length ? ` ${native.paths[0]}` : ''}`,
-          searchText: [block.name, search(block.input), search(result?.block.content), search(receiptRow?.toolUseResult)].filter(Boolean).join('\n'), rawRefs,
+          searchText: [block.name, search(block.input), search(result?.block.content), search(receiptRow?.toolUseResult),
+            search(terminal?.facts)].filter(Boolean).join('\n'), rawRefs,
           qoder: { blockIndex, callId: block.id, uniqueCallIdentity: matchingCalls.length === 1,
             arguments: safe(native.arguments ?? block.input), argumentsValid: Boolean(native.arguments),
             command: safe(native.command), activity: native.activity, output: safe(output),
             pairing, resultBlockIndex: result?.blockIndex ?? null,
             resultContent: safe(result?.block.content ?? null), toolResult: safe(receiptRow?.toolUseResult ?? null),
+            ...(outcome.task ? { backgroundTask: { ...outcome.task, ...(terminal ? { terminal: safe(terminal.facts) } : {}) } } : {}),
             resultStatus: outcome.resultStatus, mcpMeta: safe(receiptRow?.mcpMeta ?? null),
             toolDenialKind: string(receiptRow?.toolDenialKind), requestedToolName: ['mcp_call', 'mcp__qw-builtin__qw_mcp_call'].includes(block.name)
               ? string(native.arguments?.toolName) : '' } }));
@@ -367,4 +441,4 @@ function makeQoderSession(document, sourceFile, desktopTitle) {
   return summarize(session);
 }
 
-module.exports = { makeQoderSession, qoderRawRef, sanitizeQoderValue, iso, textOf };
+module.exports = { makeQoderSession, uniqueAgentCallIds, qoderRawRef, sanitizeQoderValue, iso, textOf };

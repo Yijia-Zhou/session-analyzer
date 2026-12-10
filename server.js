@@ -487,7 +487,7 @@ function normalizedSourceConfig(config, home, previous, kind) {
   if (desktopDb !== undefined && (typeof desktopDb !== 'string' || desktopDb.includes('\0') || (desktopDb && !desktopDb.trim()))) {
     throw Object.assign(new Error('qoder.desktopDb must be a database path or an empty string to disable titles.'), { code: 'INVALID_SOURCE_CONFIG' });
   }
-  return { home: configuredHome, ...(desktopDb ? { desktopDb: path.resolve(desktopDb) } : {}), ...(rules !== undefined
+  return { home: configuredHome, ...(desktopDb !== undefined ? { desktopDb: desktopDb ? path.resolve(desktopDb) : '' } : {}), ...(rules !== undefined
     ? { projectPathRules: normalizeProjectPathRules(rules, configuredHome) } : {}) };
 }
 
