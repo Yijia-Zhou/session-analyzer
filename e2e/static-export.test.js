@@ -239,27 +239,59 @@ test('publisher overlay adds localized annotations, translated messages and opti
   const { sessionId, eventId } = fixture.events[0].user_message;
 
   const panel = page.locator('.publisherOverlayPanel');
-  await panel.getByText('Publisher annotations (4)', { exact: true }).click();
+  const tabNodes = page.locator('#publisherTabNodes');
+  const tabSessions = page.locator('#publisherTabSessions');
+  await tabNodes.waitFor();
+  assert.equal(await tabNodes.getAttribute('aria-selected'), 'true');
+  assert.equal(await tabSessions.getAttribute('aria-selected'), 'false');
+  await panel.getByRole('heading', { name: 'Representative trail nodes', exact: true }).waitFor();
   await panel.getByRole('link', { name: 'Synthetic turning-point' }).waitFor();
-  await panel.getByRole('combobox', { name: 'Annotation kind', exact: true }).getByRole('option', { name: 'All annotation kinds' }).waitFor({ state: 'attached' });
+  assert.equal(await panel.locator('.publisherAnnotation').count(), 4);
   await panel.locator('blockquote blockquote').getByText('Deep annotation', { exact: false }).last().waitFor();
-  await page.locator('#publisherAnnotationFilter').selectOption('turning-point');
+  await page.locator('[data-publisher-kind-filter="all"]').waitFor();
+  await page.locator('[data-publisher-kind-filter="turning-point"]').click();
   await panel.getByText('Open AGENTS.md.', { exact: true }).waitFor();
-  assert.equal(await panel.getByRole('link').count(), 1);
+  assert.equal(await panel.locator('.publisherAnnotationLink').count(), 1);
   await panel.getByRole('link', { name: 'Synthetic turning-point' }).click();
   await waitForSelectedEvent(page, eventId);
 
   const article = page.locator('#timeline article[data-event-id="' + eventId + '"]');
-  const badge = article.getByRole('button', { name: 'Annotation (3)' });
+  const badge = article.locator('.publisherAnnotationBadge');
   const inlineNotes = article.locator('.publisherAnnotationDetails');
   await badge.waitFor();
-  assert.equal(await badge.getAttribute('aria-expanded'), 'false');
-  await badge.press('Enter');
-  await inlineNotes.getByText('Synthetic dead-end', { exact: true }).waitFor();
+  await inlineNotes.waitFor({ state: 'visible' });
+  assert.equal(await article.evaluate((node) => node.querySelector(':scope > .eventHeader')
+    ?.nextElementSibling?.classList.contains('publisherAnnotationDetails')), true);
   assert.equal(await badge.getAttribute('aria-expanded'), 'true');
+  await inlineNotes.getByText('Synthetic dead-end', { exact: true }).waitFor();
   assert.equal(await inlineNotes.getByText('Synthetic retraction', { exact: true }).count(), 0);
-  await badge.click();
+  await badge.press('Enter');
   await inlineNotes.waitFor({ state: 'hidden' });
+  assert.equal(await badge.getAttribute('aria-expanded'), 'false');
+  await badge.click();
+  await inlineNotes.waitFor({ state: 'visible' });
+  assert.equal(await badge.getAttribute('aria-expanded'), 'true');
+  await inlineNotes.locator('.calloutHide').click();
+  await inlineNotes.waitFor({ state: 'hidden' });
+  await badge.click();
+  await inlineNotes.waitFor({ state: 'visible' });
+
+  const trailBar = page.locator('.publisherTrailBar');
+  assert.equal(await trailBar.locator('.publisherTrailProgress').textContent(), '1 / 1');
+  await page.locator('[data-publisher-kind-filter="all"]').click();
+  await trailBar.getByText('1 / 4', { exact: true }).waitFor();
+  await trailBar.locator('a.publisherStepBtn.isPrimary').click();
+  await trailBar.getByText('2 / 4', { exact: true }).waitFor();
+  assert.equal(await inlineNotes.getAttribute('data-kind'), 'dead-end');
+  await trailBar.locator('a.publisherStepBtn').first().click();
+  await trailBar.getByText('1 / 4', { exact: true }).waitFor();
+
+  await tabSessions.click();
+  await page.locator('#sessionList').waitFor({ state: 'visible' });
+  assert.equal(await page.locator(`.sessionItem[data-session-id="${fixture.sessionIds[0]}"] .publisherSessionChip`).textContent(), '★ 3 nodes');
+  assert.equal(await page.locator(`.sessionItem[data-session-id="${fixture.sessionIds[1]}"] .publisherSessionChip`).textContent(), '★ 1 node');
+  await tabNodes.click();
+
   const translation = article.locator('.publisherTranslation');
   await translation.getByText('Publisher translation · en', { exact: true }).waitFor();
   assert.equal(await translation.locator('details').evaluate((node) => node.open), false);
@@ -280,6 +312,8 @@ test('publisher overlay adds localized annotations, translated messages and opti
   assert.equal(api.translation.reviewer, null);
 
   await page.locator('#localeSelect').selectOption('zh-CN');
+  await tabNodes.getByText('轨迹节点', { exact: false }).waitFor();
+  await panel.getByRole('heading', { name: '代表性轨迹节点', exact: true }).waitFor();
   await panel.getByRole('link', { name: '合成注释 1' }).waitFor();
   await translation.getByText('发布方译文 · en', { exact: true }).waitFor();
   await page.evaluate((target) => window.sessionAnalyzer.openEvent(target), fixture.events[0].assistant_message);
@@ -310,15 +344,17 @@ test('publisher overlay adds localized annotations, translated messages and opti
   const narrow = await browser.newPage({ viewport: { width: 400, height: 850 } });
   t.after(() => narrow.close());
   await narrow.goto(site.url);
-  await narrow.locator('#sessionList .sessionItem').first().waitFor();
-  await narrow.locator('.publisherOverlayPanel summary').click();
+  await narrow.locator('#sessionList .sessionItem').first().waitFor({ state: 'attached' });
+  await narrow.locator('#publisherTabNodes[aria-selected="true"]').waitFor();
+  await narrow.locator('.publisherOverlayPanel .publisherAnnotation').first().waitFor({ state: 'visible' });
   await narrow.evaluate(() => window.sessionAnalyzer.showSearch({ q: 'translation-only needle', layer: 'main' }));
   await narrow.locator('#searchFilterBtn').click();
   await narrow.getByLabel('Include translations').check();
   const narrowResults = narrow.locator('.sessionsPane .publisherOverlayResults');
   await narrowResults.getByText('Translation matches (2)').waitFor();
-  await narrow.locator('.publisherOverlayPanel[open]').waitFor();
-  assert.equal(await narrowResults.evaluate((node) => node.nextElementSibling.matches('.publisherOverlayPanel')), true);
+  await narrow.locator('#sessionList').waitFor({ state: 'visible' });
+  assert.equal(await narrow.locator('.publisherOverlayPanel').isVisible(), false);
+  assert.equal(await narrowResults.evaluate((node) => node.nextElementSibling?.id === 'sessionList'), true);
 
   const failedPage = await browser.newPage({ viewport: { width: 400, height: 850 } });
   t.after(() => failedPage.close());

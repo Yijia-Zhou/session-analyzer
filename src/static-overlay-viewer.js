@@ -7,16 +7,26 @@
   const base = new URL('.', document.baseURI);
   const kinds = {
     'turning-point': ['Turning point', '转折点'],
-    'dead-end': ['Dead end', '无效尝试'],
     verification: ['Verification', '验证'],
+    'dead-end': ['Dead end', '无效尝试'],
     retraction: ['Retraction', '撤回'],
   };
   const labels = {
-    annotations: ['Publisher annotations', '发布方注释'],
-    annotation: ['Annotation', '注释'],
-    annotationKind: ['Annotation kind', '注释类型'],
-    allKinds: ['All annotation kinds', '全部注释类型'],
-    noAnnotations: ['No matching publisher annotations', '没有符合条件的发布方注释'],
+    tabNodes: ['Trail nodes', '轨迹节点'],
+    tabSessions: ['All sessions', '全部会话'],
+    annotations: ['Representative trail nodes', '代表性轨迹节点'],
+    provenance: ['Publisher-curated · Source transcript is authoritative.', '发布方标注 · 以原始日志为准。'],
+    allKinds: ['All', '全部'],
+    noAnnotations: ['No matching trail nodes', '没有符合条件的轨迹节点'],
+    calloutPrefix: ['Trail node', '代表性轨迹节点'],
+    annotation: ['Trail node', '代表性轨迹节点'],
+    collapse: ['Hide note', '收起'],
+    prevNode: ['← Prev node', '← 上一节点'],
+    nextNode: ['Next node →', '下一节点 →'],
+    startTour: ['Start guided tour →', '从第 1 个节点开始导览 →'],
+    sessionTour: ['Jump to node in this session →', '跳到本会话节点 →'],
+    nodeWord: ['node', '节点'],
+    nodesWord: ['nodes', '节点'],
     include: ['Include translations', '包含译文'],
     results: ['Translation matches', '译文命中'],
     noResults: ['No translations match this search', '没有符合此搜索的译文'],
@@ -39,7 +49,7 @@
   const localized = (message) => message[translatedLocale() ? 'zh' : 'en'];
   const eventKey = ({ sessionId, eventId }) => JSON.stringify([sessionId, eventId]);
   const text = (value) => typeof value === 'string';
-  const location = (value) => value && text(value.sessionId) && text(value.eventId)
+  const locationValid = (value) => value && text(value.sessionId) && text(value.eventId)
     && text(value.permalink) && /^#(?:ref=|view=event&)/u.test(value.permalink)
     && ['main', 'protocol'].includes(value.layer);
   const bilingual = (value) => value && text(value.zh) && text(value.en);
@@ -59,6 +69,8 @@
   }
 
   const normalizedPath = (value) => String(value || '').replace(/\\/gu, '/').toLowerCase();
+  const sessionsPane = select('.sessionsPane');
+  const sessionHeader = select('.sessionListHeader');
   const timeline = select('#timeline');
   const sessionList = select('#sessionList');
   const searchInput = select('#searchInput');
@@ -112,7 +124,7 @@
       return byEvent.get(key);
     }
     for (const annotation of annotations) {
-      need(location(annotation) && Object.hasOwn(kinds, annotation.kind) && bilingual(annotation.title) && bilingual(annotation.note)
+      need(locationValid(annotation) && Object.hasOwn(kinds, annotation.kind) && bilingual(annotation.title) && bilingual(annotation.note)
         && text(annotation.author) && text(annotation.date) && ['draft', 'reviewed'].includes(annotation.status)
         && validMarkdown(annotation.markdown?.en) && validMarkdown(annotation.markdown?.zh));
       entry(annotation).annotations.push(annotation);
@@ -125,7 +137,7 @@
         && Array.isArray(translation.occurrences));
       const { occurrences, ...shared } = translation;
       for (const occurrence of occurrences) {
-        need(location(occurrence) && Array.isArray(occurrence.files)
+        need(locationValid(occurrence) && Array.isArray(occurrence.files)
           && (occurrence.projectFiles === undefined || Array.isArray(occurrence.projectFiles)));
         const attached = entry(occurrence);
         need(!attached.translation);
@@ -197,23 +209,10 @@
     }
   }
 
-  function annotationCard(annotation, linked = true) {
-    const row = makeElement('li', '', 'publisherAnnotation');
-    const title = makeElement(linked ? 'a' : 'strong', localized(annotation.title));
-    if (linked) title.href = annotation.permalink;
-    row.append(title,
-      makeElement('p', [label(annotation.kind), annotation.sessionTitle || annotation.sessionId, label(annotation.status)].join(' · '), 'publisherOverlayMeta'));
-    const note = makeElement('div', '', 'publisherOverlayMarkdown');
-    appendMarkdown(note, localized(annotation.markdown));
-    row.append(note,
-      makeElement('p', label('author') + ': ' + annotation.author + ' · ' + label('date') + ': ' + annotation.date, 'publisherOverlayMeta'));
-    return row;
-  }
-
   function showNotice() {
     const notice = makeElement('p', label('unavailable'), 'publisherOverlayNotice notice warning');
     notice.setAttribute('role', 'status');
-    select('#sourceDiagnostics').after(notice);
+    select('#sourceDiagnostics')?.after(notice);
     new MutationObserver(() => { notice.textContent = label('unavailable'); })
       .observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
   }
@@ -238,33 +237,120 @@
   }
 
   function connect({ annotations, byEvent, translationMatches }) {
-    const panel = makeElement('details', '', 'publisherOverlayPanel');
-    const heading = makeElement('summary');
-    const filterLabel = makeElement('label');
-    const filterText = makeElement('span');
-    const filter = makeElement('select');
-    filter.id = 'publisherAnnotationFilter';
-    filterLabel.append(filterText, filter);
-    const annotationList = makeElement('ol', '', 'publisherOverlayList');
-    const noAnnotations = makeElement('p');
-    const moreAnnotations = makeElement('button');
-    moreAnnotations.type = 'button';
-    moreAnnotations.className = 'smallBtn';
-    panel.append(heading, filterLabel, annotationList, noAnnotations, moreAnnotations);
-    sessionList.before(panel);
+    const items = annotations.map((annotation, idx) => ({
+      annotation,
+      order: idx + 1,
+      key: eventKey(annotation),
+    }));
+    const itemByAnnotation = new Map(items.map((item) => [item.annotation, item]));
+    const kindCounts = Object.fromEntries(Object.keys(kinds).map((k) => [k, 0]));
+    const sessionAnnotationCounts = new Map();
+    const firstItemBySession = new Map();
+    for (const item of items) {
+      kindCounts[item.annotation.kind] = (kindCounts[item.annotation.kind] || 0) + 1;
+      const sid = item.annotation.sessionId;
+      sessionAnnotationCounts.set(sid, (sessionAnnotationCounts.get(sid) || 0) + 1);
+      if (!firstItemBySession.has(sid)) firstItemBySession.set(sid, item);
+    }
 
+    const hasAnnotations = items.length > 0;
+    let activeView = hasAnnotations ? 'nodes' : 'sessions';
+    let activeKind = '';
+    let lastScrolledKey = '';
+    let pendingNavKey = '';
+    const preferredOrderByKey = new Map();
+    const expandedTranslations = new Set();
+    const userToggledAnnotations = new Map();
+
+    // Sidebar switcher tabs + Trail nodes panel
+    let paneTabs = null;
+    let tabNodesBtn = null;
+    let tabNodesLabel = null;
+    let tabNodesCount = null;
+    let tabSessionsBtn = null;
+    let tabSessionsLabel = null;
+    let tabSessionsCount = null;
+
+    if (hasAnnotations && sessionsPane) {
+      paneTabs = makeElement('div', '', 'publisherPaneTabs');
+      paneTabs.setAttribute('role', 'tablist');
+
+      tabNodesBtn = makeElement('button', '', 'publisherPaneTab');
+      tabNodesBtn.type = 'button';
+      tabNodesBtn.id = 'publisherTabNodes';
+      tabNodesBtn.setAttribute('role', 'tab');
+      tabNodesBtn.setAttribute('aria-controls', 'publisherOverlayPanel');
+      tabNodesLabel = makeElement('span');
+      tabNodesCount = makeElement('span', String(items.length), 'publisherPaneTabCount');
+      tabNodesBtn.append(tabNodesLabel, tabNodesCount);
+
+      tabSessionsBtn = makeElement('button', '', 'publisherPaneTab');
+      tabSessionsBtn.type = 'button';
+      tabSessionsBtn.id = 'publisherTabSessions';
+      tabSessionsBtn.setAttribute('role', 'tab');
+      tabSessionsBtn.setAttribute('aria-controls', 'sessionList');
+      tabSessionsLabel = makeElement('span');
+      tabSessionsCount = makeElement('span', '', 'publisherPaneTabCount');
+      tabSessionsBtn.append(tabSessionsLabel, tabSessionsCount);
+
+      paneTabs.append(tabNodesBtn, tabSessionsBtn);
+      sessionsPane.prepend(paneTabs);
+      sessionsPane.dataset.publisherView = activeView;
+
+      tabNodesBtn.addEventListener('click', () => {
+        activeView = 'nodes';
+        sessionsPane.dataset.publisherView = 'nodes';
+        schedule();
+      });
+      tabSessionsBtn.addEventListener('click', () => {
+        activeView = 'sessions';
+        sessionsPane.dataset.publisherView = 'sessions';
+        schedule();
+      });
+    }
+
+    const panel = makeElement('section', '', 'publisherOverlayPanel');
+    panel.id = 'publisherOverlayPanel';
+    panel.setAttribute('role', 'region');
+    const panelHeader = makeElement('div', '', 'publisherPanelHeader');
+    const heading = makeElement('h2', '', 'publisherPanelHeading');
+    const provenanceNote = makeElement('p', '', 'publisherPanelProvenance');
+    panelHeader.append(heading, provenanceNote);
+
+    const filterRow = makeElement('div', '', 'publisherKindPills');
+    filterRow.setAttribute('role', 'group');
+    const annotationList = makeElement('ol', '', 'publisherOverlayList');
+    const noAnnotations = makeElement('p', '', 'publisherEmptyMsg');
+    noAnnotations.hidden = true;
+    const moreAnnotations = makeElement('button', '', 'smallBtn');
+    moreAnnotations.type = 'button';
+    moreAnnotations.hidden = true;
+    panel.append(panelHeader, filterRow, annotationList, noAnnotations, moreAnnotations);
+    if (hasAnnotations) {
+      if (sessionHeader) sessionHeader.before(panel);
+      else sessionList.before(panel);
+    }
+
+    // Guided stepper bar right above #timeline
+    let trailBar = null;
+    if (hasAnnotations) {
+      trailBar = makeElement('nav', '', 'publisherTrailBar');
+      timeline.before(trailBar);
+    }
+
+    // Translation search toggle & results
     const toggleRow = makeElement('label', '', 'publisherTranslationToggle');
     const toggle = makeElement('input');
     toggle.id = 'publisherTranslationSearch';
     toggle.type = 'checkbox';
     const toggleLabel = makeElement('span');
     toggleRow.append(toggle, toggleLabel);
-    select('#searchResultsSection').before(toggleRow);
+    select('#searchResultsSection')?.before(toggleRow);
 
     const results = makeElement('section', '', 'publisherOverlayResults');
     const resultTitle = makeElement('h3');
     const resultList = makeElement('ol', '', 'publisherOverlayList');
-    const resultEmpty = makeElement('p');
+    const resultEmpty = makeElement('p', '', 'publisherEmptyMsg');
     const moreResults = makeElement('button');
     moreResults.type = 'button';
     moreResults.className = 'smallBtn';
@@ -275,47 +361,283 @@
     let annotationLimit = 30;
     let resultLimit = 30;
     let previousSearch = '';
+    let previousPanelSig = '';
+    let previousBarSig = '';
     let pendingRender = false;
-    const expanded = new Set();
-    const openAnnotations = new Set();
     let disclosureId = 0;
 
-    function renderAnnotations() {
-      const activeKind = filter.value;
-      heading.textContent = label('annotations') + ' (' + annotations.length + ')';
-      filterText.textContent = label('annotationKind');
-      filter.replaceChildren(...['', ...Object.keys(kinds)].map((kind) => {
-        const option = makeElement('option', label(kind || 'allKinds'));
-        option.value = kind;
-        return option;
+    function activeSession() {
+      return select('[aria-current="true"][data-session-id]', sessionList)?.dataset.sessionId || '';
+    }
+
+    function selectedTimelineEventId() {
+      return select('article.event.selected[data-event-id]', timeline)?.dataset.eventId || '';
+    }
+
+    function filteredItems() {
+      return activeKind ? items.filter((item) => item.annotation.kind === activeKind) : items;
+    }
+
+    function stepNeighbors(targetItem) {
+      if (!targetItem) return { prev: null, next: null, index: -1, list: items };
+      const filtered = filteredItems();
+      const idxInFiltered = filtered.indexOf(targetItem);
+      const list = idxInFiltered >= 0 ? filtered : items;
+      const index = list.indexOf(targetItem);
+      return {
+        prev: index > 0 ? list[index - 1] : null,
+        next: index >= 0 && index + 1 < list.length ? list[index + 1] : null,
+        index,
+        list,
+      };
+    }
+
+    function resolveItem(key, entryAnnotations) {
+      if (!entryAnnotations?.length) return null;
+      const prefOrder = key ? preferredOrderByKey.get(key) : 0;
+      const match = (prefOrder && entryAnnotations.find((a) => itemByAnnotation.get(a)?.order === prefOrder && (!activeKind || a.kind === activeKind)))
+        || entryAnnotations.find((a) => !activeKind || a.kind === activeKind)
+        || (prefOrder && entryAnnotations.find((a) => itemByAnnotation.get(a)?.order === prefOrder))
+        || entryAnnotations[0];
+      return match ? itemByAnnotation.get(match) : null;
+    }
+
+    function navigateToItem(item, event) {
+      if (!item) return;
+      const { annotation, key, order } = item;
+      pendingNavKey = key;
+      preferredOrderByKey.set(key, order);
+      userToggledAnnotations.delete(key);
+      if (location.hash === annotation.permalink) {
+        event?.preventDefault?.();
+        const cardHeader = select(`article[data-event-id="${CSS.escape(annotation.eventId)}"] .eventHeader`, timeline);
+        if (cardHeader) cardHeader.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        else if (typeof viewer.openEvent === 'function') {
+          viewer.openEvent({ sessionId: annotation.sessionId, eventId: annotation.eventId, layer: annotation.layer }).catch(() => {});
+        }
+        schedule();
+      }
+    }
+
+    function makeStepLink(item, textContent, extraClass = '') {
+      if (!item) {
+        const disabled = makeElement('span', textContent, 'publisherStepBtn' + (extraClass ? ' ' + extraClass : ''));
+        disabled.setAttribute('aria-disabled', 'true');
+        return disabled;
+      }
+      const link = makeElement('a', textContent, 'publisherStepBtn' + (extraClass ? ' ' + extraClass : ''));
+      link.href = item.annotation.permalink;
+      link.title = localized(item.annotation.title);
+      link.addEventListener('click', (event) => navigateToItem(item, event));
+      return link;
+    }
+
+    function sidebarCard(item, isActive) {
+      const { annotation, order } = item;
+      const li = makeElement('li', '', 'publisherAnnotation' + (isActive ? ' isActive' : ''));
+      li.dataset.kind = annotation.kind;
+      if (isActive) li.setAttribute('aria-current', 'true');
+
+      const top = makeElement('div', '', 'publisherCardTop');
+      const ord = makeElement('span', '#' + order, 'publisherCardOrder');
+      const kindTag = makeElement('span', label(annotation.kind), 'publisherKindTag');
+      kindTag.dataset.kind = annotation.kind;
+      const sessionMeta = makeElement('span', annotation.sessionTitle || annotation.sessionId, 'publisherCardSession');
+      top.append(ord, kindTag, sessionMeta);
+
+      const link = makeElement('a', localized(annotation.title), 'publisherAnnotationLink');
+      link.href = annotation.permalink;
+      link.addEventListener('click', (event) => navigateToItem(item, event));
+
+      const excerpt = makeElement('div', '', 'publisherAnnotationExcerpt publisherOverlayMarkdown');
+      appendMarkdown(excerpt, localized(annotation.markdown));
+      const meta = makeElement('p',
+        [annotation.author, annotation.date, label(annotation.status)].join(' · '),
+        'publisherOverlayMeta');
+
+      li.append(top, link, excerpt, meta);
+      li.addEventListener('click', (event) => {
+        if (event.target.closest('a, button')) return;
+        link.click();
+      });
+      return li;
+    }
+
+    function renderTabs(projectSearch) {
+      if (!paneTabs || !sessionsPane) return;
+      if (projectSearch) sessionsPane.dataset.publisherProjectSearch = 'true';
+      else delete sessionsPane.dataset.publisherProjectSearch;
+      sessionsPane.dataset.publisherView = activeView;
+
+      tabNodesBtn.setAttribute('aria-selected', String(activeView === 'nodes' && !projectSearch));
+      tabSessionsBtn.setAttribute('aria-selected', String(activeView === 'sessions' || projectSearch));
+      const nodesText = label('tabNodes');
+      if (tabNodesLabel.textContent !== nodesText) tabNodesLabel.textContent = nodesText;
+      const sessionsText = label('tabSessions');
+      if (tabSessionsLabel.textContent !== sessionsText) tabSessionsLabel.textContent = sessionsText;
+      const sessionTotal = String(sessionList.querySelectorAll('button.sessionItem[data-session-id]').length);
+      tabSessionsCount.hidden = sessionTotal === '0';
+      if (tabSessionsCount.textContent !== sessionTotal) tabSessionsCount.textContent = sessionTotal;
+    }
+
+    function renderPanel(selectedKey, localeChanged) {
+      if (!hasAnnotations) return;
+      const matches = filteredItems();
+      const activeItemForKey = selectedKey ? resolveItem(selectedKey, byEvent.get(selectedKey)?.annotations) : null;
+      const sig = JSON.stringify([translatedLocale(), activeKind, selectedKey, activeItemForKey?.order || 0, matches.length, annotationLimit]);
+      if (!localeChanged && sig === previousPanelSig) return;
+      previousPanelSig = sig;
+
+      const headingText = label('annotations');
+      if (heading.textContent !== headingText) heading.textContent = headingText;
+      const provText = label('provenance');
+      if (provenanceNote.textContent !== provText) provenanceNote.textContent = provText;
+      panel.setAttribute('aria-label', headingText);
+      filterRow.setAttribute('aria-label', label('annotations'));
+
+      const pillDefs = [{ kind: '', count: items.length, text: label('allKinds') }];
+      for (const k of Object.keys(kinds)) {
+        if (kindCounts[k] > 0) pillDefs.push({ kind: k, count: kindCounts[k], text: label(k) });
+      }
+      filterRow.replaceChildren(...pillDefs.map((def) => {
+        const btn = makeElement('button', '', 'publisherKindPill');
+        btn.type = 'button';
+        if (def.kind) btn.dataset.kind = def.kind;
+        btn.dataset.publisherKindFilter = def.kind || 'all';
+        btn.setAttribute('aria-pressed', String(activeKind === def.kind));
+        const txt = makeElement('span', def.text);
+        const cnt = makeElement('span', String(def.count), 'publisherKindPillCount');
+        btn.append(txt, cnt);
+        btn.addEventListener('click', () => {
+          activeKind = def.kind;
+          annotationLimit = 30;
+          previousPanelSig = '';
+          previousBarSig = '';
+          renderPanel(selectedKey, false);
+          renderTrailBar(activeSession(), selectedTimelineEventId(), false);
+        });
+        return btn;
       }));
-      filter.value = activeKind;
-      const matches = annotations.filter((annotation) => !activeKind || annotation.kind === activeKind);
-      annotationList.replaceChildren(...matches.slice(0, annotationLimit).map((annotation) => annotationCard(annotation)));
+
+      let activeCardNode = null;
+      annotationList.replaceChildren(...matches.slice(0, annotationLimit).map((item) => {
+        const isActive = Boolean(activeItemForKey && item.order === activeItemForKey.order);
+        const card = sidebarCard(item, isActive);
+        if (isActive && !activeCardNode) activeCardNode = card;
+        return card;
+      }));
+
       noAnnotations.textContent = label('noAnnotations');
       noAnnotations.hidden = matches.length > 0;
       moreAnnotations.textContent = label('more');
       moreAnnotations.hidden = matches.length <= annotationLimit;
+
+      const scrollSig = activeItemForKey ? `${selectedKey}:${activeItemForKey.order}` : '';
+      if (scrollSig && scrollSig !== lastScrolledKey && activeCardNode && activeView === 'nodes'
+        && !sessionsPane?.dataset.publisherProjectSearch) {
+        lastScrolledKey = scrollSig;
+        activeCardNode.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      } else if (!scrollSig) {
+        lastScrolledKey = '';
+      }
+    }
+
+    function renderTrailBar(sessionId, selectedEventId, localeChanged) {
+      if (!trailBar) return;
+      const key = sessionId && selectedEventId ? eventKey({ sessionId, eventId: selectedEventId }) : '';
+      const activeEntry = key ? byEvent.get(key) : null;
+      const activeItem = resolveItem(key, activeEntry?.annotations);
+      const sig = JSON.stringify([
+        translatedLocale(),
+        activeKind,
+        sessionId,
+        selectedEventId,
+        activeItem ? activeItem.order : 0,
+      ]);
+      if (!localeChanged && sig === previousBarSig) return;
+      previousBarSig = sig;
+
+      trailBar.setAttribute('aria-label', label('annotations'));
+      const info = makeElement('div', '', 'publisherTrailBarInfo');
+      const controls = makeElement('div', '', 'publisherTrailControls');
+
+      if (activeItem) {
+        const { prev, next, index, list } = stepNeighbors(activeItem);
+        const pos = list === items
+          ? `${activeItem.order} / ${items.length}`
+          : `${index + 1} / ${list.length}`;
+        const progress = makeElement('span', pos, 'publisherTrailProgress');
+        const kindTag = makeElement('span', label(activeItem.annotation.kind), 'publisherKindTag');
+        kindTag.dataset.kind = activeItem.annotation.kind;
+        const title = makeElement('span', localized(activeItem.annotation.title), 'publisherTrailTitle');
+        title.title = localized(activeItem.annotation.title);
+        info.append(progress, kindTag, title);
+        controls.append(
+          makeStepLink(prev, label('prevNode')),
+          makeStepLink(next, label('nextNode'), next ? 'isPrimary' : ''),
+        );
+      } else {
+        const summaryText = translatedLocale()
+          ? `代表性轨迹节点 · 共 ${items.length} 条标注节点`
+          : `Representative trail nodes · ${items.length} curated nodes`;
+        const progress = makeElement('span', summaryText, 'publisherTrailProgress');
+        info.append(progress);
+        const sessionFirst = sessionId ? firstItemBySession.get(sessionId) : null;
+        if (sessionFirst) {
+          controls.append(makeStepLink(sessionFirst, label('sessionTour')));
+        }
+        const tourFirst = filteredItems()[0] || items[0] || null;
+        controls.append(makeStepLink(tourFirst, label('startTour'), 'isPrimary'));
+      }
+
+      trailBar.replaceChildren(info, controls);
+    }
+
+    function renderSessionBadges(localeChanged) {
+      if (!sessionAnnotationCounts.size) return;
+      const zh = translatedLocale();
+      for (const button of sessionList.querySelectorAll('button.sessionItem[data-session-id]')) {
+        const sid = button.dataset.sessionId;
+        const count = sessionAnnotationCounts.get(sid) || 0;
+        const chips = select(':scope > .chips', button);
+        let badge = chips ? select(':scope > .publisherSessionChip', chips) : null;
+        if (!count || !chips) {
+          badge?.remove();
+          continue;
+        }
+        const textVal = zh
+          ? `★ ${count} ${label('nodesWord')}`
+          : `★ ${count} ${label(count === 1 ? 'nodeWord' : 'nodesWord')}`;
+        if (badge && badge.dataset.count === String(count) && badge.dataset.lang === (zh ? 'zh' : 'en') && !localeChanged) {
+          continue;
+        }
+        if (!badge) {
+          badge = makeElement('span', textVal, 'chip publisherSessionChip');
+          chips.prepend(badge);
+        } else {
+          badge.textContent = textVal;
+        }
+        badge.dataset.count = String(count);
+        badge.dataset.lang = zh ? 'zh' : 'en';
+      }
     }
 
     function renderTranslation(article, key, translation, localeChanged) {
-      // Keep publisher text outside the analyzer's original-text highlighter.
       let host = select(':scope > .publisherTranslation', article);
       if (!translation) {
         host?.remove();
         return;
       }
-      const body = select(':scope > .eventFooterActions', article);
+      const footerActions = select(':scope > .eventFooterActions', article);
       if (host && host.dataset.key === key && !localeChanged) return;
       host?.remove();
       host = makeElement('div', '', 'publisherTranslation');
       host.dataset.key = key;
-      // The timeline delegates clicks on its cards to event inspection.
       host.addEventListener('click', (event) => event.stopPropagation());
       const shadow = host.attachShadow({ mode: 'open' });
       const style = makeElement('style', 'summary{cursor:pointer;font-weight:600} pre{overflow:auto} p{overflow-wrap:anywhere}');
       const detail = makeElement('details');
-      detail.open = expanded.has(key);
+      detail.open = expandedTranslations.has(key);
       const summary = makeElement('summary', label('translation') + ' · ' + translation.targetLanguage);
       const provenance = translation.provenance === 'machine'
         ? label('machine') + ' (' + translation.model + ')' : label('human');
@@ -325,68 +647,174 @@
       appendMarkdown(rendered, translation.markdown);
       detail.append(summary, credit, rendered, makeElement('p', label('authority')));
       detail.addEventListener('toggle', () => {
-        if (detail.open) expanded.add(key);
-        else expanded.delete(key);
+        if (detail.open) expandedTranslations.add(key);
+        else expandedTranslations.delete(key);
       });
       shadow.append(style, detail);
-      article.insertBefore(host, body);
+      article.insertBefore(host, footerActions);
     }
 
-    function activeSession() {
-      return select('[aria-current="true"][data-session-id]', sessionList)?.dataset.sessionId || '';
-    }
-
-    function renderAnnotationBadge(article, key, annotations, localeChanged) {
+    function renderAnnotationBadge(article, key, entryAnnotations, localeChanged) {
       const header = select(':scope > .eventHeader', article);
       let badge = header && select('.publisherAnnotationBadge', header);
       let details = select(':scope > .publisherAnnotationDetails', article);
-      if (details && (details.dataset.key !== key || !header || !annotations?.length)) {
+      if (details && (details.dataset.key !== key || !header || !entryAnnotations?.length)) {
         details.remove();
         details = null;
       }
-      if (!header || !annotations?.length) {
+      if (!header || !entryAnnotations?.length) {
+        article.classList.remove('publisherAnnotatedEvent');
         badge?.remove();
+        select(':scope > .eventHeader > .chips.publisherGeneratedChips', article)?.remove();
         return;
       }
+      article.classList.add('publisherAnnotatedEvent');
+      const primaryItem = resolveItem(key, entryAnnotations);
+      const primary = primaryItem?.annotation || entryAnnotations[0];
       if (badge && badge.dataset.key !== key) {
         badge.remove();
         badge = null;
       }
+
+      const isSelected = article.classList.contains('selected');
+      if (isSelected && pendingNavKey === key) pendingNavKey = '';
+      let open;
+      if (userToggledAnnotations.has(key)) {
+        open = userToggledAnnotations.get(key);
+      } else {
+        open = isSelected || pendingNavKey === key;
+      }
+
       if (!details) {
         details = makeElement('div', '', 'publisherAnnotationDetails');
         details.id = 'publisherAnnotationDetails-' + ++disclosureId;
         details.dataset.key = key;
+        details.dataset.kind = primary.kind;
         details.attachShadow({ mode: 'open' });
         details.addEventListener('click', (event) => event.stopPropagation());
-        article.insertBefore(details, select(':scope > .publisherTranslation, :scope > .eventFooterActions', article));
+        header.after(details);
+      } else {
+        details.dataset.kind = primary.kind;
+        if (header.nextElementSibling !== details) header.after(details);
       }
+
       if (!badge) {
+        let chipsContainer = select(':scope > .chips', header);
+        if (!chipsContainer) {
+          chipsContainer = makeElement('span', '', 'chips publisherGeneratedChips');
+          const timeEl = select(':scope > .eventTime', header);
+          if (timeEl) timeEl.before(chipsContainer);
+          else header.append(chipsContainer);
+        }
         badge = makeElement('button', '', 'chip publisherAnnotationBadge');
         badge.type = 'button';
         badge.dataset.key = key;
         badge.addEventListener('click', (event) => {
           event.stopPropagation();
-          if (openAnnotations.has(key)) openAnnotations.delete(key);
-          else openAnnotations.add(key);
-          renderAnnotationBadge(article, key, annotations, false);
+          const curOpen = userToggledAnnotations.has(key)
+            ? userToggledAnnotations.get(key)
+            : (article.classList.contains('selected') || pendingNavKey === key);
+          userToggledAnnotations.set(key, !curOpen);
+          renderAnnotationBadge(article, key, entryAnnotations, true);
         });
-        header.append(badge);
+        chipsContainer.prepend(badge);
       }
-      const caption = label('annotation') + ' (' + annotations.length + ')';
-      badge.setAttribute('aria-label', caption);
+
+      const badgeText = entryAnnotations.length > 1
+        ? `★ ${label('calloutPrefix')} (${entryAnnotations.length})`
+        : `★ ${label(primary.kind)} · ${label('calloutPrefix')}`;
+      if (badge.textContent !== badgeText) badge.textContent = badgeText;
+      badge.dataset.kind = primary.kind;
+      badge.setAttribute('aria-label', badgeText);
       badge.setAttribute('aria-controls', details.id);
-      const open = openAnnotations.has(key);
       badge.setAttribute('aria-expanded', String(open));
       details.hidden = !open;
-      if (open && (localeChanged || !details.shadowRoot.childNodes.length)) {
-        const list = makeElement('ol');
-        list.append(...annotations.map((annotation) => annotationCard(annotation, false)));
-        details.shadowRoot.replaceChildren(
-          makeElement('style', 'ol{margin:0;padding-inline-start:1.3rem} li+li{margin-block-start:.6rem} p{margin:.2rem 0} pre{overflow:auto}'),
-          list,
-        );
+
+      const curRenderSig = `${translatedLocale() ? 'zh' : 'en'}:${primaryItem?.order || ''}:${activeKind}`;
+      if (open && (localeChanged || !details.shadowRoot.childNodes.length || details.dataset.renderSig !== curRenderSig)) {
+        details.dataset.renderSig = curRenderSig;
+        const container = makeElement('div', '', 'calloutWrap');
+        const style = makeElement('style', [
+          ':host{display:block}',
+          '.calloutWrap{display:grid;gap:.48rem;font-family:inherit;color:#182024;font-size:.86rem;line-height:1.5}',
+          '.calloutTop{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.4rem}',
+          '.calloutBadges{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem}',
+          '.calloutKicker{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.73rem;font-weight:700;color:var(--callout-ink,#0e5a4d)}',
+          '.calloutKind{display:inline-flex;align-items:center;padding:.08rem .45rem;border-radius:999px;font-size:.72rem;font-weight:700;background:#fff;border:1px solid var(--callout-border,#9fd4c5);color:var(--callout-ink,#0e5a4d)}',
+          '.calloutStatus{font-size:.73rem;color:#5e6a70}',
+          '.calloutHide{padding:.18rem .5rem;border:1px solid #d7dee2;border-radius:5px;background:#fff;color:#5e6a70;font:inherit;font-size:.73rem;font-weight:600;cursor:pointer}',
+          '.calloutHide:hover{border-color:var(--callout-ink,#0e5a4d);color:var(--callout-ink,#0e5a4d)}',
+          '.calloutList{margin:0;padding:0;list-style:none;display:grid;gap:.65rem}',
+          '.calloutItemTitle{display:block;font-size:.94rem;font-weight:700;line-height:1.35;color:#182024;margin-bottom:.25rem}',
+          '.calloutBody p{margin:.28rem 0}',
+          '.calloutBody ul,.calloutBody ol{margin:.28rem 0;padding-inline-start:1.25rem}',
+          '.calloutBody pre{overflow:auto;padding:.45rem;border-radius:5px;background:rgba(255,255,255,.7)}',
+          '.calloutBody code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.9em}',
+          '.calloutFoot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.45rem;padding-top:.35rem;border-top:1px solid color-mix(in srgb,var(--callout-border,#9fd4c5) 55%,transparent);font-size:.74rem;color:#5e6a70}',
+          '.calloutNav{display:inline-flex;gap:.35rem;align-items:center}',
+          '.calloutNavLink{display:inline-flex;align-items:center;padding:.18rem .5rem;border:1px solid var(--callout-border,#9fd4c5);border-radius:5px;background:#fff;color:var(--callout-ink,#0e5a4d);font-weight:600;text-decoration:none}',
+          '.calloutNavLink:hover{background:var(--callout-bg,#e7f4f0)}',
+          '.calloutNavLink[aria-disabled="true"]{opacity:.45;pointer-events:none;border-color:#d7dee2;color:#5e6a70}',
+        ].join(' '));
+
+        const topBar = makeElement('div', '', 'calloutTop');
+        const badges = makeElement('div', '', 'calloutBadges');
+        const kickerText = primaryItem
+          ? `${label('calloutPrefix')} #${primaryItem.order} / ${items.length}`
+          : label('calloutPrefix');
+        badges.append(makeElement('span', kickerText, 'calloutKicker'));
+        if (entryAnnotations.length === 1) {
+          badges.append(makeElement('span', label(primary.kind), 'calloutKind'));
+          badges.append(makeElement('span', label(primary.status), 'calloutStatus'));
+        }
+        const hideBtn = makeElement('button', label('collapse'), 'calloutHide');
+        hideBtn.type = 'button';
+        hideBtn.addEventListener('click', (event) => {
+          event.stopPropagation();
+          userToggledAnnotations.set(key, false);
+          renderAnnotationBadge(article, key, entryAnnotations, false);
+        });
+        topBar.append(badges, hideBtn);
+
+        const list = makeElement('ol', '', 'calloutList');
+        for (const ann of entryAnnotations) {
+          const li = makeElement('li');
+          if (entryAnnotations.length > 1) {
+            li.append(makeElement('span', label(ann.kind) + ' · ' + label(ann.status), 'calloutKind'));
+          }
+          li.append(makeElement('strong', localized(ann.title), 'calloutItemTitle'));
+          const bodyDiv = makeElement('div', '', 'calloutBody');
+          appendMarkdown(bodyDiv, localized(ann.markdown));
+          li.append(bodyDiv);
+          list.append(li);
+        }
+
+        const foot = makeElement('div', '', 'calloutFoot');
+        foot.append(makeElement('span', `${primary.author} · ${primary.date} · ${label('provenance')}`));
+        if (primaryItem) {
+          const { prev, next } = stepNeighbors(primaryItem);
+          const nav = makeElement('span', '', 'calloutNav');
+          const makeQuick = (neighbor, txt) => {
+            if (!neighbor) {
+              const sp = makeElement('span', txt, 'calloutNavLink');
+              sp.setAttribute('aria-disabled', 'true');
+              return sp;
+            }
+            const a = makeElement('a', txt, 'calloutNavLink');
+            a.href = neighbor.annotation.permalink;
+            a.title = localized(neighbor.annotation.title);
+            a.addEventListener('click', (ev) => navigateToItem(neighbor, ev));
+            return a;
+          };
+          nav.append(makeQuick(prev, label('prevNode')), makeQuick(next, label('nextNode')));
+          foot.append(nav);
+        }
+
+        container.append(topBar, list, foot);
+        details.shadowRoot.replaceChildren(style, container);
       } else if (!open && details.shadowRoot.childNodes.length) {
         details.shadowRoot.replaceChildren();
+        delete details.dataset.renderSig;
       }
     }
 
@@ -400,9 +828,8 @@
       }
     }
 
-    function renderSearch(sessionId, localeChanged) {
+    function renderSearch(sessionId, project, localeChanged) {
       const query = searchInput.value.trim();
-      const project = Boolean(select('[data-search-scope="project"][aria-pressed="true"]'));
       const layer = layerSelect.value;
       const kind = select('#searchKindSelect').value;
       const status = select('#searchStatusSelect').value;
@@ -413,9 +840,8 @@
       toggleLabel.textContent = label('include');
       results.hidden = !toggle.checked || !query || (!project && !sessionId);
       if (results.hidden) return;
-      // Project search presents the Sessions pane on narrow displays.
-      const activeList = project ? panel : timeline;
-      if (results.nextElementSibling !== activeList) activeList.before(results);
+      const targetBefore = project ? sessionList : (trailBar || timeline);
+      if (results.nextElementSibling !== targetBefore) targetBefore.before(results);
       const pattern = query.split(/\s+/u).map((term) => term.replace(/[.*+?^$}{()|[\]\\]/gu, '\\$&')).join('\\s+');
       const matcher = new RegExp(pattern, 'iu');
       const matches = translationMatches.flatMap((item) => {
@@ -428,10 +854,10 @@
       });
       resultTitle.textContent = label('results') + ' (' + matches.length + ')';
       resultList.replaceChildren(...matches.slice(0, resultLimit).map(({ item, excerpt }) => {
-        const li = makeElement('li');
-        const destination = makeElement('a', item.sessionTitle || item.sessionId);
+        const li = makeElement('li', '', 'publisherAnnotation');
+        const destination = makeElement('a', item.sessionTitle || item.sessionId, 'publisherAnnotationLink');
         destination.href = item.permalink;
-        li.append(destination, makeElement('p', excerpt));
+        li.append(destination, makeElement('p', excerpt, 'publisherOverlayMeta'));
         return li;
       }));
       resultEmpty.textContent = label('noResults');
@@ -440,14 +866,38 @@
       moreResults.hidden = matches.length <= resultLimit;
     }
 
+    const observer = new MutationObserver(schedule);
+    function observeAll() {
+      observer.observe(timeline, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'aria-current'] });
+      observer.observe(sessionList, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-current'] });
+      observer.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+      observer.observe(document.body, { attributes: true, attributeFilter: ['data-search-scope'] });
+      for (const button of document.querySelectorAll('[data-search-scope]')) {
+        observer.observe(button, { attributes: true, attributeFilter: ['aria-pressed'] });
+      }
+    }
+
     function refresh() {
       pendingRender = false;
-      const localeChanged = lastLocale !== document.documentElement.lang;
-      lastLocale = document.documentElement.lang;
-      const sessionId = activeSession();
-      if (localeChanged) renderAnnotations();
-      renderCards(sessionId, localeChanged);
-      renderSearch(sessionId, localeChanged);
+      observer.disconnect();
+      try {
+        const localeChanged = lastLocale !== document.documentElement.lang;
+        lastLocale = document.documentElement.lang;
+        const sessionId = activeSession();
+        const selectedEventId = selectedTimelineEventId();
+        const selectedKey = sessionId && selectedEventId ? eventKey({ sessionId, eventId: selectedEventId }) : '';
+        const project = document.body.dataset.searchScope === 'project'
+          || Boolean(select('[data-search-scope="project"][aria-pressed="true"]'));
+
+        renderTabs(project);
+        renderSessionBadges(localeChanged);
+        renderPanel(selectedKey, localeChanged);
+        renderTrailBar(sessionId, selectedEventId, localeChanged);
+        renderCards(sessionId, localeChanged);
+        renderSearch(sessionId, project, localeChanged);
+      } finally {
+        observeAll();
+      }
     }
 
     function schedule() {
@@ -456,19 +906,10 @@
       requestAnimationFrame(refresh);
     }
 
-    filter.addEventListener('change', () => { annotationLimit = 30; renderAnnotations(); });
-    moreAnnotations.addEventListener('click', () => { annotationLimit += 30; renderAnnotations(); });
+    moreAnnotations.addEventListener('click', () => { annotationLimit += 30; schedule(); });
     moreResults.addEventListener('click', () => { resultLimit += 30; schedule(); });
     for (const event of ['input', 'change', 'click']) document.addEventListener(event, schedule);
     addEventListener('hashchange', schedule);
-    const observer = new MutationObserver(schedule);
-    for (const node of [timeline, sessionList]) {
-      observer.observe(node, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-current'] });
-    }
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
-    for (const button of document.querySelectorAll('[data-search-scope]')) {
-      observer.observe(button, { attributes: true, attributeFilter: ['aria-pressed'] });
-    }
     refresh();
   }
 
