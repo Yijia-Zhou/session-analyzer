@@ -27,7 +27,7 @@ test('the plain export matches the frozen tree for the current data revision', a
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const out = path.join(directory, 'site');
   await exportStaticSite({ source: 'codex', codexHome, repo, projectPathSemantics: 'posix', agentText: true, out });
-  assert.equal(sha256(JSON.stringify(await readTree(out))), 'cf11d839f4dd7cff49ecfb8c96a27a1813bb0b90b4c3ec6f696496c713ad77cf');
+  assert.equal(sha256(JSON.stringify(await readTree(out))), '384ecc228c9452e257250217001522a1b3b18bf0f4d1d1fb7bfeb75945623f78');
 });
 
 test('publisher additions preserve exact source hashing, project search and text evidence', async (t) => {

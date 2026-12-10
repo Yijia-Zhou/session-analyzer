@@ -15,6 +15,7 @@ const { loadStaticTransport } = require('../src/browser/static-transport');
 const { startHistoryServer } = require('../src/history-server');
 const { createHistoryService } = require('../src/history-service');
 const { readStaticMetadata } = require('../src/shared/static-metadata');
+const { codexMarkdownRenderer } = require('../src/shared/codex-markdown');
 const { materializeSessionForIndex } = require('../src/source-adapters');
 const { createStaticAgentText } = require('../src/static-agent-text');
 const { createStaticWriter, sha256 } = require('../src/static-export-files');
@@ -138,7 +139,7 @@ test('plain text export matches History read and links the same events from a de
     const detail = await transport.request(`/api/sessions/${parent.id}/events/${encodeURIComponent(hit.eventId)}/detail`);
     const section = detail.timelineSections.find(({ type }) => type === 'markdown');
     assert.deepEqual(section, { type: 'markdown', purpose: 'content', title: 'Message', hideTitle: true,
-      html: new MarkdownIt({ html: false, linkify: true, breaks: true }).render(source.trim()) });
+      html: codexMarkdownRenderer().render(source.trim()) });
     expectedById.set(hit.eventId, text);
   }
   const { items: [operation] } = await service.execute('search', {

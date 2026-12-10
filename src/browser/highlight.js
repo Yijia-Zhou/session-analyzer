@@ -8,7 +8,7 @@
   const { searchPhraseRegex } = require('../shared/session-search');
 
   // File-path actions retain transcript content; other controls are navigation chrome.
-  const SKIP_SELECTOR = 'script, style, textarea, input, select, option, button:not([data-file-activity]), mark, a, .hiddenByProfile, .searchSupplement[hidden], .searchSupplementLocation';
+  const SKIP_SELECTOR = 'script, style, textarea, input, select, option, button:not([data-file-activity]), mark, a, .katex, .hiddenByProfile, .searchSupplement[hidden], .searchSupplementLocation';
   const VISIBLE_SKIP = SKIP_SELECTOR.replace(', a,', ',');
   const TEXT_BLOCK = 'p, pre, li, td, th, h1, h2, h3, h4, h5, h6, .eventSection, .eventHeader';
 
