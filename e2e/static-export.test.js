@@ -294,8 +294,13 @@ test('publisher overlay adds localized annotations, translated messages and opti
 
   const translation = article.locator('.publisherTranslation');
   await translation.getByText('Publisher translation · en', { exact: true }).waitFor();
-  assert.equal(await translation.locator('details').evaluate((node) => node.open), false);
-  await translation.getByText('Publisher translation · en', { exact: true }).click();
+  assert.equal(await translation.getAttribute('data-placement'), 'top');
+  assert.equal(await article.evaluate((node) => {
+    const headerNext = node.querySelector(':scope > .eventHeader')?.nextElementSibling;
+    return headerNext?.classList.contains('publisherAnnotationDetails')
+      && headerNext.nextElementSibling?.classList.contains('publisherTranslation');
+  }), true);
+  assert.equal(await translation.locator('details').evaluate((node) => node.open), true);
   await translation.getByText(/Machine translation \(synthetic model\).*2026-12-07/u).waitFor();
   await translation.getByText('Synthetic translation-only needle', { exact: false }).waitFor();
   await translation.getByText('Run verify.py.', { exact: false }).waitFor();
@@ -303,6 +308,10 @@ test('publisher overlay adds localized annotations, translated messages and opti
   assert.equal(await translation.getByRole('link', { name: 'Source' }).getAttribute('href'), 'https://example.test/spec');
   assert.equal(await translation.locator('script, img').count(), 0);
   assert.equal(await panel.locator('script').count(), 0);
+  await translation.getByText('Publisher translation · en', { exact: true }).click();
+  assert.equal(await translation.locator('details').evaluate((node) => node.open), false);
+  await translation.getByText('Publisher translation · en', { exact: true }).click();
+  assert.equal(await translation.locator('details').evaluate((node) => node.open), true);
   const api = await page.evaluate(async (target) => ({
     annotations: await window.sessionAnalyzer.getAnnotations(target),
     translation: await window.sessionAnalyzer.getTranslation(target),
@@ -316,8 +325,12 @@ test('publisher overlay adds localized annotations, translated messages and opti
   await panel.getByRole('heading', { name: '代表性轨迹节点', exact: true }).waitFor();
   await panel.getByRole('link', { name: '合成注释 1' }).waitFor();
   await translation.getByText('发布方译文 · en', { exact: true }).waitFor();
+  assert.equal(await translation.getAttribute('data-placement'), 'bottom');
+  assert.equal(await translation.locator('details').evaluate((node) => node.open), false);
   await page.evaluate((target) => window.sessionAnalyzer.openEvent(target), fixture.events[0].assistant_message);
-  const assistantTranslation = page.locator('#timeline article[data-event-id="' + fixture.events[0].assistant_message.eventId + '"] .publisherTranslation');
+  const assistantArticle = '#timeline article[data-event-id="' + fixture.events[0].assistant_message.eventId + '"]';
+  assert.equal(await page.locator(assistantArticle + ' > .eventBody').count(), 0);
+  const assistantTranslation = page.locator(assistantArticle + ' .publisherTranslation');
   await assistantTranslation.getByText('发布方译文 · en', { exact: true }).click();
   await assistantTranslation.getByText(/人工审校 \(Synthetic reviewer\)/u).waitFor();
   await page.locator('#localeSelect').selectOption('en');
@@ -326,8 +339,11 @@ test('publisher overlay adds localized annotations, translated messages and opti
     sessionId, q: 'translation-only needle', layer: 'main',
   }), { sessionId });
   assert.equal(originalResults.total, 0);
-  assert.equal(await page.locator('.publisherOverlayResults').isVisible(), false);
+  await page.locator('.publisherOverlayResults').getByText('Translation matches (1)').waitFor();
   await page.locator('#searchFilterBtn').click();
+  assert.equal(await page.getByLabel('Include translations').isChecked(), true);
+  await page.getByLabel('Include translations').uncheck();
+  await page.locator('.publisherOverlayResults').waitFor({ state: 'hidden' });
   await page.getByLabel('Include translations').check();
   await page.locator('.publisherOverlayResults').getByText('Translation matches (1)').waitFor();
   await page.evaluate(() => window.sessionAnalyzer.showSearch({ q: 'translation-only needle', layer: 'main', kind: 'assistant_message' }));
@@ -348,8 +364,6 @@ test('publisher overlay adds localized annotations, translated messages and opti
   await narrow.locator('#publisherTabNodes[aria-selected="true"]').waitFor();
   await narrow.locator('.publisherOverlayPanel .publisherAnnotation').first().waitFor({ state: 'visible' });
   await narrow.evaluate(() => window.sessionAnalyzer.showSearch({ q: 'translation-only needle', layer: 'main' }));
-  await narrow.locator('#searchFilterBtn').click();
-  await narrow.getByLabel('Include translations').check();
   const narrowResults = narrow.locator('.sessionsPane .publisherOverlayResults');
   await narrowResults.getByText('Translation matches (2)').waitFor();
   await narrow.locator('#sessionList').waitFor({ state: 'visible' });
@@ -369,6 +383,80 @@ test('publisher overlay adds localized annotations, translated messages and opti
   assert.equal(await failedPage.evaluate((target) => window.sessionAnalyzer.getTranslation(target)
     .then(() => null).catch((error) => error.code), { sessionId, eventId }), 'OVERLAY_UNAVAILABLE');
   assert.deepEqual(failedErrors, []);
+});
+
+test('publisher overlay localizes session titles, static header chrome, and Trajectory previews', { timeout: 120000 }, async (t) => {
+  const { createPublisherOverlayFixture } = require('../test/helpers/publisher-overlay-fixture');
+  const fixture = await createPublisherOverlayFixture(t);
+  await fixture.writeOverlay({
+    sessions: [
+      { sessionId: fixture.sessionIds[0], title: { en: 'Synthetic Case Session One' } },
+      { sessionId: fixture.sessionIds[1], title: { en: 'Synthetic Case Session Two' } },
+    ],
+  });
+  const site = await startStaticSite(t, fixture, {
+    overlay: fixture.overlay,
+    title: 'Synthetic Case',
+    homeUrl: '../',
+    homeLabel: 'Portal',
+  });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await openPage(t, browser, site);
+
+  const homeLink = page.locator('#staticHomeLink');
+  await homeLink.waitFor({ state: 'visible' });
+  assert.equal(await homeLink.textContent(), '← Portal');
+  assert.equal(await homeLink.getAttribute('href'), '../');
+  assert.equal(await page.locator('#projectTitle').textContent(), 'Synthetic Case');
+  assert.equal(await page.locator('.projectSwitchHint').isVisible(), false);
+  assert.equal(await page.locator('#projectRefreshBtn').isVisible(), false);
+
+  await page.locator('#sessionHeader h2').getByText('Synthetic Case Session One', { exact: true }).waitFor();
+  await page.locator('.publisherOverlayPanel .publisherCardSession').first().getByText('Synthetic Case Session One', { exact: true }).waitFor();
+  await page.locator('#publisherTabSessions').click();
+  await page.locator('#sessionList .sessionTitle').first().getByText('Synthetic Case Session One', { exact: true }).waitFor();
+
+  await page.evaluate(() => window.sessionAnalyzer.showSearch({ q: 'translation-only needle', layer: 'main' }));
+  await page.locator('.publisherOverlayResults a').first().getByText('Synthetic Case Session One', { exact: true }).waitFor();
+  await page.locator('.publisherOverlayResults a').first().click();
+  await waitForSelectedEvent(page, fixture.events[0].user_message.eventId);
+
+  await page.locator('[data-main-presentation="trajectory"]').click();
+  const trajEvent = page.locator(`button.trajectoryEvent[data-event-id="${fixture.events[0].user_message.eventId}"]`);
+  await trajEvent.waitFor({ state: 'visible' });
+  await trajEvent.locator('.trajectoryEventPreview').getByText('Synthetic translation-only needle', { exact: false }).waitFor();
+  assert.equal(await trajEvent.locator('.trajectoryEventPreview').getAttribute('title'), 'Publisher translation · en');
+  const enAriaLabel = await trajEvent.getAttribute('aria-label');
+  assert.ok(enAriaLabel.includes('User message') && enAriaLabel.includes('Synthetic translation-only needle') && !enAriaLabel.includes('★'));
+  await trajEvent.locator('.publisherTrajectoryBadge').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('.publisherTrailBar').evaluate((node) => getComputedStyle(node).position), 'static');
+
+  await page.locator('#localeSelect').selectOption('zh-CN');
+  await page.locator('#publisherTabSessions').click();
+  await page.locator('#sessionList .sessionTitle').first().getByText('原始问题', { exact: false }).waitFor();
+  await page.locator('#sessionHeader h2').getByText('原始问题', { exact: false }).waitFor();
+  const zhPreview = trajEvent.locator('.trajectoryEventPreview');
+  await zhPreview.getByText('原始问题', { exact: false }).waitFor();
+  assert.equal(await zhPreview.getAttribute('title'), null);
+  const zhAriaLabel = await trajEvent.getAttribute('aria-label');
+  assert.ok(zhAriaLabel.includes('原始问题') && !zhAriaLabel.includes('Synthetic translation-only needle'));
+
+  const missingTitlesPage = await browser.newPage({ locale: 'en-US' });
+  t.after(() => missingTitlesPage.close());
+  const missingTitlesErrors = [];
+  missingTitlesPage.on('pageerror', (error) => missingTitlesErrors.push(error.message));
+  await missingTitlesPage.route('**/overlay/sessions.json', (route) => route.fulfill({ status: 404, body: '' }));
+  await missingTitlesPage.goto(site.url);
+  await missingTitlesPage.waitForFunction(() => window.sessionAnalyzer && document.querySelector('#sessionList .sessionItem'));
+  await missingTitlesPage.locator('#sessionHeader h2').getByText('原始问题', { exact: false }).waitFor();
+  await missingTitlesPage.locator('.publisherOverlayPanel').getByRole('heading', { name: 'Representative trail nodes', exact: true }).waitFor();
+  await missingTitlesPage.locator('.publisherOverlayPanel').getByRole('link', { name: 'Synthetic turning-point' }).waitFor();
+  await missingTitlesPage.locator(`#timeline article[data-event-id="${fixture.events[0].user_message.eventId}"] .publisherTranslation`)
+    .getByText('Publisher translation · en', { exact: true }).waitFor();
+  assert.equal((await missingTitlesPage.evaluate(() => window.sessionAnalyzer.getAnnotations())).length, 4);
+  assert.ok(await missingTitlesPage.evaluate((target) => window.sessionAnalyzer.getTranslation(target), fixture.events[0].user_message));
+  assert.deepEqual(missingTitlesErrors, []);
 });
 
 test('static export renders KaTeX math offline with vendored fonts and keeps search highlights out of math DOM', { timeout: 120000 }, async (t) => {

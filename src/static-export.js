@@ -38,17 +38,20 @@ const imageRoute = /^\/api\/sessions\/([^/?#]+)\/events\/([^/?#]+)\/image-previe
 const help = `Usage: session-analyzer export-static --source codex --codex-home <path> --repo <recorded project root> --out <directory>
   [--project-path-semantics posix|windows] [--path-config <file>] [--locales en,zh-CN]
   [--max-file-bytes <bytes>] [--no-raw] [--title <text>] [--force] [--overlay <dir>]
+  [--home-url <URL> [--home-label <text>]]
   [--agent-text [--agent-cases <JSON file>] [--package-url <URL> --package-sha256 <digest>]]
 
 Build the browser assets before exporting from a source checkout. Serve the result over HTTP.
---force replaces a previous export. --no-raw omits Raw routes and files; it does not redact transcripts.`;
+--force replaces a previous export. --no-raw omits Raw routes and files; it does not redact transcripts.
+An explicit --title also labels the viewer header. --home-url adds a link back to a publisher page.`;
 
 function parseStaticExportArgs(argv) {
   const options = { ...defaults };
   const values = { '--source': 'source', '--codex-home': 'codexHome', '--repo': 'repo', '--out': 'out',
     '--project-path-semantics': 'projectPathSemantics', '--path-config': 'pathConfig', '--locales': 'locales',
     '--max-file-bytes': 'maxFileBytes', '--title': 'title', '--agent-cases': 'agentCases',
-    '--package-url': 'packageUrl', '--package-sha256': 'packageSha256', '--overlay': 'overlay' };
+    '--package-url': 'packageUrl', '--package-sha256': 'packageSha256', '--overlay': 'overlay',
+    '--home-url': 'homeUrl', '--home-label': 'homeLabel' };
   const seen = new Set();
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -85,6 +88,18 @@ function validateOptions(options) {
   }
   if (!options.agentText && (options.agentCases || options.packageUrl !== undefined || options.packageSha256 !== undefined)) {
     throw new Error('--agent-cases and package metadata require --agent-text.');
+  }
+  if (options.homeLabel !== undefined && options.homeUrl === undefined) throw new Error('--home-label requires --home-url.');
+  if (options.homeUrl !== undefined) {
+    const value = typeof options.homeUrl === 'string' ? options.homeUrl.trim() : '';
+    const url = value && !/[\u0000-\u001f\u007f\\]/u.test(value) ? URL.parse(value, 'https://static-export.invalid/') : null;
+    if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      throw new Error('--home-url must be a relative URL or an absolute HTTP(S) URL without credentials.');
+    }
+    if (options.homeLabel !== undefined && (typeof options.homeLabel !== 'string' || !options.homeLabel.trim())) {
+      throw new Error('--home-label must be nonempty.');
+    }
+    options = { ...options, homeUrl: value, ...(options.homeLabel !== undefined && { homeLabel: options.homeLabel.trim() }) };
   }
   if (options.packageUrl !== undefined || options.packageSha256 !== undefined) {
     const url = typeof options.packageUrl === 'string' ? URL.parse(options.packageUrl) : null;
@@ -403,9 +418,11 @@ async function exportFrozenSite(input) {
   const portableRules = (sourceConfigs?.codex?.projectPathRules || []).map((rule) => ({
     ...rule, path: path.relative(sourceHome, rule.path).split(path.sep).join('/') || '.',
   }));
+  const home = options.homeUrl !== undefined ? { url: options.homeUrl, ...(options.homeLabel && { label: options.homeLabel }) } : undefined;
   const dataVersion = sha256(stableJson({ format: EXPORT_FORMAT, packageVersion, dataRevision: DATA_REVISION,
     inputDigest, project: project.path, projectKey: project.key,
     portableRules, locales: options.locales, raw: options.raw, maxFileBytes: options.maxFileBytes, title: options.title,
+    ...(home && { home }),
     ...(options.agentText && { agentText: { version: AGENT_TEXT_REVISION, textRevision: HISTORY_DETAIL_TEXT_REVISION, cases, packageInfo } }),
     ...(overlay && { overlay: overlay.fingerprint }) }));
   const dataRoot = `data/${dataVersion}`;
@@ -435,7 +452,10 @@ async function exportFrozenSite(input) {
       }
       const config = { schemaVersion: 1, dataVersion, locales: options.locales, defaultLocale: options.locales[0], title: options.title,
         capabilities: { raw: options.raw, overlay: Boolean(overlay), agentText: options.agentText }, projectSearchTextMode: projectSearchTextMode(index),
-        ...(overlay && { overlay: 'overlay/index.json' }) };
+        ...(overlay && { overlay: 'overlay/index.json' }),
+        ...(overlay?.sessionTitlesPath && { sessionTitles: overlay.sessionTitlesPath }),
+        ...(options.title !== defaults.title && { siteLabel: options.title }),
+        ...(options.homeUrl !== undefined && { home: { url: options.homeUrl, ...(options.homeLabel && { label: options.homeLabel }) } }) };
       const rawLookup = legacyRawLookupCapabilityForIndex(index).status !== 'unavailable';
       const catalog = { sessions: dictionaries(), logicalEventCounts: dictionaries(), legacyRefSessions: dictionaries(),
         legacyRawFiles: dictionaries(), detailFailures: dictionaries() };
@@ -443,7 +463,8 @@ async function exportFrozenSite(input) {
       stage = await fs.mkdtemp(path.join(path.dirname(output.target), '.sa-export-'));
       const writer = createStaticWriter(stage, dataRoot, options.maxFileBytes);
       const agentText = options.agentText ? createStaticAgentText({ writer, dataVersion, maxFileBytes: options.maxFileBytes,
-        title: options.title, packageInfo, cases, project, projectPathRules: portableRules, sessionKeys, publisherOverlay: Boolean(overlay) }) : null;
+        title: options.title, packageInfo, cases, project, projectPathRules: portableRules, sessionKeys, publisherOverlay: Boolean(overlay),
+        publisherTitles: overlay?.sessionTitles }) : null;
       await copyBrowserAssets(writer, options.title, overlay);
       await writer.json('static-config.json', config, 'config', { data: false });
       let eventCount = 0;

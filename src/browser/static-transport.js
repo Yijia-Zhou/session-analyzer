@@ -37,10 +37,84 @@ function validateStaticConfig(config) {
       || !Array.isArray(config.locales) || config.locales.length === 0
       || new Set(config.locales).size !== config.locales.length
       || config.locales.some((locale) => !i18n.SUPPORTED_LOCALES.includes(locale))
-      || !config.locales.includes(config.defaultLocale) || typeof config.capabilities?.raw !== 'boolean') {
+      || !config.locales.includes(config.defaultLocale) || typeof config.capabilities?.raw !== 'boolean'
+      || (config.sessionTitles !== undefined && (typeof config.sessionTitles !== 'string'
+        || !config.sessionTitles.split('/').every((segment) => SAFE_SEGMENT.test(segment))))) {
     throw dataError('Invalid static export configuration');
   }
   return config;
+}
+
+const TITLE_LOCALE = { en: 'en', 'zh-CN': 'zh' };
+
+function safeHomeUrl(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f\\]/u.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed, 'https://static-export.invalid/');
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return '';
+    return trimmed;
+  } catch {
+    return '';
+  }
+}
+
+// Optional publisher chrome. Invalid values are ignored rather than failing
+// the transcript viewer.
+function siteChrome(config) {
+  const chrome = {};
+  if (typeof config.siteLabel === 'string' && config.siteLabel.trim()) chrome.siteLabel = config.siteLabel;
+  const home = config.home;
+  const url = home && safeHomeUrl(home.url);
+  if (url && (home.label === undefined || (typeof home.label === 'string' && home.label.trim()))) {
+    chrome.home = { url, ...(home.label && { label: home.label }) };
+  }
+  return chrome;
+}
+
+function sessionTitleMap(document) {
+  if (document?.schemaVersion !== 1 || !Array.isArray(document.sessions)) throw dataError('Invalid publisher Session titles');
+  const byLocale = { en: new Map(), zh: new Map() };
+  for (const entry of document.sessions) {
+    if (typeof entry?.sessionId !== 'string' || typeof entry.recordedTitle !== 'string'
+        || !entry.title || typeof entry.title !== 'object') throw dataError('Invalid publisher Session titles');
+    for (const locale of Object.keys(byLocale)) {
+      const title = own(entry.title, locale);
+      if (title === undefined) continue;
+      if (typeof title !== 'string' || !title.trim()) throw dataError('Invalid publisher Session titles');
+      byLocale[locale].set(entry.sessionId, { title, recordedTitle: entry.recordedTitle });
+    }
+  }
+  return byLocale;
+}
+
+// Publisher titles replace recorded titles in viewer responses for the
+// matching locale. The recorded title stays available as `recordedTitle`.
+function applySessionTitles(pathname, result, titles) {
+  if (!titles.size || !result || typeof result !== 'object') return;
+  const retitle = (session) => {
+    if (!session || typeof session !== 'object') return;
+    const entry = typeof session.id === 'string' && titles.get(session.id);
+    if (entry && typeof session.title === 'string') {
+      session.recordedTitle = session.title;
+      session.title = entry.title;
+    }
+    for (const [idField, titleField] of [['parentSessionId', 'parentSessionTitle'], ['forkedFromSessionId', 'forkedFromSessionTitle']]) {
+      const related = typeof session[idField] === 'string' && titles.get(session[idField]);
+      if (related && typeof session[titleField] === 'string' && session[titleField]) session[titleField] = related.title;
+    }
+  };
+  if (Array.isArray(result.sessions)) result.sessions.forEach(retitle);
+  retitle(result.session);
+  const analysis = /^\/api\/sessions\/([^/]+)\/analysis$/.exec(pathname);
+  if (analysis && typeof result.title === 'string') {
+    const entry = titles.get(decodePathSegment(analysis[1]));
+    if (entry) {
+      result.recordedTitle = result.title;
+      result.title = entry.title;
+    }
+  }
 }
 
 function portableDataPath(path) {
@@ -388,7 +462,7 @@ function createStaticTransport(rawConfig, { documentUrl, fetchImpl = globalThis.
       case '/api/state':
         return { ...await snapshot('state', locale, signal), indexRevision: config.dataVersion,
           historyViewer: { fixedScope: true },
-          staticExport: { ...config.capabilities, title: config.title, dataVersion: config.dataVersion } };
+          staticExport: { ...config.capabilities, title: config.title, dataVersion: config.dataVersion, ...siteChrome(config) } };
       case '/api/sessions': {
         checkPagination(searchParams);
         const cacheParams = new URLSearchParams(searchParams);
@@ -431,12 +505,29 @@ function createStaticTransport(rawConfig, { documentUrl, fetchImpl = globalThis.
     }
   }
 
+  let sessionTitles = null;
+  async function titlesFor(path, signal) {
+    if (!config.sessionTitles) return null;
+    const url = new URL(path, base);
+    // Publisher titles are optional presentation data: a load failure keeps
+    // the recorded titles instead of failing transcript requests.
+    sessionTitles ||= loadData(config.sessionTitles).then(sessionTitleMap).catch((error) => {
+      globalThis.console?.warn?.('Publisher Session titles unavailable', error);
+      return null;
+    });
+    const byLocale = await sessionTitles;
+    signal?.throwIfAborted();
+    return byLocale && { pathname: url.pathname, titles: byLocale[TITLE_LOCALE[localeFor(url.searchParams.get('locale'))]] };
+  }
+
   return {
     config,
     async request(path, options) {
-      const result = await request(path, options);
+      const [result, titles] = await Promise.all([request(path, options), titlesFor(path, options?.signal)]);
       options?.signal?.throwIfAborted();
-      return structuredClone(result);
+      const copy = structuredClone(result);
+      if (titles?.titles) applySessionTitles(titles.pathname, copy, titles.titles);
+      return copy;
     },
   };
 }
