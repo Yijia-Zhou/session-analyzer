@@ -139,11 +139,13 @@ async function run(options) {
       const meta = index.sessions.find(s => s.sourceSessionId === sessionID);
       assert.ok(meta, 'session is discoverable');
       const session = await materializeSessionForIndex(index, meta);
-      const rows = [expected.session, ...expected.rows];
-      assert.equal(session.rawEvents.length, rows.length);
+      assert.equal(session.rawEvents.length, 1 + expected.rows.length + expected.parts.length);
       for (const raw of session.rawEvents) {
         const result = await readIndexedRawRecord(index, session, raw.rawId);
-        const original = raw.sourceLocator.table === 'session_v2' ? expected.session : expected.rows.find(r => r.id === raw.sourceLocator.messageID);
+        const { table, messageID, ordinal } = raw.sourceLocator;
+        const original = table === 'session_v2' ? expected.session
+          : table === 'session_part' ? expected.parts.find(part => part.message_id === messageID && part.ordinal === ordinal)
+            : expected.rows.find(row => row.id === messageID);
         assert.deepEqual(JSON.parse(result.raw), JSON.parse(JSON.stringify(original)), 'exact SQL row including JSON data string');
       }
       for (const event of session.logicalEvents) assert.ok(await buildEventDetailForSession(index, session, event.id, event.layer));
@@ -159,7 +161,7 @@ async function run(options) {
     });
     let first;
     await check('running-api-sql-snapshot', async () => {
-      const original = sql(); evidence.compareApiRows(await messages(), original.rows);
+      const original = sql(); evidence.compareApiRows(await messages(), original.rows, original.parts);
       first = await indexed(main.id, original);
       assert.ok(first.session.logicalEvents.some(e => e.kind === 'command' && e.status === 'incomplete'));
     });
@@ -171,7 +173,7 @@ async function run(options) {
       await fsp.writeFile(release, 'release');
       const completion = await shellCompletion; if (completion.error) throw completion.error;
       await until(async () => (await messages()).some(m => m.id === 'msg_compat_shell' && m.status === 'exited'));
-      const current = sql(); evidence.compareApiRows(await messages(), current.rows);
+      const current = sql(); evidence.compareApiRows(await messages(), current.rows, current.parts);
       const before = first.expected.rows.find(r => r.id === 'msg_compat_shell'); const after = current.rows.find(r => r.id === before.id);
       assert.equal(after.seq, before.seq); assert.notEqual(after.data, before.data);
       assert.equal(JSON.parse(after.data).exit, 7);
@@ -181,7 +183,7 @@ async function run(options) {
       const oldRaw = first.session.rawEvents.find(r => r.sourceLocator.messageID === before.id);
       assert.equal(JSON.parse((await readIndexedRawRecord(first.index, first.session, oldRaw.rawId)).raw).data, before.data);
       const exported = await request(`/api/experimental/session/${main.id}/export`);
-      evidence.compareApiRows(exported.data.messages, current.rows);
+      evidence.compareApiRows(exported.data.messages, current.rows, current.parts);
     });
     await check('metadata-update', async () => {
       await request(`/api/session/${main.id}`, 'PATCH', { title: 'Compatibility renamed', metadata: { probe: 'updated' } });
@@ -196,7 +198,7 @@ async function run(options) {
           content: [{ type: 'text', text: 'Compatibility answer' }], time: { created: 1700000000001, completed: 1700000000002 } }];
       await request('/api/experimental/session/import', 'POST', { info: { ...main, id: 'ses_compat_import', title: 'Imported synthetic messages' }, messages: importedMessages, location: { directory: project } });
       const current = evidence.inspectDatabase(dbPath, 'ses_compat_import');
-      evidence.compareApiRows(importedMessages, current.rows);
+      evidence.compareApiRows(importedMessages, current.rows, current.parts);
       const imported = await indexed('ses_compat_import', current);
       assert.ok(imported.session.logicalEvents.some(e => e.kind === 'user_message'));
       assert.ok(imported.session.logicalEvents.some(e => e.kind === 'assistant_message'));

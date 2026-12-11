@@ -6,7 +6,7 @@ const { sanitizeLogicalDetailValue, redactEmbeddedDataUrls } = require('./shared
 const { projectSearchJson } = require('./search-json');
 
 const SOURCE_KIND = 'opencode';
-const MAPPER_VERSION = '1';
+const MAPPER_VERSION = '4';
 const string = (value) => typeof value === 'string' ? value : '';
 const finite = (value) => typeof value === 'number' && Number.isFinite(value) ? value : null;
 const nonnegative = (value) => finite(value) !== null && value >= 0 ? value : 0;
@@ -91,6 +91,28 @@ function makeRaw(row, session, source, snapshotId, ordinal, metadata = false) {
     sequence: metadata ? null : row.seq, touchedFiles: [],
   };
 }
+function assistantPartRaw(row, block, owner, rawIndex) {
+  const valid = plain(block) && block.type === row.type
+    && (row.type !== 'tool' || (string(row.call_id) && block.id === row.call_id));
+  const parsed = valid ? block : null;
+  const searchText = search(block);
+  return {
+    ...owner,
+    rawId: owner.rawId + ':part:' + row.ordinal,
+    sourceLocator: { ...owner.sourceLocator, table: 'session_part', ordinal: row.ordinal },
+    rawIndex,
+    timestamp: iso(block?.time?.created ?? row.time_created),
+    recordType: 'session_part',
+    payloadType: valid ? row.type : 'malformed_part',
+    callId: string(row.call_id),
+    toolName: valid && row.type === 'tool' ? string(block.name) : '',
+    preview: preview(string(block?.text) || searchText),
+    messageText: safe(string(block?.text)),
+    searchText,
+    parsed: safe(parsed),
+    parseError: valid ? '' : 'Assistant part data does not match its SQLite row',
+  };
+}
 function eventFor(session, raw, suffix, fields = {}) {
   const refs = [openCodeRawRef(raw)];
   const event = {
@@ -124,9 +146,11 @@ function columnUsage(row) {
     reasoning: nonnegative(row.tokens_reasoning),
     cache: { read: nonnegative(row.tokens_cache_read), write: nonnegative(row.tokens_cache_write) } };
 }
-function toolStatus(state, name) {
+function toolStatus(state, name, codeMode, jobID) {
   if (state.status === 'error') return 'failed';
   if (state.status !== 'completed') return 'incomplete';
+  if (codeMode && state.metadata?.error === true) return 'failed';
+  if (jobID) return 'incomplete';
   if (name === 'shell') {
     if (string(state.metadata?.signal)) return 'failed';
     if (state.metadata?.status === 'running') return 'incomplete';
@@ -135,50 +159,88 @@ function toolStatus(state, name) {
   }
   return 'success';
 }
-function touchedFiles(name, input, metadata) {
+function touchedFiles(name, input, metadata, includeChanges) {
   const paths = [];
   if (['read', 'edit', 'write', 'glob', 'grep'].includes(name) && string(input?.path)) paths.push(input.path);
-  if (['edit', 'write', 'patch', 'apply_patch'].includes(name) && Array.isArray(metadata?.files)) {
-    for (const file of metadata.files) if (string(file?.file)) paths.push(file.file);
+  if (includeChanges && Array.isArray(metadata?.files)) {
+    // Keep the recorded spellings. File activity compares them with its own path identity.
+    for (const change of metadata.files) {
+      if (string(change?.file)) paths.push(change.file);
+    }
   }
   return [...new Set(paths)];
 }
-function toolEvent(session, raw, block, blockIndex) {
+function nestedCodeModeCalls(calls) {
+  if (!Array.isArray(calls)) return null;
+  const entries = [];
+  for (const [index, call] of calls.slice(0, 32).entries()) {
+    if (!plain(call) || !string(call.tool) || !string(call.status)) continue;
+    entries.push({ ordinal: index + 1, tool: preview(call.tool), status: preview(call.status),
+      ...(plain(call.input) ? { input: safe(call.input) } : {}),
+      ...(plain(call.metadata) ? { metadata: safe(call.metadata) } : {}) });
+  }
+  return { entries, omittedCount: calls.length - entries.length };
+}
+function toolEvent(session, raw, block, blockIndex, pointer) {
   const state = plain(block.state) ? block.state : {};
   const name = string(block.name);
   if (!['streaming', 'running', 'completed', 'error'].includes(state.status)) {
     return protocol(session, raw, 'opencode_unknown_tool_state_' + blockIndex,
       { label: 'Unknown tool state', searchText: search(block),
-        opencode: { pointer: '/content/' + blockIndex, block: safe(block) } });
+        opencode: { pointer, block: safe(block) } });
   }
   const input = state.input;
-  const status = toolStatus(state, name);
-  const paths = touchedFiles(name, input, state.metadata);
   const isPatch = ['edit', 'write', 'patch', 'apply_patch'].includes(name);
+  const codeMode = name === 'execute' && (typeof input?.code === 'string' || Array.isArray(state.metadata?.toolCalls));
+  const jobID = codeMode ? string(state.metadata?.jobID) : '';
+  const status = toolStatus(state, name, codeMode, jobID);
+  const paths = touchedFiles(name, input, state.metadata, isPatch || codeMode);
   const command = name === 'shell' ? string(input?.command) : '';
   const output = textContent(state.content);
   const start = Date.parse(iso(block.time?.ran ?? block.time?.created));
   const end = Date.parse(iso(block.time?.completed));
   const durationMs = Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : 0;
   const exit = name === 'shell' ? finite(state.metadata?.exit) : null;
+  const recordedDiff = (isPatch || codeMode) && Array.isArray(state.metadata?.files)
+    ? state.metadata.files.map((file) => string(file?.patch)).filter(Boolean).join('\n') : '';
   return eventFor(session, raw, 'content:' + blockIndex, {
     kind: name === 'shell' ? 'command' : isPatch ? 'patch' : 'other_tool_call',
-    subtype: 'opencode_tool', role: 'assistant', toolName: name, status,
+    subtype: codeMode ? 'opencode_code_mode' : 'opencode_tool', role: 'assistant', toolName: name, status,
     severity: status === 'failed' ? 'error' : 'normal',
-    label: name || 'Tool', preview: command || (name + (paths.length ? ': ' + paths.join(', ') : '')),
+    label: jobID ? 'Code Mode background launch' : codeMode ? 'Code Mode' : name || 'Tool',
+    preview: command || (codeMode ? (output || 'Code Mode script') : name + (paths.length ? ': ' + paths.join(', ') : '')),
     searchText: search({ input, content: state.content, error: state.error, metadata: state.metadata }),
     touchedFiles: paths, outputStats: { exitCode: exit, durationMs,
       lineCount: output ? output.split('\n').length : 0, charCount: output.length },
-    opencode: { pointer: '/content/' + blockIndex, callId: string(block.id), blockIndex,
+    opencode: { pointer, callId: string(block.id), blockIndex,
       toolStatus: state.status, processStatus: name === 'shell' ? string(state.metadata?.status) : '',
       executed: typeof block.executed === 'boolean' ? block.executed : null,
       input: safe(input), content: safe(state.content ?? []), output: safe(output),
       metadata: safe(state.metadata ?? {}), error: safe(state.error ?? null), command,
       patchText: name === 'patch' ? safe(string(input?.patchText)) : '',
+      recordedDiff: safe(recordedDiff),
+      ...(codeMode ? { nestedCalls: nestedCodeModeCalls(state.metadata?.toolCalls), jobID } : {}),
       childSessionID: name === 'subagent' ? string(state.metadata?.sessionID) : '',
       childSessionId: name === 'subagent' && string(state.metadata?.sessionID)
         ? sessionIdFor(state.metadata.sessionID, raw.sourceLocator.databaseId) : '',
       time: safe(block.time ?? {}) },
+  });
+}
+function codeModeBackgroundResult(session, raw, message) {
+  const metadata = message.metadata;
+  const jobID = string(metadata?.jobID);
+  const state = metadata?.state;
+  if (metadata?.source !== 'codemode' || !jobID || !['completed', 'error', 'cancelled'].includes(state)) return null;
+  const status = state === 'completed' ? 'success' : state === 'error' ? 'failed' : 'interrupted';
+  const text = string(message.text);
+  const start = `<background-result kind="codemode" id="${jobID}" state="${state}">\n`;
+  const end = '\n</background-result>';
+  const output = text.startsWith(start) && text.endsWith(end) ? text.slice(start.length, -end.length) : text;
+  return eventFor(session, raw, 'codemode-background-result', {
+    kind: 'event', subtype: 'opencode_code_mode_background_result', role: 'system',
+    label: 'Code Mode background result', status, severity: status === 'failed' ? 'error' : state === 'cancelled' ? 'warning' : 'normal',
+    preview: output || 'Code Mode background result', searchText: search({ jobID, state, output }),
+    opencode: { pointer: '', jobID, jobState: state, output: safe(output) },
   });
 }
 function shellEvent(session, raw, message) {
@@ -306,21 +368,32 @@ function sessionFromOpenCodeSnapshot(snapshot, options = {}) {
       activityBasis: fork ? 'captured_transcript_including_copied_history' : 'captured_transcript' },
   }));
   const rows = [...snapshot.messages].sort((a, b) => a.seq - b.seq || string(a.id).localeCompare(string(b.id)));
+  const partsByMessage = new Map();
+  for (const part of snapshot.parts ?? []) {
+    if (!partsByMessage.has(part.message_id)) partsByMessage.set(part.message_id, []);
+    partsByMessage.get(part.message_id).push(part);
+  }
   const ids = new Set(), sequences = new Set();
   let turnId = '';
-  for (const [index, row] of rows.entries()) {
+  for (const row of rows) {
     if (!plain(row) || !string(row.id) || row.session_id !== native.id
         || !Number.isSafeInteger(row.seq) || row.seq < 0 || ids.has(row.id) || sequences.has(row.seq)) {
       throw snapshotError('Invalid or duplicate OpenCode message identity');
     }
     ids.add(row.id); sequences.add(row.seq);
-    const raw = makeRaw(row, session, source, snapshotId, index + 1);
+    const raw = makeRaw(row, session, source, snapshotId, session.rawEvents.length);
     session.rawEvents.push(raw);
     const data = parseColumn(row.data), message = plain(data) ? { ...data, id: row.id, type: row.type } : null;
     if (['user', 'assistant', 'shell', 'synthetic', 'compaction'].includes(row.type) && !turnId) {
       turnId = id + ':turn:' + identityPart(row.id);
     }
     raw.turnId = turnId;
+    const parts = (partsByMessage.get(row.id) || []).map((part) => {
+      const block = parseColumn(part.data);
+      const evidence = assistantPartRaw(part, block, raw, session.rawEvents.length);
+      session.rawEvents.push(evidence);
+      return { block, evidence, pointer: '' };
+    });
     if (!message) {
       session.logicalEvents.push(protocol(session, raw, 'opencode_malformed_message', { label: 'Malformed message' }));
       continue;
@@ -333,23 +406,34 @@ function sessionFromOpenCodeSnapshot(snapshot, options = {}) {
           agents: safe(message.agents ?? []), skills: safe(message.skills ?? []) },
       }));
     } else if (message.type === 'assistant') {
-      const content = Array.isArray(message.content) ? message.content : [];
-      for (const [blockIndex, block] of content.entries()) {
+      const inline = Array.isArray(message.content) ? message.content : [];
+      // Upstream rehydrates parts in ordinal order, then appends any legacy inline tail.
+      const content = [
+        ...parts,
+        ...inline.map((block, index) => ({ block, evidence: raw, pointer: '/content/' + index })),
+      ];
+      for (const [blockIndex, { block, evidence, pointer }] of content.entries()) {
+        if (evidence.parseError) {
+          session.logicalEvents.push(protocol(session, evidence, 'opencode_malformed_part_' + blockIndex, {
+            label: 'Malformed assistant part', preview: evidence.parseError,
+          }));
+          continue;
+        }
         if (block?.type === 'text' || block?.type === 'reasoning') {
           const reasoning = block.type === 'reasoning';
-          session.logicalEvents.push(eventFor(session, raw, 'content:' + blockIndex, {
+          session.logicalEvents.push(eventFor(session, evidence, 'content:' + blockIndex, {
             kind: reasoning ? 'reasoning' : 'assistant_message', role: 'assistant',
             label: reasoning ? 'Reasoning' : 'Assistant', preview: string(block.text), searchText: search(block.text),
             status: message.error ? 'failed' : message.time?.completed != null ? 'success' : 'incomplete',
             hasReadableReasoning: reasoning && Boolean(block.text),
-            opencode: { pointer: '/content/' + blockIndex, text: safe(string(block.text)),
+            opencode: { pointer, text: safe(string(block.text)),
               model: safe(message.model ?? {}), agent: string(message.agent), finish: string(message.finish),
               completedAt: iso(message.time?.completed) },
           }));
-        } else if (block?.type === 'tool') session.logicalEvents.push(toolEvent(session, raw, block, blockIndex));
-        else session.logicalEvents.push(protocol(session, raw, 'opencode_unknown_content_' + blockIndex, {
+        } else if (block?.type === 'tool') session.logicalEvents.push(toolEvent(session, evidence, block, blockIndex, pointer));
+        else session.logicalEvents.push(protocol(session, evidence, 'opencode_unknown_content_' + blockIndex, {
           label: 'Unknown assistant content', preview: 'Unknown assistant content: ' + (string(block?.type) || 'untyped'),
-          searchText: search(block), opencode: { pointer: '/content/' + blockIndex, block: safe(block) },
+          searchText: search(block), opencode: { pointer, block: safe(block) },
         }));
       }
       if (!content.length) session.logicalEvents.push(protocol(session, raw, 'opencode_empty_assistant', {
@@ -371,6 +455,8 @@ function sessionFromOpenCodeSnapshot(snapshot, options = {}) {
         label: 'Recorded step usage', preview: 'Recorded step usage (not a session total)',
         searchText: search({ tokens: message.tokens, cost: message.cost }), tokenUsage: tokenItems(message.tokens),
         opencode: { pointer: '', tokens: safe(message.tokens ?? {}), cost: finite(message.cost),
+          firstTokenAt: iso(message.time?.firstToken),
+          streamedAt: iso(message.time?.streamed), completedAt: iso(message.time?.completed),
           usageBasis: 'message evidence only; may be copied fork history' },
       }));
     } else if (message.type === 'shell') session.logicalEvents.push(shellEvent(session, raw, message));
@@ -402,7 +488,8 @@ function sessionFromOpenCodeSnapshot(snapshot, options = {}) {
       }));
       turnId = '';
     } else if (['system', 'synthetic', 'skill', 'agent-switched', 'model-switched', 'location-switched'].includes(message.type)) {
-      session.logicalEvents.push(protocol(session, raw, 'opencode_' + message.type, {
+      const background = message.type === 'synthetic' ? codeModeBackgroundResult(session, raw, message) : null;
+      session.logicalEvents.push(background || protocol(session, raw, 'opencode_' + message.type, {
         label: message.type, role: message.type === 'system' ? 'system' : '',
         preview: string(message.description) || string(message.text) || message.type,
         opencode: { pointer: '', text: safe(string(message.text)), fields: safe(message) },

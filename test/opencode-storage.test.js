@@ -8,7 +8,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const storage = require('../src/opencode-storage');
-const { createOpenCodeFixture, sessionRow, messageRow, insertSession, insertMessage, TIME } = require('./helpers/opencode-fixture');
+const { createOpenCodeFixture, sessionRow, messageRow, insertSession, insertMessage,
+  enableOpenCodePartSchema, insertPart, TIME } = require('./helpers/opencode-fixture');
 
 async function fixture(t, overrides = {}) {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'sa-opencode-storage-'));
@@ -151,6 +152,57 @@ test('unknown or incomplete schemas are diagnosed and leave no candidate snapsho
 test('development blob schema is not silently treated as the pinned stable layout', async t => {
   const f = await fixture(t); f.db.exec('CREATE TABLE blob (id TEXT)');
   await assert.rejects(storage.captureOpenCodeProject(f.options), { code: 'OPENCODE_SCHEMA_UNSUPPORTED' });
+});
+
+test('split assistant parts share the message read transaction and affect snapshot identity', async t => {
+  const f = await fixture(t);
+  enableOpenCodePartSchema(f.db);
+  insertPart(f.db, { type: 'text', text: 'Second part' }, { ordinal: 3 });
+  const original = { type: 'reasoning', text: 'First part' };
+  insertPart(f.db, original, { ordinal: 1 });
+  const first = await capture(t, f, { afterReadView() {
+    f.db.prepare('UPDATE session_part SET data=? WHERE ordinal=1')
+      .run(JSON.stringify({ ...original, text: 'Changed part' }));
+  } });
+  const prior = await storage.readOpenCodeSnapshot(first.snapshotRoot, first.sessions[0]);
+  assert.equal(prior.source.schemaProfile, 'opencode-2.5.1');
+  assert.deepEqual(prior.parts.map(part => part.ordinal), [1, 3]);
+  assert.deepEqual(JSON.parse(prior.parts[0].data), original);
+  assert.match(prior.messages[1].data, /Synthetic OpenCode answer/);
+  const next = await capture(t, f);
+  assert.notEqual(first.sessions[0].snapshotId, next.sessions[0].snapshotId);
+  const revised = await storage.readOpenCodeSnapshot(next.snapshotRoot, next.sessions[0]);
+  assert.equal(JSON.parse(revised.parts[0].data).text, 'Changed part');
+  await assert.rejects(storage.captureOpenCodeProject({ ...f.options, limits: { maxParts: 1 } }), { code: 'OPENCODE_CAPTURE_LIMIT' });
+  f.db.exec('DROP INDEX session_part_session_message_idx');
+  await assert.rejects(storage.captureOpenCodeProject(f.options), { code: 'OPENCODE_SCHEMA_UNSUPPORTED' });
+});
+
+test('OpenCode capture streams guarded messages and parts in index order without sorting', async t => {
+  const f = await fixture(t);
+  enableOpenCodePartSchema(f.db);
+  insertPart(f.db, { type: 'text', text: 'Split answer' });
+  const { DatabaseSync } = require('node:sqlite');
+  const prepare = DatabaseSync.prototype.prepare;
+  const plans = new Map();
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+    const table = sql.match(/FROM "(session_message|session_part)" WHERE session_id = :sessionId ORDER BY /)?.[1];
+    if (table) {
+      const plan = prepare.call(this, 'EXPLAIN QUERY PLAN ' + sql)
+        .all({ sessionId: f.sessionId, fieldLimit: storage.LIMITS.maxFieldBytes });
+      plans.set(table, plan.map(row => row.detail).join('\n'));
+    }
+    return prepare.call(this, sql);
+  });
+  await capture(t, f);
+  for (const [table, index] of [
+    ['session_message', 'session_message_session_seq_idx'],
+    ['session_part', 'session_part_session_message_idx'],
+  ]) {
+    const plan = plans.get(table);
+    assert.match(plan, new RegExp(index));
+    assert.doesNotMatch(plan, /TEMP B-TREE/, table);
+  }
 });
 
 for (const [name, prepare, limits] of [

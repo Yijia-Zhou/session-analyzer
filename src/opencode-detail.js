@@ -28,20 +28,13 @@ function bounded(detail) {
 
 async function buildOpenCodeEventDetail(index, session, eventId, layer = 'main', options = {}) {
   // A warm materialization still validates the immutable physical snapshot.
-  const { snapshotForSession } = require('./opencode');
+  const { snapshotForSession, openCodeRawRow } = require('./opencode');
   const snapshot = await snapshotForSession(index, session, options.signal);
   if (layer === 'raw') {
     const raw = session.rawEvents.find((item) => item.rawId === eventId);
     if (!raw) return null;
     const locator = raw.sourceLocator;
-    const row = locator.table === 'session_v2' ? snapshot.session
-      : snapshot.messages.find((item) => item.id === locator.messageID);
-    if (!row || locator.snapshotId !== session.materializationSnapshotId || locator.sessionID !== snapshot.session.id) {
-      const error = new Error('OpenCode Raw reference does not belong to the captured snapshot.');
-      error.code = 'INDEXED_SOURCE_STALE';
-      error.statusCode = 409;
-      throw error;
-    }
+    const row = openCodeRawRow(snapshot, session, locator);
     return bounded({ id: raw.rawId, schemaVersion: CANONICAL_SCHEMA_VERSION, sourceKind: 'opencode',
       kind: raw.payloadType, subtype: raw.role || '', layer: 'raw', title: raw.payloadType,
       sourceLocator: locator, sourceRecordType: raw.recordType, sourceEventType: raw.payloadType,
@@ -57,34 +50,61 @@ async function buildOpenCodeEventDetail(index, session, eventId, layer = 'main',
     subtype: event.subtype, layer: event.layer, title: event.label || event.toolName || event.kind,
     sourceLocator: event.sourceLocator, meta: { source: event.source }, rawRefs: event.rawRefs,
     timelineSections: [], inspectorSections: [] };
-  const context = [['Message id', raw?.messageId], ['Sequence', raw?.sequence], ['Content pointer', facts.pointer],
+  const context = [['Message id', raw?.messageId], ['Sequence', raw?.sequence],
+    ['Part ordinal', raw?.sourceLocator.ordinal], ['Content pointer', facts.pointer],
     ['Status', event.status], ['Agent', facts.agent], ['Provider', facts.model?.providerID], ['Model', facts.model?.id],
     ['Finish reason', facts.finish]];
 
   if (['command', 'patch', 'other_tool_call'].includes(event.kind)) {
-    if (facts.command) detail.timelineSections.push({ type: 'code', purpose: 'request', language: 'bash', code: facts.command });
+    const codeMode = event.subtype === 'opencode_code_mode';
+    const script = codeMode && typeof facts.input?.code === 'string' ? facts.input.code : '';
+    if (script) detail.timelineSections.push({ type: 'code', purpose: 'request', title: 'Code Mode script', language: 'javascript', code: script });
+    else if (facts.command) detail.timelineSections.push({ type: 'code', purpose: 'request', language: 'bash', code: facts.command });
     else if (facts.patchText) detail.timelineSections.push({ type: 'code', purpose: 'request', language: 'diff', code: facts.patchText });
     else if (typeof facts.input === 'string') detail.timelineSections.push({ type: 'code', purpose: 'request', language: 'json', code: facts.input });
     else detail.timelineSections.push(json('Recorded input', facts.input ?? {}, 'request'));
-    if (facts.output) detail.timelineSections.push({ type: 'terminal', purpose: 'result', text: facts.output });
+    if (codeMode && facts.nestedCalls?.entries.length) {
+      detail.timelineSections.push({ type: 'kv', purpose: 'result', title: 'Nested tool calls',
+        entries: facts.nestedCalls.entries.map(call => ({ key: call.ordinal + '. ' + call.tool, value: call.status })) });
+      detail.inspectorSections.push(json('Nested call inputs and metadata', facts.nestedCalls.entries));
+    }
+    if (codeMode && facts.nestedCalls?.omittedCount) {
+      detail.inspectorSections.push(notice('Some nested rows are omitted from this view. See Raw for the captured list.', 'traceability'));
+    }
+    if (facts.output) detail.timelineSections.push({ type: 'terminal', purpose: 'result', text: facts.output,
+      ...(codeMode ? { title: 'Script output', stream: 'output' } : {}) });
+    if (facts.recordedDiff) detail.timelineSections.push({
+      type: 'code', purpose: 'result', title: 'Recorded file changes', language: 'diff', code: facts.recordedDiff,
+    });
     if (facts.error) detail.timelineSections.push(json('Recorded tool error', facts.error, 'result'));
-    if (!facts.output && !facts.error) detail.timelineSections.push(notice(event.status === 'incomplete'
+    if (!facts.output && !facts.error && !facts.recordedDiff) detail.timelineSections.push(notice(event.status === 'incomplete'
       ? 'This captured tool or process has no completed textual result.' : 'No textual result was recorded.', 'result'));
-    if (facts.input !== undefined && (facts.command || facts.patchText)) detail.inspectorSections.push(json('Recorded input', facts.input, 'request'));
+    if (facts.input !== undefined && (facts.command || facts.patchText || script)) {
+      const recordedInput = script ? Object.fromEntries(Object.entries(facts.input).filter(([key]) => key !== 'code')) : facts.input;
+      if (!script || Object.keys(recordedInput).length) detail.inspectorSections.push(json('Recorded input', recordedInput, 'request'));
+    }
     const files = Array.isArray(facts.content) ? facts.content.filter((item) => item?.type !== 'text') : [];
     if (files.length) detail.inspectorSections.push(json('Recorded file results (references only)', files, 'result'));
-    if (facts.metadata && Object.keys(facts.metadata).length) detail.inspectorSections.push(json('Recorded tool metadata', facts.metadata));
+    if (files.some(isStoredMediaRef)) detail.inspectorSections.push(notice('OpenCode stored the media bytes separately. This view shows the recorded reference.', 'result'));
+    const metadata = codeMode && facts.metadata ? Object.fromEntries(
+      Object.entries(facts.metadata).filter(([key]) => key !== 'toolCalls')) : facts.metadata;
+    if (metadata && Object.keys(metadata).length) detail.inspectorSections.push(json('Recorded tool metadata', metadata));
     if (facts.outputMetadata) detail.inspectorSections.push(json('Recorded process output metadata', facts.outputMetadata));
     context.push(['Tool call id', facts.callId], ['Tool state', facts.toolStatus], ['Process state', facts.processStatus],
       ['Executed by provider', facts.executed], ['Exit code', event.outputStats.exitCode], ['Termination signal', facts.metadata?.signal],
       ['Duration (ms)', event.outputStats.durationMs], ['Child session id', facts.childSessionID]);
     if (facts.userInitiated) detail.inspectorSections.push(notice('This shell command was initiated by the user and is excluded from model tool-call totals.'));
     if (facts.childSessionID) detail.inspectorSections.push(notice('The recorded subagent session is separate evidence; its messages are not duplicated into this tool result.'));
+  } else if (event.subtype === 'opencode_code_mode_background_result') {
+    detail.timelineSections.push({ type: 'terminal', purpose: 'result', title: 'Script output', stream: 'output', text: facts.output });
   } else if (['user_message', 'assistant_message', 'reasoning', 'compaction', 'abort', 'error'].includes(event.kind)) {
     detail.timelineSections.push(...contentSections(facts.text?.trim() ? facts.text : event.preview));
     if (event.kind === 'user_message') {
       for (const key of ['files', 'agents', 'skills']) if (facts[key]?.length) {
         detail.inspectorSections.push(json('Recorded ' + key + ' (references only)', facts[key]));
+      }
+      if (Array.isArray(facts.files) && facts.files.some(isStoredMediaRef)) {
+        detail.inspectorSections.push(notice('OpenCode stored the attachment bytes separately. This view shows the recorded reference.'));
       }
     }
     if (event.kind === 'compaction') {
@@ -113,12 +133,29 @@ async function buildOpenCodeEventDetail(index, session, eventId, layer = 'main',
     if (facts.retry) detail.inspectorSections.push(json('Recorded provider retry', facts.retry));
     if (facts.fields || facts.block) detail.inspectorSections.push({ type: 'raw_json', purpose: 'fallback',
       title: 'Recorded source fields', value: facts.fields || facts.block, expanded: false });
-    if (event.subtype === 'opencode_step_usage') detail.inspectorSections.push(notice(facts.usageBasis));
+    if (event.subtype === 'opencode_step_usage') {
+      detail.inspectorSections.push(notice(facts.usageBasis));
+      context.push(['First token at', facts.firstTokenAt], ['Stream ended at', facts.streamedAt], ['Completed at', facts.completedAt]);
+    }
   }
   if (event.tokenUsage?.length) detail.inspectorSections.push({ type: 'token_usage', purpose: 'context', items: event.tokenUsage });
   if (facts.cost !== undefined && facts.cost !== null) context.push(['Recorded step cost', facts.cost]);
+  if (facts.jobID) {
+    context.push(['Job id', facts.jobID], ['Job state', facts.jobState]);
+    const related = session.logicalEvents.filter(item => item.opencode?.jobID === facts.jobID);
+    if (related.length === 2 && related[0].subtype === 'opencode_code_mode'
+        && related[1].subtype === 'opencode_code_mode_background_result') {
+      const other = related[0] === event ? related[1] : related[0];
+      detail.inspectorSections.push({ type: 'event_refs', purpose: 'traceability', title: 'Background Script',
+        items: [{ id: other.id, label: other.label, kind: '', status: other.status, layer: 'main' }] });
+    }
+  }
   detail.inspectorSections.push(kv(context));
   return bounded(detail);
+}
+
+function isStoredMediaRef(file) {
+  return typeof file?.uri === 'string' && /^media:[a-f0-9]{64}$/.test(file.uri);
 }
 
 module.exports = { buildOpenCodeEventDetail };

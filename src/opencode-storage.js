@@ -1,6 +1,6 @@
 'use strict';
 
-// Independent reader for the 2.1.4 persisted projection. Never initializes an
+// Independent reader for OpenCode's persisted projection. Never initializes an
 // OpenCode runtime, imports its database service, or changes source SQL data.
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -13,10 +13,13 @@ const { isPathInsideOrSame, resolveFsPath } = require('./shared/fs-path');
 const { createProjectPathContext, projectPathFor, projectSelection } = require('./project-path-context');
 const { projectPathContains } = require('./shared/project-path');
 
-const SCHEMA_PROFILE = 'opencode-2.1.4';
+const INLINE_PROFILE = 'opencode-2.1.4';
+const BLOB_PROFILE = 'opencode-2.2.0';
+const PART_PROFILE = 'opencode-2.5.1';
+const isOpenCodeSchemaProfile = value => [INLINE_PROFILE, BLOB_PROFILE, PART_PROFILE].includes(value);
 const FORMAT_VERSION = 1;
 const LIMITS = Object.freeze({ maxCatalogSessions: 20000, maxSessions: 2000,
-  maxMessages: 200000, maxFieldBytes: 1024 * 1024, maxSessionBytes: 32 * 1024 * 1024,
+  maxMessages: 200000, maxParts: 200000, maxFieldBytes: 1024 * 1024, maxSessionBytes: 32 * 1024 * 1024,
   maxTotalBytes: 128 * 1024 * 1024, maxStoredBytes: 256 * 1024 * 1024,
   maxWalBytes: 256 * 1024 * 1024, maxQueryBytes: 256 * 1024 * 1024,
   maxDepth: 128, maxCaptureMs: 10000, maxBuildMs: 60000, busyTimeoutMs: 50 });
@@ -26,8 +29,14 @@ const SCHEMA = Object.freeze({
   session_v2: { text: 'id project_id workspace_id parent_id fork_session_id fork_boundary slug directory path title version share_url summary_diffs metadata revert permission agent model idle_outcome', integer: 'summary_additions summary_deletions summary_files tokens_input tokens_output tokens_reasoning tokens_cache_read tokens_cache_write time_created time_updated time_idle time_viewed time_compacting time_archived time_suspended resume_attempts', real: 'cost' },
   session_message: { text: 'id session_id type data', integer: 'seq time_created time_updated' },
   session_pending: { text: 'id session_id type data delivery', integer: 'admitted_seq time_created' },
+  session_part: { text: 'message_id session_id type call_id data', integer: 'ordinal time_created time_updated' },
+  blob: { text: 'hash mime', integer: 'bytes width height time_created', blob: 'data' },
+  blob_ref: { text: 'session_id message_id hash', integer: 'seq' },
 });
-const PRIMARY_KEYS = Object.freeze({ project: ['id'], worktree: ['project_id', 'directory'], session_v2: ['id'], session_message: ['id'], session_pending: ['id'] });
+const PRIMARY_KEYS = Object.freeze({ project: ['id'], worktree: ['project_id', 'directory'],
+  session_v2: ['id'], session_message: ['id'], session_pending: ['id'],
+  session_part: ['message_id', 'ordinal'], blob: ['hash'], blob_ref: ['session_id', 'message_id', 'hash'] });
+const CATALOG_TABLES = ['project', 'worktree', 'session_v2'];
 const JSON_COLUMNS = new Set(['fork_boundary', 'summary_diffs', 'metadata', 'revert', 'permission', 'model', 'sandboxes', 'commands', 'data']);
 const MARKER = 'session-analyzer-opencode-snapshot';
 const PROCESS_TOKEN = crypto.randomBytes(16).toString('hex');
@@ -207,36 +216,50 @@ async function checkWal(databasePath, context, frames = false) {
   }
   finally { await handle?.close(); }
 }
-function columnsFor(table) {
-  return Object.entries(SCHEMA[table]).flatMap(([type, names]) => names.split(' ').map(name => ({ name, type: type.toUpperCase() }))).sort((a, b) => a.name.localeCompare(b.name));
+function columnsFor(table, schemaProfile) {
+  const schema = SCHEMA[table];
+  const fields = table === 'session_v2' && schemaProfile === PART_PROFILE
+    ? { ...schema, integer: schema.integer + ' time_busy' } : schema;
+  return Object.entries(fields).flatMap(([type, names]) => names.split(' ').map(name => ({ name, type: type.toUpperCase() }))).sort((a, b) => a.name.localeCompare(b.name));
 }
 function inspectSchema(db) {
+  const tableType = db.prepare('SELECT type FROM sqlite_schema WHERE name = ?');
+  const hasParts = Boolean(tableType.get('session_part'));
+  const hasBlobs = Boolean(tableType.get('blob') || tableType.get('blob_ref'));
+  const schemaProfile = hasParts ? PART_PROFILE : hasBlobs ? BLOB_PROFILE : INLINE_PROFILE;
+  if (schemaProfile !== INLINE_PROFILE && tableType.get('session_pending')) {
+    throw error('OPENCODE_SCHEMA_UNSUPPORTED', 'Unexpected OpenCode session_pending table alongside the newer projection');
+  }
+  const tables = [...CATALOG_TABLES, 'session_message',
+    ...(schemaProfile === INLINE_PROFILE ? ['session_pending'] : ['blob', 'blob_ref']),
+    ...(hasParts ? ['session_part'] : [])];
   const result = [];
-  for (const table of Object.keys(SCHEMA)) {
-    const definition = db.prepare('SELECT type FROM sqlite_schema WHERE name = ?').get(table);
+  for (const table of tables) {
+    const definition = tableType.get(table);
     if (definition?.type !== 'table') throw error('OPENCODE_SCHEMA_UNSUPPORTED', `OpenCode schema profile requires table ${table}`);
     const columns = db.prepare(`PRAGMA table_info("${table}")`).all();
     const normalized = columns.map(c => ({ name: c.name, type: c.type.toUpperCase() })).sort((a, b) => a.name.localeCompare(b.name));
     const pk = columns.filter(c => c.pk).sort((a, b) => a.pk - b.pk).map(c => c.name);
-    if (JSON.stringify(normalized) !== JSON.stringify(columnsFor(table)) || JSON.stringify(pk) !== JSON.stringify(PRIMARY_KEYS[table])) {
-      throw error('OPENCODE_SCHEMA_UNSUPPORTED', `Unsupported OpenCode ${table} layout; expected the ${SCHEMA_PROFILE} profile`);
+    if (JSON.stringify(normalized) !== JSON.stringify(columnsFor(table, schemaProfile)) || JSON.stringify(pk) !== JSON.stringify(PRIMARY_KEYS[table])) {
+      throw error('OPENCODE_SCHEMA_UNSUPPORTED', `Unsupported OpenCode ${table} layout; expected the ${schemaProfile} profile`);
     }
     result.push({ table, columns: normalized, primaryKey: pk });
   }
   // Stable capture relies on this ordering index to avoid sorting arbitrary
   // source corpora before bounded iteration can observe cancellation.
-  const indexes = db.prepare('PRAGMA index_list("session_message")').all();
-  const ordering = indexes.find(i => i.name === 'session_message_session_seq_idx' && i.unique === 1);
-  if (!ordering || JSON.stringify(db.prepare('PRAGMA index_info("session_message_session_seq_idx")').all().map(c => c.name)) !== JSON.stringify(['session_id', 'seq'])) {
-    throw error('OPENCODE_SCHEMA_UNSUPPORTED', 'OpenCode session message ordering index is unavailable');
-  }
-  if (db.prepare("SELECT name FROM sqlite_schema WHERE name IN ('blob','blob_ref') LIMIT 1").get()) {
-    throw error('OPENCODE_SCHEMA_UNSUPPORTED', 'OpenCode blob-backed development storage is not supported by this profile');
-  }
-  return hash(JSON.stringify(result));
+  const requireOrderingIndex = (table, name, columns, unique) => {
+    const ordering = db.prepare(`PRAGMA index_list("${table}")`).all()
+      .find(i => i.name === name && i.unique === unique && i.partial === 0);
+    if (!ordering || JSON.stringify(db.prepare(`PRAGMA index_info("${name}")`).all().map(c => c.name)) !== JSON.stringify(columns)) {
+      throw error('OPENCODE_SCHEMA_UNSUPPORTED', `OpenCode ${table} ordering index is unavailable`);
+    }
+  };
+  requireOrderingIndex('session_message', 'session_message_session_seq_idx', ['session_id', 'seq'], 1);
+  if (hasParts) requireOrderingIndex('session_part', 'session_part_session_message_idx', ['session_id', 'message_id', 'ordinal'], 0);
+  return { schemaProfile, schemaDigest: hash(JSON.stringify(result)) };
 }
-function guardedQuery(db, table, where = '', order = '') {
-  const columns = columnsFor(table);
+function guardedQuery(db, table, schemaProfile, where = '', order = '') {
+  const columns = columnsFor(table, schemaProfile);
   const valid = ({ name, type }) => type === 'TEXT' ? `typeof("${name}") = 'text'`
     : type === 'INTEGER' ? `(typeof("${name}") = 'integer' AND "${name}" BETWEEN -9007199254740991 AND 9007199254740991)`
       : `typeof("${name}") IN ('integer','real')`;
@@ -252,7 +275,7 @@ function acceptRow(value, table, context) {
   const { __oversized, __invalid, ...row } = value;
   for (const [name, data] of Object.entries(row)) {
     if (JSON_COLUMNS.has(name) && data !== null) inspectJson(data, context, `${table}.${name}`);
-    if (typeof data === 'number' && (!Number.isFinite(data) || (columnsFor(table).find(c => c.name === name)?.type === 'INTEGER' && !Number.isSafeInteger(data)))) {
+    if (typeof data === 'number' && !Number.isFinite(data)) {
       throw error('OPENCODE_DATA_INVALID', `Invalid numeric column ${table}.${name}`);
     }
   }
@@ -261,11 +284,11 @@ function acceptRow(value, table, context) {
   if (context.catalogBytes > context.limits.maxTotalBytes) budget('maxTotalBytes', context.limits.maxTotalBytes);
   return row;
 }
-async function readCatalog(db, context) {
+async function readCatalog(db, context, schemaProfile) {
   const rows = {};
-  for (const table of ['project', 'worktree', 'session_v2']) {
+  for (const table of CATALOG_TABLES) {
     rows[table] = [];
-    const query = guardedQuery(db, table, '', table === 'worktree' ? 'ORDER BY project_id,directory' : 'ORDER BY id');
+    const query = guardedQuery(db, table, schemaProfile, '', table === 'worktree' ? 'ORDER BY project_id,directory' : 'ORDER BY id');
     for (const row of query.iterate({ fieldLimit: context.limits.maxFieldBytes })) {
       if (rows[table].length >= context.limits.maxCatalogSessions) budget('maxCatalogSessions', context.limits.maxCatalogSessions);
       rows[table].push(acceptRow(row, table, context));
@@ -307,11 +330,11 @@ async function openRead(sourceHome, context, operation) {
     db.exec('PRAGMA query_only = ON');
     db.exec(`PRAGMA busy_timeout = ${context.limits.busyTimeoutMs}`);
     db.exec('BEGIN');
-    const schemaDigest = inspectSchema(db);
+    const { schemaProfile, schemaDigest } = inspectSchema(db);
     await checkWal(filename, context, true);
     const source = { databasePath: filename,
       identity: `opencode-db:${hash(JSON.stringify({ path: filename, device: String(before.dev), inode: String(before.ino), birthtime: String(before.birthtimeNs) }))}`,
-      schemaProfile: SCHEMA_PROFILE, schemaDigest };
+      schemaProfile, schemaDigest };
     const result = await operation(db, source);
     checkpoint(context);
     if (db.prepare('PRAGMA query_only').get().query_only !== 1 || db.prepare('SELECT total_changes() AS n').get().n !== 0) {
@@ -328,8 +351,8 @@ async function discoverOpenCodeProjects({ sourceHome = defaultOpenCodeHome(), si
   const paths = createProjectPathContext({ ...options, sourceKind: 'opencode', sourceHome });
   const context = { limits: limitsFrom(limits), signal, started: performance.now(), catalogBytes: 0 };
   try {
-    return await openRead(sourceHome, context, async db => {
-      const catalog = await readCatalog(db, context); const projects = new Map(catalog.project.map(p => [p.id, p]));
+    return await openRead(sourceHome, context, async (db, source) => {
+      const catalog = await readCatalog(db, context, source.schemaProfile); const projects = new Map(catalog.project.map(p => [p.id, p]));
       const found = new Map();
       for (const session of catalog.session_v2) {
         const repoRoot = sessionRoot(session, projects);
@@ -420,9 +443,10 @@ async function captureOpenCodeProject({ sourceHome = defaultOpenCodeHome(), repo
     const ownerText = JSON.stringify({ kind: MARKER, version: 1, pid: process.pid, token: PROCESS_TOKEN, createdAt: Date.now() });
     reserve(Buffer.byteLength(ownerText));
     await fsp.writeFile(path.join(snapshotRoot, 'owner.json'), ownerText, { mode: 0o600, flag: 'wx' });
-    let totalBytes = 0; let messageCount = 0;
+    let totalBytes = 0; let messageCount = 0; let partCount = 0;
     const capture = await openRead(sourceHome, context, async (db, source) => {
-      const catalog = await readCatalog(db, context);
+      const { schemaProfile } = source;
+      const catalog = await readCatalog(db, context, schemaProfile);
       const projects = new Map(catalog.project.map(p => [p.id, p]));
       const all = new Map(catalog.session_v2.map(s => [s.id, s]));
       const selected = catalog.session_v2.filter(s => {
@@ -438,7 +462,10 @@ async function captureOpenCodeProject({ sourceHome = defaultOpenCodeHome(), repo
       if (afterReadView) await afterReadView(); // Deterministic writer injection in tests; not a source callback.
       checkpoint(context);
       const sessions = [];
-      const query = guardedQuery(db, 'session_message', 'WHERE session_id = :sessionId', 'ORDER BY seq');
+      // Qualify the ordering columns so SQLite uses the indexes instead of sorting the guarded SELECT aliases.
+      const query = guardedQuery(db, 'session_message', schemaProfile, 'WHERE session_id = :sessionId', 'ORDER BY session_message.seq');
+      const partQuery = schemaProfile === PART_PROFILE
+        ? guardedQuery(db, 'session_part', schemaProfile, 'WHERE session_id = :sessionId', 'ORDER BY session_part.message_id, session_part.ordinal') : null;
       for (const session of selected) {
         checkpoint(context);
         const children = catalog.session_v2.filter(s => s.parent_id === session.id).map(s => s.id).sort();
@@ -460,7 +487,9 @@ async function captureOpenCodeProject({ sourceHome = defaultOpenCodeHome(), repo
         try {
           const prefix = JSON.stringify({ formatVersion: FORMAT_VERSION, source, project, session, relations });
           await write(`${prefix.slice(0, -1)},"messages":[`);
-          for (const rawRow of query.iterate({ fieldLimit: context.limits.maxFieldBytes, sessionId: session.id })) {
+          const queryParams = { fieldLimit: context.limits.maxFieldBytes, sessionId: session.id };
+          const assistantIds = new Set();
+          for (const rawRow of query.iterate(queryParams)) {
             if (++messageCount > context.limits.maxMessages) budget('maxMessages', context.limits.maxMessages);
             // Catalog accounting is separate; streaming messages need only the
             // per-field and output byte limits, not a second cumulative charge.
@@ -469,8 +498,24 @@ async function captureOpenCodeProject({ sourceHome = defaultOpenCodeHome(), repo
             if (!Number.isSafeInteger(row.seq) || row.seq < 1 || typeof row.id !== 'string' || !row.id || row.session_id !== session.id) {
               throw error('OPENCODE_DATA_INVALID', 'Invalid OpenCode message identity or order');
             }
+            if (partQuery && row.type === 'assistant') assistantIds.add(row.id);
             await write(`${count ? ',' : ''}${JSON.stringify(row)}`); count++;
             if (count % 32 === 0) await yieldImmediate();
+          }
+          if (partQuery) {
+            await write('],"parts":[');
+            let countInSession = 0;
+            for (const rawRow of partQuery.iterate(queryParams)) {
+              if (++partCount > context.limits.maxParts) budget('maxParts', context.limits.maxParts);
+              const previousBytes = context.catalogBytes;
+              const part = acceptRow(rawRow, 'session_part', context); context.catalogBytes = previousBytes;
+              if (!assistantIds.has(part.message_id) || !Number.isSafeInteger(part.ordinal) || part.ordinal < 0
+                  || !part.type || part.data === null) {
+                throw error('OPENCODE_DATA_INVALID', 'Invalid OpenCode assistant part ownership, order or data');
+              }
+              await write(`${countInSession ? ',' : ''}${JSON.stringify(part)}`);
+              if (++countInSession % 32 === 0) await yieldImmediate();
+            }
           }
           await write(']}\n');
         } finally { await handle.close(); }
@@ -531,7 +576,8 @@ async function readOpenCodeSnapshot(snapshotRoot, metadata, { signal } = {}) {
     abort(signal);
     if (buffer.length !== metadata.bytes || hash(buffer) !== metadata.digest) throw stale();
     const snapshot = JSON.parse(buffer.toString('utf8'));
-    if (snapshot.formatVersion !== FORMAT_VERSION || snapshot.source?.schemaProfile !== SCHEMA_PROFILE
+    if (snapshot.formatVersion !== FORMAT_VERSION || !isOpenCodeSchemaProfile(snapshot.source?.schemaProfile)
+      || (snapshot.source.schemaProfile === PART_PROFILE && !Array.isArray(snapshot.parts))
       || snapshot.session?.id !== metadata.sessionId || !Array.isArray(snapshot.messages)
       || (metadata.messageCount !== undefined && snapshot.messages.length !== metadata.messageCount)) throw stale();
     return snapshot;
@@ -541,6 +587,6 @@ async function readOpenCodeSnapshot(snapshotRoot, metadata, { signal } = {}) {
     throw stale();
   } finally { await handle?.close(); }
 }
-module.exports = { SCHEMA_PROFILE, FORMAT_VERSION, LIMITS, hash, abort, stale, normalizeError,
+module.exports = { isOpenCodeSchemaProfile, FORMAT_VERSION, LIMITS, hash, abort, stale, normalizeError,
   defaultOpenCodeHome, resolveOpenCodeDatabase, discoverOpenCodeProjects,
   captureOpenCodeProject, readOpenCodeSnapshot, sweepOpenCodeSnapshots };

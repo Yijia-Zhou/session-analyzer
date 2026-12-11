@@ -2,7 +2,7 @@
 
 ## Scope and authority / 范围与依据
 
-This source-checkout adapter targets the native SQLite projection of OpenCode **2.1.4**, pinned to commit **68bc26b7da1990ce10ffecfbc1e09eb13aa5d824**. It does not treat every package named OpenCode, every major-2 database, or the development branch as the same format. The published Analyzer 0.2.1 package does not include this adapter. / 本源码 checkout 适配器面向 OpenCode **2.1.4** 的原生 SQLite 投影，固定源码为 **68bc26b7da1990ce10ffecfbc1e09eb13aa5d824**。不把所有名为 OpenCode 的包、所有 major-2 数据库或开发分支视为同一格式。已发布的 Analyzer 0.2.1 包不含本适配器。
+The source-checkout adapter recognizes three native SQLite layouts verified against OpenCode **2.1.4**, **2.2.0**, and **2.5.1**. Admission uses the persisted schema, including the ordering indexes, because a newer database can still contain earlier sessions. The [compatibility matrix](opencode-compatibility-maintenance.md) records the pinned sources and verification scope. / 源码 checkout 适配器识别三种原生 SQLite 布局，分别以 OpenCode **2.1.4**、**2.2.0**、**2.5.1** 验证。新数据库可保留旧版本会话，读取器依据落盘结构及排序索引判断能否读取。[兼容矩阵](opencode-compatibility-maintenance.md)记录固定源码及验证范围。
 
 The [research report](opencode-v2-adaptation-research.md) records upstream source, isolated real cases and evidence limitations. The [implementation plan](../exec-plans/active/2026-10-28-opencode-v2-adaptation.md) owns execution and verification status. Reader tests use minimized synthetic data with fixed upstream shapes; ordinary tests and product reads do not install or start OpenCode, call a model, or require an API key. / [研究报告](opencode-v2-adaptation-research.md)记录上游源码、隔离真实案例及证据边界；[实施计划](../exec-plans/active/2026-10-28-opencode-v2-adaptation.md)记录执行与验证状态。阅读器测试使用固定上游形态的最小合成数据；普通测试和产品读取不安装或启动 OpenCode、不调用模型、不要求 API key。
 
@@ -20,13 +20,14 @@ The runtime must provide the required built-in node:sqlite capabilities. A missi
 
 ## Native evidence and mapping / 原生依据与映射
 
-The reader uses session_v2 and session_message. Message id/type/seq are relational columns; data holds the native JSON body. seq determines ordering, not a mutation cursor. JSONL line numbers are not fabricated: Raw evidence uses database identity, table, primary key, pointer and snapshot identity. / 阅读器使用 session_v2 与 session_message。消息 id/type/seq 是关系列，data 保存原生 JSON 正文。seq 确定顺序，不作为变更游标。不伪造 JSONL 行号：Raw 依据使用数据库身份、表、主键、指针和快照身份。
+The reader captures `session_v2`, `session_message` and, where present, `session_part`. Message `seq` determines message order. Split assistant parts are read in `ordinal` order, followed by any remaining inline content, matching upstream history reads. Raw references carry the database, table, primary key and snapshot identity. For a split part, the key is the message ID and part ordinal. / 阅读器捕获 `session_v2`、`session_message` 及存在时的 `session_part`。消息按 `seq` 排列。分表后的助手片段按 `ordinal` 排列，再接仍存在的内联内容，与上游历史读取顺序一致。Raw 引用包含数据库、表、主键和快照身份；分表片段以消息 ID 和片段序号为主键。
 
 | Native evidence / 原生依据 | Reading semantics / 阅读语义 |
 | --- | --- |
 | User and assistant text / 用户与助手文本 | Main message content; an assistant step is not automatically a complete user turn / Main 消息内容，assistant step 不自动等于完整 user turn |
 | Assistant reasoning / 助手 reasoning | Persisted readable text only / 仅展示已持久化的可读文本 |
-| Assistant content tool / 助手 content 中的工具 | Ordered request, state and recorded result; completed transport and nonzero process exit remain distinct / 有序请求、状态及已记录结果；传输完成与进程非零退出保持区别 |
+| Assistant content tool / 助手 content 中的工具 | Ordered request, state and recorded result. File change details show the recorded diff when supplied. / 展示有序请求、状态及已记录结果。文件变更详情在有依据时展示原始 diff。 |
+| Code Mode `execute` / Code Mode 执行 | One tool event shows the script, ordered nested calls and states, aggregate output, and any recorded diff. Inspector retains nested inputs and metadata, and Raw links to the outer tool row. / 单个工具事件展示脚本、有序嵌套调用及状态、汇总输出和已记录的 diff。Inspector 可查看嵌套参数和 metadata，Raw 链接到外层工具行。 |
 | Top-level shell / 顶层 shell | Recorded direct shell activity, distinct from an assistant tool / 已记录的直接 shell 活动，与助手工具分开 |
 | Idle, retry, interruption / idle、重试、中断 | Recorded lifecycle evidence; missing idle does not prove failure / 已记录生命周期依据；缺失 idle 不证明失败 |
 | Compaction and switch records / 压缩与切换记录 | Recorded history transitions; compaction does not erase earlier captured transcript / 已记录历史变更；压缩不删除此前捕获的转录 |
@@ -35,7 +36,11 @@ The reader uses session_v2 and session_message. Message id/type/seq are relation
 
 Attachment references remain evidence rather than arbitrary file reads. This increment does not promise upstream media hydration, hidden reasoning, full model-context replay, restoration of unobserved deleted rows, or reconstruction of ephemeral streaming deltas. / 附件引用仅作为依据，不据此任意读取文件。本轮不承诺上游媒体 hydrate、隐藏推理、完整模型上下文重放、恢复未观察到的已删除行或重建临时流式 delta。
 
-Native attachment base64 is omitted from Main and search while the captured SQL row remains available through Raw. Compaction completion follows its recorded state even when a provider leaves the summary empty. / 原生附件的 base64 不进入 Main 或搜索，捕获的 SQL 行仍可通过 Raw 读取。Compaction 是否完成依据记录状态，即使 provider 留下空摘要也不改判为进行中。
+Native attachment base64 is omitted from Main and search while the captured SQL row remains available through Raw. Blob-backed attachments show the recorded filename, MIME type and `media:` reference in Detail. The reader validates the blob table layout without loading bytes. Compaction completion follows its recorded state even when a provider leaves the summary empty. / 原生附件的 base64 不进入 Main 或搜索，捕获的 SQL 行仍可通过 Raw 读取。Blob 附件在 Detail 中展示记录的文件名、MIME 类型和 `media:` 引用；读取器校验 blob 表结构，避免读取二进制正文。Compaction 是否完成依据记录状态，即使 provider 留下空摘要也不改判为进行中。
+
+In the 2.5.1 foreground writer, `state.input.code` is the program, `state.metadata.toolCalls` carries nested tool names, arguments, states and optional metadata, and `state.content` carries the script's aggregate result. Nested tools have no independent SQLite row or complete output body. `state.metadata.error: true` makes a completed outer tool a failed script. A nested error can be handled by the script and leave the outer tool successful. / 在 2.5.1 的前台写入路径中，`state.input.code` 保存脚本，`state.metadata.toolCalls` 保存嵌套工具名称、参数、状态和可选 metadata，`state.content` 保存脚本汇总结果。嵌套工具没有独立 SQLite 行，也没有单独的完整输出正文。外层工具已完成但 `state.metadata.error: true` 时，脚本仍为失败。脚本捕获嵌套错误后，外层仍可能成功。
+
+The background writer records a launch receipt with `state.metadata.jobID`. Its final state and output arrive as a synthetic `session_message` with `metadata.source: "codemode"` and the same job ID. The two timeline events link to each other when the captured session contains a unique ordered pair. Each retains its physical Raw reference. The background result contains aggregate output. / 后台写入路径把 `state.metadata.jobID` 记在启动回执中。最终状态与输出作为一条 synthetic `session_message` 到达，带有 `metadata.source: "codemode"` 和相同的 job ID。捕获会话中存在唯一且顺序正确的配对时，两条 Timeline 事件可双向跳转，各自保留物理 Raw 引用。后台结果保存汇总输出。
 
 Message, turn and tool/command counts describe each captured session's visible history, including any copied fork prefix. They are not deduplicated counts of newly executed work across a fork family. A recorded fork boundary does not prove that a mutable parent still contains the original copied rows. / 消息、轮次和工具／命令计数描述各捕获会话可见的历史，包含已复制的 fork 前缀；它们不是跨 fork 家族去重后的新执行工作量。记录的 fork boundary 不能证明可变父会话仍保存最初复制的行。
 
@@ -68,6 +73,7 @@ The initial internal defaults are deliberate admission limits, not advertised co
 | Catalog rows per table / 每表目录行数 | 20,000 |
 | Captured project sessions / 捕获的项目会话数 | 2,000 |
 | Captured messages / 捕获消息数 | 200,000 |
+| Captured assistant parts / 捕获助手片段数 | 200,000 |
 | One native field / 单个原生字段 | 1 MiB |
 | One captured session / 单个会话快照 | 32 MiB |
 | One capture including manifest / 一次捕获含 manifest | 128 MiB |
@@ -93,4 +99,4 @@ The [compatibility maintenance matrix and probe](opencode-compatibility-maintena
 
 The implementation plan records executed checks separately from planned acceptance. The target suite covers pure mapping, synthetic SQLite/WAL and mutation cases, snapshot lifecycle, browser reading and installed-package use without OpenCode. Platform/runtime compatibility is claimed only for executed combinations; a Linux Node 24 pass does not prove Windows or all Node 22 releases. / 实施计划区分已执行检查与计划验收。目标测试覆盖纯映射、合成 SQLite／WAL 与变更场景、快照生命周期、浏览器阅读和未安装 OpenCode 时的安装包使用。仅对实际执行的组合声明平台／运行时兼容；Linux Node 24 通过不证明 Windows 或所有 Node 22 版本通过。
 
-HTTP/SDK, SSE, complete export-import UI, dev blob layouts, long-term historical archives and incremental performance optimization remain separate follow-ups. Export is useful fixture evidence but filters some unfinished and interrupted messages; daily CI does not generate it by running upstream. The direct history.read.source file/line API remains Codex-specific; OpenCode uses returned evidence references and typed Raw locators. / HTTP／SDK、SSE、完整 export 导入 UI、dev blob 布局、长期历史归档及增量性能优化保持独立后续工作。Export 可作为 fixture 依据，但会过滤部分未完成及中断消息；日常 CI 不运行上游来生成它。history.read.source 文件／行接口继续限定 Codex；OpenCode 使用返回的依据引用和类型化 Raw locator。
+HTTP/SDK, SSE, complete export-import UI, media byte hydration, Code Mode REPL state, long-term historical archives and incremental performance optimization remain separate follow-ups. Export is useful fixture evidence but filters some unfinished and interrupted messages; daily CI does not generate it by running upstream. The direct history.read.source file/line API remains Codex-specific; OpenCode uses returned evidence references and typed Raw locators. / HTTP／SDK、SSE、完整 export 导入 UI、媒体内容加载、Code Mode REPL 状态、长期历史归档及增量性能优化保持独立后续工作。Export 可作为 fixture 依据，但会过滤部分未完成及中断消息；日常 CI 不运行上游来生成它。history.read.source 文件／行接口继续限定 Codex；OpenCode 使用返回的依据引用和类型化 Raw locator。
