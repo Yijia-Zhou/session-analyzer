@@ -50,6 +50,230 @@ async function detailFor(f, event, options = {}) {
 const toolEvent = (f, id) => f.session.logicalEvents.find((event) => event.workbuddy?.callId === id);
 const primary = (detail) => JSON.stringify(detail.timelineSections);
 
+function backgroundBash(callId, taskId, args = {}) {
+  return tool(callId, 'Bash', { command: 'printf synthetic', ...args }, {
+    terminalId: `terminal-${callId}`,
+    content: `Status: Running in background with task_id: ${taskId}\nReason: Synthetic launch.`,
+    renderer: { type: 'text', value: '🔄 Command moved to background.' },
+  });
+}
+
+function taskNotice(callId, taskId, status, summary, marked = true) {
+  return { ...user([
+    '<task-notification>', `<task-id>${taskId}</task-id>`, `<tool-use-id>${callId}</tool-use-id>`,
+    `<status>${status}</status>`, `<summary>${summary}</summary>`, '</task-notification>', '',
+    `Use the TaskOutput tool with task_id="${taskId}" to retrieve unread output if needed.`,
+    '[SYSTEM NOTIFICATION - NOT USER INPUT] This is an automated background-task event, with synthetic content.',
+  ].join('\n')), id: `notice-${callId}`,
+  providerData: { isMeta: true, ...(marked ? { backgroundTaskNotification: true, __codebuddyInteractionType: 'notification' } : {}) } };
+}
+
+test('background Bash exposes the verified terminal outcome, search and three exact Raw refs', async (t) => {
+  const f = await fixture(t, [user(),
+    ...backgroundBash('manual', 'taskA', { run_in_background: true }),
+    ...backgroundBash('automatic', 'taskB'),
+    ...backgroundBash('pending', 'taskC'),
+    taskNotice('manual', 'taskA', 'completed', 'SYNTHETIC_TASK_FINISHED'),
+    taskNotice('automatic', 'taskB', 'failed', 'SYNTHETIC_TASK_FAILED', false),
+  ]);
+  assert.equal(f.session.counts.userMessages, 1);
+  assert.equal(f.session.counts.turns, 1);
+  assert.equal(f.session.counts.failedCommands, 1);
+  const done = toolEvent(f, 'manual');
+  const failed = toolEvent(f, 'automatic');
+  const pending = toolEvent(f, 'pending');
+  assert.deepEqual([done.status, failed.status, pending.status], ['success', 'failed', 'incomplete']);
+  assert.deepEqual([done, failed, pending].map(({ rawRefs }) => rawRefs.map(({ line }) => line)), [[2, 3, 8], [4, 5, 9], [6, 7]]);
+  for (const event of [done, failed, pending]) {
+    const detail = await detailFor(f, event, { locale: 'zh-CN' });
+    assert.match(primary(detail), /已记录的后台启动.*任务 ID.*终端 ID/);
+    for (const ref of detail.rawRefs) {
+      assert.equal((await readIndexedRawRecord(f.index, f.session, ref.rawId)).raw, f.lines[ref.line - 1]);
+    }
+  }
+  assert.match(primary(await detailFor(f, failed)), /Recorded task summary.*SYNTHETIC_TASK_FAILED/);
+  assert.match(primary(await detailFor(f, pending)), /Launched, outcome unavailable/);
+  assert.equal(f.session.logicalEvents.filter((event) => event.layer === 'protocol' && [8, 9].includes(event.source.line)).length, 2);
+  const { createHistoryService } = require('./helpers/full-history-service');
+  const service = await createHistoryService({ source: 'workbuddy', repo: f.index.repoRoot, workbuddyHome: f.index.sourceHome });
+  t.after(() => service.close());
+  const hits = (await service.execute('search', { query: 'SYNTHETIC_TASK_FAILED', kind: 'command' })).items;
+  assert.deepEqual(hits.map(({ eventId }) => eventId), [failed.id]);
+});
+
+test('background task correlation rejects ambiguous, foreign, and unmarked evidence', async (t) => {
+  const exact = taskNotice('callA', 'taskA', 'completed', 'CLAIMED_OUTCOME');
+  const launch = backgroundBash('callA', 'taskA');
+  const mismatch = taskNotice('callA', 'other', 'completed', 'CLAIMED_OUTCOME');
+  const cases = [
+    [...launch, mismatch],
+    [...launch, taskNotice('anotherCall', 'taskA', 'completed', 'CLAIMED_OUTCOME')],
+    [...launch, exact, { ...exact, id: 'duplicate-notice' }],
+    [...launch, exact, { ...mismatch, id: 'conflicting-notice' }],
+    [...launch, exact, { ...user('Repeated native ID'), id: exact.id }],
+    [...launch, { ...exact, sessionId: 'different-session' }],
+    [exact, ...launch],
+    [...launch, { type: 'resend-fork-notice', id: 'branch' }, exact],
+    [...launch, { ...exact, providerData: {} }],
+    [...launch, { ...exact, providerData: { isMeta: true, isSummary: true, isCompacted: true } }],
+    [...launch, { ...exact, providerData: { ...exact.providerData, scheduledTaskTrigger: { id: 'synthetic-trigger' } } }],
+    [...launch, { ...exact, providerData: { ...exact.providerData, isSummary: true, isCompacted: true } }],
+    [...launch, { ...exact, providerData: { isMeta: true, startsNewUserRequest: true, backgroundTaskNotification: true,
+      __codebuddyInteractionType: 'notification' } }],
+    [...launch, { ...exact, content: [{ type: 'input_text', text: exact.content[0].text.split('\n\n')[0] }] }],
+    [...backgroundBash('callA', 'terminal-callA'), exact],
+    [launch[0], { ...launch[1], output: { type: 'text', text: 'Conflicting result text' } }, exact],
+  ];
+  for (const rows of cases) {
+    const f = await fixture(t, [user(), ...rows]);
+    const event = toolEvent(f, 'callA');
+    assert.equal(event.status, 'incomplete');
+    assert.equal(event.rawRefs.length, 2);
+    assert.doesNotMatch(event.searchText, /CLAIMED_OUTCOME/);
+  }
+});
+
+test('PowerShell shows a recorded nonzero exit alongside native delivery and interruption states', async (t) => {
+  const f = await fixture(t, [user(),
+    ...tool('nonzero', 'PowerShell', { command: 'exit 1' }, { rawResponse: { exitCode: 1 } }),
+    ...tool('interrupted', 'PowerShell', { command: 'exit 1' }, { rawResponse: { exitCode: 1, interrupted: true } }),
+  ]);
+  const completed = toolEvent(f, 'nonzero');
+  const interrupted = toolEvent(f, 'interrupted');
+  assert.equal(completed.status, 'success');
+  assert.equal(completed.outputStats.exitCode, 1);
+  assert.equal(interrupted.status, 'incomplete');
+  assert.match(primary(await detailFor(f, completed)), /Exit code.*"1"/);
+  assert.match(primary(await detailFor(f, interrupted)), /Interrupted.*"true"/);
+});
+
+function desktopText(query, context = 'SYNTHETIC_ATTACHED_CONTEXT') {
+  return `<system-reminder data-role="additional-data">\n${context}\n</system-reminder>\n<user_query>${query}</user_query>`;
+}
+
+const desktopRequest = { agent: 'cli', conversationRequestId: 'request-synthetic', startsNewUserRequest: true };
+
+function nativeTextQuote(value, sourceId = 'synthetic-message') {
+  const identity = sourceId ? ` source_message_id="${sourceId}"` : '';
+  return `<message_quote type="text"${identity}>\n<original_text><![CDATA[${value.replaceAll(']]>', ']]]]><![CDATA[>')}]]></original_text>\n</message_quote>`;
+}
+
+test('native text quotations keep the quoted excerpt separate from the request', async (t) => {
+  const query = 'SYNTHETIC_FOLLOWUP: explain the second criterion.';
+  const quoted = 'SYNTHETIC_QUOTED_EXCERPT includes ]]> and <user_query>.';
+  const f = await fixture(t, [
+    { ...user(desktopText(`${nativeTextQuote(quoted)}\n${nativeTextQuote('Second excerpt', '')}\n${query}`)), providerData: desktopRequest },
+    { ...user(desktopText(nativeTextQuote('Only the quoted excerpt'))), id: 'quote-only', providerData: desktopRequest },
+  ]);
+  const events = f.session.logicalEvents.filter((event) => event.kind === 'user_message');
+  assert.equal(f.session.counts.userMessages, 2);
+  assert.equal(f.session.counts.turns, 2);
+  assert.equal(f.session.title, query);
+  assert.equal(events[0].preview, query);
+  assert.equal(events[1].preview, 'Only the quoted excerpt');
+  assert.equal(events[0].workbuddy.text, query);
+  assert.deepEqual(events[0].workbuddy.textQuotes, [quoted, 'Second excerpt']);
+  const detail = await detailFor(f, events[0]);
+  assert.match(primary(detail), /<blockquote>.*SYNTHETIC_QUOTED_EXCERPT.*Second excerpt.*SYNTHETIC_FOLLOWUP/s);
+  assert.doesNotMatch(primary(detail), /message_quote|source_message_id|original_text|CDATA/);
+  const only = await detailFor(f, events[1]);
+  assert.equal(only.timelineSections.length, 1, 'a quote-only message is presented once');
+  assert.match(primary(only), /<blockquote>.*Only the quoted excerpt/);
+  for (const [i, event] of events.entries()) {
+    assert.equal((await readIndexedRawRecord(f.index, f.session, event.rawRefs[0].rawId)).raw, f.lines[i]);
+  }
+  const { createHistoryService } = require('./helpers/full-history-service');
+  const service = await createHistoryService({ source: 'workbuddy', repo: f.index.repoRoot, workbuddyHome: f.index.sourceHome });
+  t.after(() => service.close());
+  for (const term of ['SYNTHETIC_FOLLOWUP', 'SYNTHETIC_QUOTED_EXCERPT']) {
+    const hits = (await service.execute('search', { query: term, layer: 'main' })).items;
+    assert.deepEqual(hits.map((hit) => hit.eventId), [events[0].id]);
+  }
+  assert.equal((await service.execute('search', { query: 'source_message_id', layer: 'main' })).items.length, 0);
+  assert.equal((await service.execute('search', { query: 'source_message_id', layer: 'raw' })).items.length, 2);
+});
+
+test('literal, incomplete and unsupported quotation markup remains in the saved input', async (t) => {
+  const quote = nativeTextQuote('Quoted text');
+  const queries = [
+    `Keep this literal example: ${quote}`,
+    `${quote}\n${quote.replace('type="text"', 'type="widget"')}\nBody`,
+    quote.replace('</message_quote>', ''),
+    quote.replace(']]></original_text>', ']]> early </original_text>'),
+    `${quote}No producer separator`,
+  ];
+  const rows = queries.map((query, index) => ({
+    ...user(desktopText(query)), id: `literal-${index}`, providerData: desktopRequest,
+  }));
+  const f = await fixture(t, [...rows, { ...user(desktopText(quote)), id: 'unverified-origin' }]);
+  const events = f.session.logicalEvents.filter((event) => event.kind === 'user_message');
+  assert.deepEqual(events.map((event) => event.workbuddy.text), [...queries, desktopText(quote)]);
+  assert.ok(events.every((event) => event.workbuddy.textQuotes === undefined));
+});
+
+test('desktop text projects the captured query while preserving context and exact Raw', async (t) => {
+  const context = '<system-reminder data-role="user-context">\nSYNTHETIC_USER_CONTEXT\n</system-reminder>\n';
+  const query = 'SYNTHETIC_QUERY: read the sample.\n\n<query_source>Retain the captured query text.</query_source>';
+  const f = await fixture(t, [
+    { ...user(context + desktopText(query)), providerData: desktopRequest },
+    { ...user(desktopText('SYNTHETIC_STEER')), id: 'steer', providerData: { ...desktopRequest, startsNewUserRequest: false } },
+    { ...user(desktopText('SYNTHETIC_RUNTIME')), id: 'runtime', providerData: { ...desktopRequest, skipRun: true } },
+  ]);
+  const events = f.session.logicalEvents.filter((event) => event.kind === 'user_message');
+  assert.equal(f.session.counts.userMessages, 2);
+  assert.equal(f.session.counts.turns, 1);
+  assert.equal(events[1].turnId, events[0].turnId);
+  assert.equal(events[0].workbuddy.text, query);
+  assert.match(f.session.title, /^SYNTHETIC_QUERY/);
+  assert.equal(events[1].workbuddy.text, 'SYNTHETIC_STEER');
+  assert.equal(f.session.logicalEvents.filter((event) => event.source.line === 3).length, 1);
+  assert.equal(f.session.logicalEvents.find((event) => event.source.line === 3).layer, 'protocol');
+  const detail = await detailFor(f, events[0], { locale: 'zh-CN' });
+  assert.match(primary(detail), /SYNTHETIC_QUERY/);
+  assert.doesNotMatch(primary(detail), /SYNTHETIC_USER_CONTEXT|SYNTHETIC_ATTACHED_CONTEXT/);
+  const supplemental = detail.inspectorSections.find((section) => section.title === '附加上下文');
+  assert.equal(supplemental.type, 'raw_json');
+  assert.equal(supplemental.expanded, false);
+  assert.match(JSON.stringify(supplemental.value), /SYNTHETIC_USER_CONTEXT.*SYNTHETIC_ATTACHED_CONTEXT/);
+  assert.deepEqual(detail.rawRefs, events[0].rawRefs);
+  assert.equal((await readIndexedRawRecord(f.index, f.session, detail.rawRefs[0].rawId)).raw, f.lines[0]);
+  const { createHistoryService } = require('./helpers/full-history-service');
+  const service = await createHistoryService({ source: 'workbuddy', repo: f.index.repoRoot, workbuddyHome: f.index.sourceHome });
+  t.after(() => service.close());
+  const hits = (await service.execute('search', { query: 'SYNTHETIC_QUERY', layer: 'main' })).items;
+  assert.deepEqual(hits.map((hit) => hit.eventId), [events[0].id]);
+  assert.equal((await service.execute('search', { query: 'SYNTHETIC_USER_CONTEXT', layer: 'main' })).items.length, 0);
+  assert.equal((await service.execute('search', { query: 'SYNTHETIC_USER_CONTEXT', layer: 'raw' })).items.length, 1);
+});
+
+test('desktop text preserves literal content when the source markers or envelope are ambiguous', async (t) => {
+  const exact = desktopText('BODY');
+  const record = (value, fields = {}) => ({ ...user(value), providerData: desktopRequest, ...fields });
+  const cases = [
+    user(exact),
+    record(exact, { sessionId: 'copied' }),
+    record(exact, { providerData: { ...desktopRequest, conversationRequestId: '' } }),
+    record(exact, { providerData: { ...desktopRequest, agent: 'other' } }),
+    record(exact.replace('"additional-data"', '"unknown"')),
+    record(exact.replace('</system-reminder>', '')),
+    record(exact.replace('</user_query>', '</user_query> trailing text')),
+    record('Literal prefix\n' + exact),
+    record(desktopText('<user_query>quoted marker</user_query>')),
+    record(desktopText('BODY', '<system-reminder>quoted context</system-reminder>')),
+    record(desktopText('BODY', '<attached_files><file path="Z:/missing.txt" /></attached_files>')),
+    record(desktopText('  ')),
+    record(exact, { content: [...user(exact).content, { type: 'input_text', text: 'Extra block' }] }),
+  ].map((row, index) => ({ ...row, id: `input-${index}` }));
+  const f = await fixture(t, cases);
+  for (const [index, row] of cases.entries()) {
+    const event = f.session.logicalEvents.find((item) => item.kind === 'user_message' && item.source.line === index + 1);
+    assert.equal(event.workbuddy.text, row.content[0].text);
+    assert.equal(event.workbuddy.promptContext, undefined);
+  }
+  assert.equal(f.session.counts.userMessages, cases.length);
+  assert.equal(f.session.counts.turns, cases.length);
+});
+
 test('desktop file references preserve human text, metadata, one input and exact Raw without loading files', async (t) => {
   const file = 'Z:\\synthetic\\unavailable.txt';
   const envelope = (suffix = '') => `<system-reminder data-role="user-context">FILE_CONTEXT</system-reminder>\n<system-reminder data-role="additional-data"><attached_files>\n<file path="${file}" />\n</attached_files></system-reminder>\n<user_query>@"Z:/synthetic/unavailable.txt"${suffix}</user_query>`;
@@ -70,6 +294,9 @@ test('desktop file references preserve human text, metadata, one input and exact
   const service = await createHistoryService({ source: 'workbuddy', repo: f.index.repoRoot, workbuddyHome: f.index.sourceHome });
   t.after(() => service.close());
   assert.equal((await service.execute('search', { query: 'FILE_QUERY', kind: 'user_message' })).items.length, 1);
+  assert.equal((await service.execute('search', { query: 'unavailable.txt', layer: 'main' })).items.length, 2);
+  assert.equal((await service.execute('search', { query: 'FILE_CONTEXT', layer: 'main' })).items.length, 0);
+  assert.equal((await service.execute('search', { query: 'FILE_CONTEXT', layer: 'raw' })).items.length, 2);
 });
 
 test('file-like literal text and incomplete or mismatched envelopes do not acquire attachment semantics', async (t) => {
@@ -240,6 +467,21 @@ test('native image-only envelope has one searchable user event and keeps wrapper
     assert.equal(hits[0].eventId, event.id);
   }
   assert.equal((await readIndexedRawRecord(f.index, f.session, event.rawRefs[0].rawId)).raw, f.lines[0]);
+});
+
+test('a verified image input can follow a native text quotation', async (t) => {
+  const query = `${nativeTextQuote('Quoted image context')}@image#1:SYNTHETIC_IMAGE.png Explain the image.`;
+  const f = await fixture(t, [{ ...user(), providerData: desktopRequest, content: [
+    { type: 'input_text', text: desktopText(query) },
+    imageRef(), { type: 'input_text', text: '<image_local_path>/synthetic/image.png</image_local_path>' },
+  ] }]);
+  const event = f.session.logicalEvents.find((row) => row.kind === 'user_message');
+  assert.equal(event.workbuddy.text, 'Explain the image.');
+  assert.equal(event.workbuddy.imageCount, 1);
+  const detail = await detailFor(f, event);
+  assert.match(primary(detail), /<blockquote>.*Quoted image context.*Explain the image.*SYNTHETIC_IMAGE.png/s);
+  assert.doesNotMatch(primary(detail), /message_quote|image_local_path|@image#/);
+  assert.doesNotMatch(event.searchText, /message_quote|image_local_path|@image#/);
 });
 
 test('reference-only and mixed image messages preserve text, bounded metadata and runtime identity exclusions', async (t) => {

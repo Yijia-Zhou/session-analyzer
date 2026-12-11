@@ -57,6 +57,9 @@ for (const width of [1440, 390]) test(`WorkBuddy native search, tool Detail and 
       text: '<system-reminder data-role="additional-data"><attached_files>\n<file path="/synthetic/WORKBUDDY_FILE.txt" />\n</attached_files></system-reminder><user_query>@"/synthetic/WORKBUDDY_FILE.txt" WORKBUDDY_FILE_TEXT: summarize this file.</user_query>' }] },
     { id: 'file-only', type: 'message', role: 'user', content: [{ type: 'input_text',
       text: '<system-reminder data-role="additional-data"><attached_files>\n<file path="/synthetic/WORKBUDDY_ONLY_FILE.txt" />\n</attached_files></system-reminder><user_query>@"/synthetic/WORKBUDDY_ONLY_FILE.txt"</user_query>' }] },
+    { id: 'desktop-text', type: 'message', role: 'user',
+      providerData: { agent: 'cli', conversationRequestId: 'request-desktop', startsNewUserRequest: true },
+      content: [{ type: 'input_text', text: '<system-reminder data-role="additional-data">\nWORKBUDDY_PROMPT_CONTEXT\n</system-reminder>\n<user_query><message_quote type="text" source_message_id="synthetic-message">\n<original_text><![CDATA[WORKBUDDY_QUOTED_SAMPLE]]></original_text>\n</message_quote>\nWORKBUDDY_PROMPT_QUERY: review the sample.</user_query>' }] },
     { id: 'defer-call', parentId: 'image-input', type: 'function_call', callId: 'defer-1', name: 'DeferExecuteTool',
       arguments: JSON.stringify({ toolName: 'im_list_conversations', arguments: {} }) },
     { id: 'defer-result', parentId: 'defer-call', type: 'function_call_result', callId: 'defer-1', name: 'DeferExecuteTool', status: 'completed',
@@ -95,7 +98,7 @@ for (const width of [1440, 390]) test(`WorkBuddy native search, tool Detail and 
   await page.locator('[data-main-presentation="trajectory"]').click();
   await page.waitForFunction(() => document.body.dataset.mainPresentation === 'trajectory');
   assert.match(await page.locator('#timeline').innerText(), /WORKBUDDY_FINAL|Read|example\.txt/);
-  for (const marker of ['WORKBUDDY_COMPLETED_TASK', 'WORKBUDDY_COMPACT_SUMMARY', 'WORKBUDDY_INTERNAL_CONTEXT', 'WORKBUDDY_IMAGE.png', 'WORKBUDDY_MULTI.png', 'WORKBUDDY_MIXED', 'WORKBUDDY_HEADLESS_UNAVAILABLE', 'WORKBUDDY_FILE_TEXT', 'WORKBUDDY_ONLY_FILE.txt']) {
+  for (const marker of ['WORKBUDDY_COMPLETED_TASK', 'WORKBUDDY_COMPACT_SUMMARY', 'WORKBUDDY_INTERNAL_CONTEXT', 'WORKBUDDY_IMAGE.png', 'WORKBUDDY_MULTI.png', 'WORKBUDDY_MIXED', 'WORKBUDDY_HEADLESS_UNAVAILABLE', 'WORKBUDDY_FILE_TEXT', 'WORKBUDDY_ONLY_FILE.txt', 'WORKBUDDY_PROMPT_QUERY']) {
     const matches = (await service.execute('search', { query: marker, presentation: 'full',
       ...(marker === 'WORKBUDDY_INTERNAL_CONTEXT' ? { layer: 'protocol' } : {}) })).items;
     assert.equal(matches.length, 1);
@@ -131,6 +134,24 @@ for (const width of [1440, 390]) test(`WorkBuddy native search, tool Detail and 
       const text = (await page.locator('#timeline article.selected').innerText()).split('Search match')[0];
       assert.match(text, /FILE REFERENCE/); assert.doesNotMatch(text, /system-reminder|attached_files|user_query/);
       if (marker === 'WORKBUDDY_FILE_TEXT') assert.match(text, /summarize this file/);
+    }
+    if (marker === 'WORKBUDDY_PROMPT_QUERY') {
+      const card = page.locator('#timeline article.selected');
+      const quote = card.locator('blockquote');
+      await quote.waitFor();
+      assert.match(await quote.innerText(), /WORKBUDDY_QUOTED_SAMPLE/);
+      assert.doesNotMatch(await card.innerText(), /WORKBUDDY_PROMPT_CONTEXT|user_query|message_quote|CDATA/);
+      if (width < 760) await page.getByRole('button', { name: 'Detail', exact: true }).click();
+      const context = page.locator('#detail details.rawJsonDetails').filter({ has: page.getByText('Additional context', { exact: true }) });
+      await context.locator('summary').waitFor();
+      assert.equal(await context.getAttribute('open'), null);
+      await context.locator('summary').click();
+      await context.locator('pre').waitFor();
+      assert.match(await context.locator('pre').innerText(), /WORKBUDDY_PROMPT_CONTEXT/);
+      await page.locator('#detail [data-detail-action="raw"]').click();
+      await page.waitForFunction(() => document.querySelector('#detail .rawRefsView')?.textContent.includes('WORKBUDDY_PROMPT_CONTEXT'));
+      assert.match(await page.locator('#detail .rawRefsView').innerText(), /message_quote/);
+      if (width < 760) await page.locator('button[data-mobile-view="events"]').click();
     }
   }
   if (width === 1440) {

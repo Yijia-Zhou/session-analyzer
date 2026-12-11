@@ -108,6 +108,20 @@ test('missing, ambiguous, mismatched and malformed desktop provenance never crea
   }
 });
 
+test('desktop sessions with both automation columns unset preserve JSONL identity without a diagnostic', async (t) => {
+  for (const settingsAbsent of [true, false]) {
+    const f = await fixture(t);
+    const db = new DatabaseSync(f.dbFile);
+    try {
+      db.exec('UPDATE sessions SET is_background_automation = NULL');
+      if (settingsAbsent) db.exec('UPDATE sessions SET session_settings = NULL; DELETE FROM automation_runs');
+    } finally { db.close(); }
+    const index = await indexFor(t, f);
+    assert.equal(index.sessions[0].counts.userMessages, 2);
+    assert.equal(index.sourceDiagnostics.counts.WORKBUDDY_DESKTOP_ORIGIN_UNVERIFIED, settingsAbsent ? undefined : 1);
+  }
+});
+
 async function assertCwdScenarios(t, scenarios) {
   const script = `
     const { buildWorkbuddyIndex } = require(process.argv[1]);

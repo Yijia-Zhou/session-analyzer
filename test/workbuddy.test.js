@@ -67,6 +67,43 @@ test('messages, readable rawContent reasoning, exact tools, detail and raw prese
   assert.match(session.logicalEvents.find((event) => event.kind === 'reasoning').searchText, /REASONING_MARKER/);
 });
 
+test('Agent Detail links only the exact indexed child owned by the recorded parent call', async (t) => {
+  const childId = 'agent-synthetic';
+  const agentExchange = (id, updates = {}, args = { prompt: 'Inspect the sample' }) => [
+    call('Agent', args, { id: `call-${id}`, callId: id }),
+    result('Agent', { id: `result-${id}`, parentId: `call-${id}`, callId: id, providerData: {
+      toolResult: { subAgent: { sessionId: childId, descriptor: { version: 1, mode: 'attached', status: 'completed',
+        sessionId: childId, parentSessionId: 'native-session', parentToolCallId: id, ...updates } } },
+    } }),
+  ];
+  const f = await fixture(t, [user(), ...agentExchange('start'), ...agentExchange('resume', {}, { resume: childId }),
+    ...agentExchange('wrongCall', { parentToolCallId: 'start' }), ...agentExchange('wrongParent', { parentSessionId: 'different' }),
+    ...agentExchange('wrongChild', { sessionId: 'agent-elsewhere' })]);
+  const child = path.join(path.dirname(f.file), 'native-session', 'subagents', `${childId}.jsonl`);
+  const decoy = path.join(path.dirname(f.file), 'different', 'subagents', `${childId}.jsonl`);
+  for (const file of [child, decoy]) {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify({ ...user(), sessionId: childId, cwd: f.repoRoot }) + '\n');
+  }
+  const index = await indexed(t, f);
+  const parent = index.sessions.find((session) => session.sourceSessionId === 'native-session');
+  const owned = index.sessions.find((session) => session.sourceSessionId === childId && session.parentSessionId === parent.id);
+  assert.equal(index.sessions.filter((session) => session.sourceSessionId === childId).length, 2);
+  const session = await materializeSessionForIndex(index, parent);
+  for (const event of session.logicalEvents.filter((item) => item.toolName === 'Agent')) {
+    const detail = await buildEventDetailForSession(index, session, event.id, 'main', { indexRevision: 3 });
+    const link = detail.inspectorSections.find(({ type }) => type === 'collaboration')?.targetLinks[0];
+    assert.equal(detail.rawRefs.length, 2);
+    if (['start', 'resume'].includes(event.workbuddy.callId)) {
+      assert.equal(link.status, 'resolved');
+      assert.deepEqual(link.target, { sourceKind: 'workbuddy', repoRoot: f.repoRoot, sessionId: owned.id, layer: 'main', indexRevision: 3 });
+    } else {
+      assert.equal(link, undefined);
+      assert.match(JSON.stringify(detail.inspectorSections), /Recorded child session \(reference only\)/);
+    }
+  }
+});
+
 test('duplicate shared response IDs retain rows; call ambiguity and wrong parents fail closed', async (t) => {
   for (const variant of [
     [user(), call('Read', { file_path: 'a.txt' }, { id: 'shared' }), record('message', 'shared', 'u', { role: 'assistant', content: [{ type: 'output_text', text: 'response shared id' }] }), result('Read', { parentId: 'shared' })],
