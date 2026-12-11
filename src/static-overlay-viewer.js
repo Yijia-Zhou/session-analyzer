@@ -66,7 +66,7 @@
     const clean = String(markdown || '')
       .replace(/```[\s\S]*?```/gu, ' ')
       .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+\.)\s+/gmu, '')
-      .replace(/\[([^\]]+)\]\([^)]+\)/gu, '$1')
+      .replace(/!?\[([^\]]+)\]\([^)]+\)/gu, '$1')
       .replace(/[`*_~]/gu, '')
       .replace(/\s+/gu, ' ')
       .trim();
@@ -692,12 +692,12 @@
         }
         const body = select(':scope > .eventBody', article);
         if (body) {
-          if (host.nextElementSibling !== body) body.before(host);
+          if (host.parentElement !== article || host.nextElementSibling !== body) body.before(host);
           return;
         }
       }
       const footerActions = select(':scope > .eventFooterActions', article);
-      if (host.nextElementSibling !== footerActions) article.insertBefore(host, footerActions);
+      if (host.parentElement !== article || host.nextElementSibling !== footerActions) article.insertBefore(host, footerActions);
     }
 
     function renderTranslation(article, key, translation, localeChanged) {
@@ -944,12 +944,14 @@
         }
         const previewEl = select(':scope > .trajectoryEventPreview', button);
         if (previewEl) {
-          if (entry?.translation && localeMatchesTag(entry.translation.targetLanguage)) {
+          const snippet = entry?.translation && localeMatchesTag(entry.translation.targetLanguage)
+            ? compactTranslationSnippet(entry.translation.text)
+            : '';
+          if (snippet) {
             if (previewEl.dataset.originalPreview === undefined) {
               previewEl.dataset.originalPreview = previewEl.textContent;
             }
-            const snippet = compactTranslationSnippet(entry.translation.text);
-            if (snippet && previewEl.textContent !== snippet) previewEl.textContent = snippet;
+            if (previewEl.textContent !== snippet) previewEl.textContent = snippet;
             previewEl.dataset.publisherTranslated = 'true';
           } else if (previewEl.dataset.publisherTranslated === 'true') {
             previewEl.textContent = previewEl.dataset.originalPreview ?? '';

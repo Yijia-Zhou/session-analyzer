@@ -417,6 +417,8 @@ test('publisher overlay localizes session titles, static header chrome, and Traj
 
   await page.evaluate(() => window.sessionAnalyzer.showSearch({ q: 'translation-only needle', layer: 'main' }));
   await page.locator('.publisherOverlayResults a').first().getByText('Synthetic Case Session One', { exact: true }).waitFor();
+  await page.locator('.publisherOverlayResults a').first().click();
+  await waitForSelectedEvent(page, fixture.events[0].user_message.eventId);
 
   await page.locator('[data-main-presentation="trajectory"]').click();
   const trajEvent = page.locator(`button.trajectoryEvent[data-event-id="${fixture.events[0].user_message.eventId}"]`);
@@ -426,6 +428,7 @@ test('publisher overlay localizes session titles, static header chrome, and Traj
   assert.equal(await page.locator('.publisherTrailBar').evaluate((node) => getComputedStyle(node).position), 'static');
 
   await page.locator('#localeSelect').selectOption('zh-CN');
+  await page.locator('#publisherTabSessions').click();
   await page.locator('#sessionList .sessionTitle').first().getByText('原始问题', { exact: false }).waitFor();
   await page.locator('#sessionHeader h2').getByText('原始问题', { exact: false }).waitFor();
 });
