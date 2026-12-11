@@ -66,7 +66,7 @@
     const clean = String(markdown || '')
       .replace(/```[\s\S]*?```/gu, ' ')
       .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+\.)\s+/gmu, '')
-      .replace(/!?\[([^\]]+)\]\([^)]+\)/gu, '$1')
+      .replace(/!?\[([^\]]*)\]\([^)]+\)/gu, '$1')
       .replace(/[`*_~]/gu, '')
       .replace(/\s+/gu, ' ')
       .trim();
@@ -129,21 +129,12 @@
     return rows;
   }
 
-  async function load() {
-    const config = await get('static-config.json');
-    need(config.capabilities?.overlay === true && /^[a-f0-9]{64}$/u.test(config.dataVersion)
-      && config.overlay === 'overlay/index.json');
-    const index = await get('data/' + config.dataVersion + '/' + config.overlay);
-    need(index.schemaVersion === 1 && index.dataVersion === config.dataVersion);
-    if (index.sessionTitlesPath !== undefined) need(index.sessionTitlesPath === 'overlay/sessions.json');
-    const [annotations, translations, sessionTitleDoc] = await Promise.all([
-      fetchShards(config.dataVersion, index.annotationPaths, 'annotations'),
-      fetchShards(config.dataVersion, index.translationPaths, 'translations'),
-      index.sessionTitlesPath ? get('data/' + config.dataVersion + '/' + index.sessionTitlesPath) : Promise.resolve(null),
-    ]);
+  async function loadSessionTitles(dataVersion, sessionTitlesPath) {
     const sessionTitles = new Map();
-    if (sessionTitleDoc) {
-      need(sessionTitleDoc.schemaVersion === 1 && Array.isArray(sessionTitleDoc.sessions));
+    if (!sessionTitlesPath) return sessionTitles;
+    try {
+      const sessionTitleDoc = await get('data/' + dataVersion + '/' + sessionTitlesPath);
+      need(sessionTitleDoc && sessionTitleDoc.schemaVersion === 1 && Array.isArray(sessionTitleDoc.sessions));
       for (const entry of sessionTitleDoc.sessions) {
         need(entry && text(entry.sessionId) && text(entry.recordedTitle)
           && entry.title && typeof entry.title === 'object' && !Array.isArray(entry.title));
@@ -157,7 +148,25 @@
         need(Boolean(normalizedTitle.en || normalizedTitle.zh));
         sessionTitles.set(entry.sessionId, { recordedTitle: entry.recordedTitle, title: normalizedTitle });
       }
+    } catch (error) {
+      globalThis.console?.warn?.('Publisher overlay Session titles unavailable', error);
+      sessionTitles.clear();
     }
+    return sessionTitles;
+  }
+
+  async function load() {
+    const config = await get('static-config.json');
+    need(config.capabilities?.overlay === true && /^[a-f0-9]{64}$/u.test(config.dataVersion)
+      && config.overlay === 'overlay/index.json');
+    const index = await get('data/' + config.dataVersion + '/' + config.overlay);
+    need(index.schemaVersion === 1 && index.dataVersion === config.dataVersion);
+    if (index.sessionTitlesPath !== undefined) need(index.sessionTitlesPath === 'overlay/sessions.json');
+    const [annotations, translations, sessionTitles] = await Promise.all([
+      fetchShards(config.dataVersion, index.annotationPaths, 'annotations'),
+      fetchShards(config.dataVersion, index.translationPaths, 'translations'),
+      loadSessionTitles(config.dataVersion, index.sessionTitlesPath),
+    ]);
     const byEvent = new Map();
     const translationMatches = [];
     function entry(occurrence) {
@@ -951,10 +960,30 @@
             if (previewEl.dataset.originalPreview === undefined) {
               previewEl.dataset.originalPreview = previewEl.textContent;
             }
+            if (button.dataset.originalAriaLabel === undefined) {
+              button.dataset.originalAriaLabel = button.getAttribute('aria-label') || '';
+            }
             if (previewEl.textContent !== snippet) previewEl.textContent = snippet;
+            const previewTitle = label('translation') + ' · ' + entry.translation.targetLanguage;
+            if (previewEl.title !== previewTitle) previewEl.title = previewTitle;
+            const typeLabel = typeEl
+              ? [...typeEl.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE)
+                .map((node) => node.textContent).join('').trim()
+              : '';
+            const statusLabel = select(':scope > .trajectoryEventStatus', button)?.textContent?.trim() || '';
+            const translatedAriaLabel = [typeLabel, snippet, statusLabel].filter(Boolean).join(', ');
+            if (translatedAriaLabel && button.getAttribute('aria-label') !== translatedAriaLabel) {
+              button.setAttribute('aria-label', translatedAriaLabel);
+            }
             previewEl.dataset.publisherTranslated = 'true';
           } else if (previewEl.dataset.publisherTranslated === 'true') {
             previewEl.textContent = previewEl.dataset.originalPreview ?? '';
+            previewEl.removeAttribute('title');
+            if (button.dataset.originalAriaLabel !== undefined) {
+              if (button.dataset.originalAriaLabel) button.setAttribute('aria-label', button.dataset.originalAriaLabel);
+              else button.removeAttribute('aria-label');
+              delete button.dataset.originalAriaLabel;
+            }
             delete previewEl.dataset.publisherTranslated;
           }
         }

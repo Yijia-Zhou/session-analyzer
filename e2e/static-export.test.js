@@ -328,7 +328,9 @@ test('publisher overlay adds localized annotations, translated messages and opti
   assert.equal(await translation.getAttribute('data-placement'), 'bottom');
   assert.equal(await translation.locator('details').evaluate((node) => node.open), false);
   await page.evaluate((target) => window.sessionAnalyzer.openEvent(target), fixture.events[0].assistant_message);
-  const assistantTranslation = page.locator('#timeline article[data-event-id="' + fixture.events[0].assistant_message.eventId + '"] .publisherTranslation');
+  const assistantArticle = '#timeline article[data-event-id="' + fixture.events[0].assistant_message.eventId + '"]';
+  assert.equal(await page.locator(assistantArticle + ' > .eventBody').count(), 0);
+  const assistantTranslation = page.locator(assistantArticle + ' .publisherTranslation');
   await assistantTranslation.getByText('发布方译文 · en', { exact: true }).click();
   await assistantTranslation.getByText(/人工审校 \(Synthetic reviewer\)/u).waitFor();
   await page.locator('#localeSelect').selectOption('en');
@@ -424,6 +426,9 @@ test('publisher overlay localizes session titles, static header chrome, and Traj
   const trajEvent = page.locator(`button.trajectoryEvent[data-event-id="${fixture.events[0].user_message.eventId}"]`);
   await trajEvent.waitFor({ state: 'visible' });
   await trajEvent.locator('.trajectoryEventPreview').getByText('Synthetic translation-only needle', { exact: false }).waitFor();
+  assert.equal(await trajEvent.locator('.trajectoryEventPreview').getAttribute('title'), 'Publisher translation · en');
+  const enAriaLabel = await trajEvent.getAttribute('aria-label');
+  assert.ok(enAriaLabel.includes('User message') && enAriaLabel.includes('Synthetic translation-only needle') && !enAriaLabel.includes('★'));
   await trajEvent.locator('.publisherTrajectoryBadge').waitFor({ state: 'visible' });
   assert.equal(await page.locator('.publisherTrailBar').evaluate((node) => getComputedStyle(node).position), 'static');
 
@@ -431,6 +436,27 @@ test('publisher overlay localizes session titles, static header chrome, and Traj
   await page.locator('#publisherTabSessions').click();
   await page.locator('#sessionList .sessionTitle').first().getByText('原始问题', { exact: false }).waitFor();
   await page.locator('#sessionHeader h2').getByText('原始问题', { exact: false }).waitFor();
+  const zhPreview = trajEvent.locator('.trajectoryEventPreview');
+  await zhPreview.getByText('原始问题', { exact: false }).waitFor();
+  assert.equal(await zhPreview.getAttribute('title'), null);
+  const zhAriaLabel = await trajEvent.getAttribute('aria-label');
+  assert.ok(zhAriaLabel.includes('原始问题') && !zhAriaLabel.includes('Synthetic translation-only needle'));
+
+  const missingTitlesPage = await browser.newPage({ locale: 'en-US' });
+  t.after(() => missingTitlesPage.close());
+  const missingTitlesErrors = [];
+  missingTitlesPage.on('pageerror', (error) => missingTitlesErrors.push(error.message));
+  await missingTitlesPage.route('**/overlay/sessions.json', (route) => route.fulfill({ status: 404, body: '' }));
+  await missingTitlesPage.goto(site.url);
+  await missingTitlesPage.waitForFunction(() => window.sessionAnalyzer && document.querySelector('#sessionList .sessionItem'));
+  await missingTitlesPage.locator('#sessionHeader h2').getByText('原始问题', { exact: false }).waitFor();
+  await missingTitlesPage.locator('.publisherOverlayPanel').getByRole('heading', { name: 'Representative trail nodes', exact: true }).waitFor();
+  await missingTitlesPage.locator('.publisherOverlayPanel').getByRole('link', { name: 'Synthetic turning-point' }).waitFor();
+  await missingTitlesPage.locator(`#timeline article[data-event-id="${fixture.events[0].user_message.eventId}"] .publisherTranslation`)
+    .getByText('Publisher translation · en', { exact: true }).waitFor();
+  assert.equal((await missingTitlesPage.evaluate(() => window.sessionAnalyzer.getAnnotations())).length, 4);
+  assert.ok(await missingTitlesPage.evaluate((target) => window.sessionAnalyzer.getTranslation(target), fixture.events[0].user_message));
+  assert.deepEqual(missingTitlesErrors, []);
 });
 
 test('static export renders KaTeX math offline with vendored fonts and keeps search highlights out of math DOM', { timeout: 120000 }, async (t) => {
