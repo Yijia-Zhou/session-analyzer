@@ -68,9 +68,12 @@ async function createPublisherOverlayFixture(t) {
       sourceLanguage: 'zh', targetLanguage: 'en', text: 'Reviewed synthetic answer', provenance: 'human',
       date: '2026-12-07', reviewer: 'Synthetic reviewer' },
   ];
-  async function writeOverlay({ annotations: a = annotations, translations: tr = translations } = {}) {
+  async function writeOverlay({ annotations: a = annotations, translations: tr = translations, sessions } = {}) {
     for (const [key, entries] of [['annotations', a], ['translations', tr]]) {
       await fs.writeFile(path.join(overlay, key + '.json'), JSON.stringify({ schemaVersion: 1, [key]: entries }, null, 2));
+    }
+    if (sessions !== undefined) {
+      await fs.writeFile(path.join(overlay, 'sessions.json'), JSON.stringify({ schemaVersion: 1, sessions }, null, 2));
     }
   }
   await writeOverlay();

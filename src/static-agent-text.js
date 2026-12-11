@@ -46,7 +46,7 @@ function blockNavigation(part, hasNext) {
   return links.length ? `${links.join(' · ')}\n` : '';
 }
 
-function sessionHeader(session, dataVersion, sessionKeys) {
+function sessionHeader(session, dataVersion, sessionKeys, publisherTitle) {
   const relation = (id) => {
     const key = sessionKeys.get(id);
     const text = codeSpan(id);
@@ -58,6 +58,7 @@ function sessionHeader(session, dataVersion, sessionKeys) {
     : `${session.children.length} recorded. See the [Session index](../../index.json) for the full list.`;
   return [
     `# ${inlineText(session.title || session.id)}`,
+    ...(publisherTitle ? [`- Publisher English title: ${inlineText(publisherTitle)}`] : []),
     `- Session ID: ${codeSpan(session.id)}`,
     ...(session.agentNickname ? [`- Agent nickname: ${inlineText(session.agentNickname)}`] : []),
     ...(session.parentSessionId ? [`- Parent Session: ${relation(session.parentSessionId)}`] : []),
@@ -260,7 +261,8 @@ function turningPointIndex(turningPoints, cases, sessionLinks) {
 function renderLlms({ title, dataVersion, packageInfo, cases, sessions, project, projectPathRules, turningPoints }) {
   const sessionLinks = new Map(sessions.map((session) => [session.sessionId, session]));
   const { roots, directory } = sessionDirectory(sessions, sessionLinks);
-  const sessionLink = (session) => `[${inlineText(session.title || session.sessionId)}](${session.firstBlock})`;
+  const sessionLink = (session) => `[${inlineText(session.title || session.sessionId)}](${session.firstBlock})`
+    + (session.publisherTitle?.en ? ` — publisher English title: ${inlineText(session.publisherTitle.en)}` : '');
   const lines = [
     `# ${inlineText(title)}`, '',
     '> A frozen Codex project with chronological text for Main and Protocol Logical Events.', '',
@@ -308,7 +310,7 @@ function renderLlms({ title, dataVersion, packageInfo, cases, sessions, project,
 }
 
 function createStaticAgentText({ writer, dataVersion, maxFileBytes, title, packageInfo, cases, project,
-  projectPathRules = [], sessionKeys = new Map(), publisherOverlay = false }) {
+  projectPathRules = [], sessionKeys = new Map(), publisherOverlay = false, publisherTitles = new Map() }) {
   const sessions = [];
   const blocks = [];
   const turningPoints = publisherOverlay ? [] : null;
@@ -326,7 +328,8 @@ function createStaticAgentText({ writer, dataVersion, maxFileBytes, title, packa
   }
 
   async function writeSession({ session, sessionKey, events }) {
-    const header = escapeControlCharacters(sessionHeader(session, dataVersion, sessionKeys));
+    const publisherTitle = publisherTitles.get(session.id);
+    const header = escapeControlCharacters(sessionHeader(session, dataVersion, sessionKeys, publisherTitle?.en));
     const headerBytes = Buffer.byteLength(header.text);
     const firstBlock = partPath(sessionKey, 1);
     let part = 1;
@@ -365,7 +368,8 @@ function createStaticAgentText({ writer, dataVersion, maxFileBytes, title, packa
       blockBytes += bytes;
     }
     await flush(false);
-    sessions.push({ sessionId: session.id, title: session.title, agentNickname: session.agentNickname || null,
+    sessions.push({ sessionId: session.id, title: session.title, ...(publisherTitle && { publisherTitle }),
+      agentNickname: session.agentNickname || null,
       parentSessionId: session.parentSessionId || null, childSessionIds: session.children, eventCount: events.length, firstBlock });
   }
 

@@ -658,6 +658,7 @@ function applyStaticLocale() {
   setText(document.getElementById('searchScopeHeading'), t('searchScope'));
   setText(document.getElementById('searchLayerHeading'), t('layer'));
   setText(el.searchLayerHint, t('layerViewerContextHint'));
+  renderStaticChrome();
   setText(el.topbarLayerLabel, t('layer'));
   setText(el.topbarFoldLabel, t('foldingShort'));
   setText(document.getElementById('searchFiltersHeading'), t('filters'));
@@ -910,6 +911,28 @@ function setProjectHeader(repoRoot, summary, status = repoRoot ? 'ready' : 'idle
   el.stateLine.textContent = summary || '';
   el.stateLine.title = summary || '';
   el.stateLine.dataset.state = status;
+}
+
+// A static export has no project chooser or reindexing. The publisher can
+// supply a header label and a link back to its own page.
+function renderStaticChrome() {
+  const chrome = state.staticChrome;
+  if (chrome) document.body.dataset.staticExport = 'true';
+  else delete document.body.dataset.staticExport;
+  let link = document.getElementById('staticHomeLink');
+  if (!chrome?.home) {
+    link?.remove();
+    return;
+  }
+  if (!link) {
+    link = document.createElement('a');
+    link.id = 'staticHomeLink';
+    link.className = 'staticHomeLink';
+    document.querySelector('.projectHeader')?.prepend(link);
+  }
+  link.href = chrome.home.url;
+  link.textContent = `← ${chrome.home.label || t('staticHome')}`;
+  link.title = t('staticHomeTitle');
 }
 
 function updateProjectChrome(options = {}) {
@@ -1534,7 +1557,7 @@ function updateProjectSwitchControl(options = {}) {
   const returnRoot = Object.hasOwn(options, 'returnRoot') ? options.returnRoot : state.repoRoot;
   const canReturn = state.selectingProject && Boolean(returnRoot);
   const labelRoot = canReturn ? returnRoot : displayRoot;
-  if (el.projectTitle) el.projectTitle.textContent = projectName(labelRoot);
+  if (el.projectTitle) el.projectTitle.textContent = state.staticChrome?.siteLabel || projectName(labelRoot);
   if (el.projectSwitchHint) {
     el.projectSwitchHint.textContent = state.projectReturning
       ? t('returning')
@@ -1544,7 +1567,11 @@ function updateProjectSwitchControl(options = {}) {
   el.projectSwitchControl.disabled = state.historyViewer || sourceConfigBusy();
   el.projectSwitchControl.setAttribute('aria-controls', 'projectChooser');
   el.projectSwitchControl.setAttribute('aria-expanded', state.selectingProject ? 'true' : 'false');
-  if (state.projectReturning && returnRoot) {
+  if (state.staticChrome) {
+    const label = state.staticChrome.siteLabel || projectName(labelRoot);
+    el.projectSwitchControl.title = label;
+    el.projectSwitchControl.setAttribute('aria-label', label);
+  } else if (state.projectReturning && returnRoot) {
     el.projectSwitchControl.title = t('returningToProject', { root: returnRoot });
     el.projectSwitchControl.setAttribute('aria-label', t('returningToCurrentProject', { root: returnRoot }));
   } else if (canReturn) {
@@ -5234,6 +5261,9 @@ async function exitProjectChooser() {
 async function applyAppState(appState) {
   state.historyViewer = Boolean(appState.historyViewer?.fixedScope);
   state.rawRecordAvailable = appState.staticExport?.raw !== false;
+  state.staticChrome = appState.staticExport
+    ? { siteLabel: appState.staticExport.siteLabel || '', home: appState.staticExport.home || null }
+    : null;
   const totals = appState.totals || {};
   if (appState.locale) {
     const nextLocale = i18n.resolveLocale(appState.locale);

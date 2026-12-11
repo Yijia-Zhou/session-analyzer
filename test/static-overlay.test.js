@@ -177,14 +177,102 @@ test('overlay accepts an empty directory and rejects malformed data in either fi
   for (const name of ['annotations.json', 'translations.json']) await fs.unlink(path.join(overlay, name));
   const out = path.join(directory, 'site');
   const report = await exportStaticSite({ ...options, overlay, out });
-  assert.equal((await readJson(path.join(out, 'static-config.json'))).capabilities.overlay, true);
+  const config = await readJson(path.join(out, 'static-config.json'));
+  assert.equal(config.capabilities.overlay, true);
+  assert.equal(config.sessionTitles, undefined);
   assert.equal(report.overlay.annotations + report.overlay.translatedEvents, 0);
+  assert.equal(report.overlay.sessionTitles, undefined);
+  await assert.rejects(fs.stat(path.join(out, 'data', report.dataVersion, 'overlay/sessions.json')), { code: 'ENOENT' });
   await fs.writeFile(path.join(overlay, 'annotations.json'), 'not json');
   await fs.writeFile(path.join(overlay, 'translations.json'), JSON.stringify({ schemaVersion: 2 }));
+  await fs.writeFile(path.join(overlay, 'sessions.json'), JSON.stringify({
+    schemaVersion: 1,
+    sessions: [
+      { sessionId: fixture.sessionIds[0], title: {}, extra: 1 },
+      { sessionId: fixture.sessionIds[0], title: { en: '   ' } },
+    ],
+  }));
   await assert.rejects(exportStaticSite({ ...options, overlay, out: path.join(directory, 'invalid') }), (error) => {
     assert.match(error.message, /annotations.json: cannot read UTF-8 JSON/u);
     assert.match(error.message, /translations.json.schemaVersion: expected 1/u);
     assert.match(error.message, /translations.json.translations: expected an array/u);
+    assert.match(error.message, /sessions.json.sessions\[0\].extra: unknown field/u);
+    assert.match(error.message, /sessions.json.sessions\[0\].title: expected at least one of en, zh/u);
+    assert.match(error.message, /sessions.json.sessions\[1\].title.en: expected a nonempty string/u);
     return true;
   });
+});
+
+test('overlay sessions.json localizes session titles, reacts to dataVersion, and degrades gracefully on 404', async (t) => {
+  const fixture = await createPublisherOverlayFixture(t);
+  const { overlay, directory, options, sessionIds } = fixture;
+  const plainOut = path.join(directory, 'no-sessions');
+  const plainReport = await exportStaticSite({ ...options, overlay, out: plainOut, agentText: true });
+
+  await fixture.writeOverlay({
+    sessions: [
+      { sessionId: sessionIds[0], title: { en: 'English Title One' } },
+      { sessionId: sessionIds[1], title: { en: 'English Title Two', zh: '中文覆盖标题二' } },
+    ],
+  });
+  const out = path.join(directory, 'with-sessions');
+  const report = await exportStaticSite({ ...options, overlay, out, agentText: true });
+  assert.notEqual(report.dataVersion, plainReport.dataVersion);
+  assert.equal(report.overlay.sessionTitles, 2);
+
+  const config = await readJson(path.join(out, 'static-config.json'));
+  assert.equal(config.sessionTitles, 'overlay/sessions.json');
+  const titlesDoc = await readJson(path.join(out, 'data', report.dataVersion, 'overlay/sessions.json'));
+  assert.equal(titlesDoc.schemaVersion, 1);
+  assert.equal(titlesDoc.sessions.length, 2);
+  assert.ok(titlesDoc.sessions.every((entry) => typeof entry.recordedTitle === 'string' && entry.recordedTitle.length > 0));
+
+  const site = await loadFrom(out);
+  const enSessions = await site.request('/api/sessions?locale=en');
+  assert.equal(enSessions.sessions.find((s) => s.id === sessionIds[0]).title, 'English Title One');
+  assert.ok(enSessions.sessions.find((s) => s.id === sessionIds[0]).recordedTitle);
+  assert.equal(enSessions.sessions.find((s) => s.id === sessionIds[1]).title, 'English Title Two');
+
+  const zhSessions = await site.request('/api/sessions?locale=zh-CN');
+  assert.equal(zhSessions.sessions.find((s) => s.id === sessionIds[0]).title,
+    titlesDoc.sessions.find((s) => s.sessionId === sessionIds[0]).recordedTitle);
+  assert.equal(zhSessions.sessions.find((s) => s.id === sessionIds[1]).title, '中文覆盖标题二');
+
+  const analysis = await site.request(`/api/sessions/${sessionIds[0]}/analysis?locale=en`);
+  assert.equal(analysis.title, 'English Title One');
+
+  const llms = await fs.readFile(path.join(out, 'llms.txt'), 'utf8');
+  assert.match(llms, /publisher English title: English Title One/u);
+  const index = await readJson(path.join(out, 'agents/index.json'));
+  const blockText = await fs.readFile(path.join(out, index.blocks.find((b) => b.sessionId === sessionIds[0]).path), 'utf8');
+  assert.match(blockText, /- Publisher English title: English Title One/u);
+
+  const fallbackSite = await loadStaticTransport('https://example.test/subpath/', {
+    fetchImpl: async (url) => {
+      if (url.pathname.endsWith('/overlay/sessions.json')) return new Response('', { status: 404 });
+      return new Response(await fs.readFile(path.join(out, url.pathname.slice('/subpath/'.length))));
+    },
+  });
+  const fallbackSessions = await fallbackSite.request('/api/sessions?locale=en');
+  assert.equal(fallbackSessions.sessions.find((s) => s.id === sessionIds[0]).title,
+    titlesDoc.sessions.find((s) => s.sessionId === sessionIds[0]).recordedTitle);
+
+  await fixture.writeOverlay({
+    sessions: [
+      { sessionId: sessionIds[0], title: { en: 'English Title One' } },
+      { sessionId: sessionIds[1], title: { en: 'English Title Two' } },
+      { sessionId: 'missing-session', title: { en: 'Missing' } },
+    ],
+  });
+  await assert.rejects(exportStaticSite({ ...options, overlay, out: path.join(directory, 'bad-ref') }),
+    /sessions\.json\.sessions\[2\]: unknown session/u);
+
+  await fixture.writeOverlay({
+    sessions: [
+      { sessionId: sessionIds[0], title: { en: 'Changed Title One' } },
+      { sessionId: sessionIds[1], title: { en: 'English Title Two', zh: '中文覆盖标题二' } },
+    ],
+  });
+  const changed = await exportStaticSite({ ...options, overlay, out: path.join(directory, 'changed-sessions'), agentText: true });
+  assert.notEqual(changed.dataVersion, report.dataVersion);
 });

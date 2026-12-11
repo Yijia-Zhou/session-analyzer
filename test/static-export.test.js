@@ -30,6 +30,12 @@ test('CLI distinguishes frozen source paths, explicit scope and output options',
   assert.equal(options.raw, false);
   assert.equal(options.force, true);
   assert.equal(parseStaticExportArgs([...values, '--overlay', './overlay']).overlay, './overlay');
+  const homeOptions = parseStaticExportArgs([...values, '--home-url', '../', '--home-label', 'Portal']);
+  assert.equal(homeOptions.homeUrl, '../');
+  assert.equal(homeOptions.homeLabel, 'Portal');
+  assert.throws(() => parseStaticExportArgs([...values, '--home-label', 'Portal']), /--home-label requires --home-url/);
+  assert.throws(() => parseStaticExportArgs([...values, '--home-url', 'javascript:alert(1)']), /relative URL or an absolute HTTP\(S\) URL/);
+  assert.throws(() => parseStaticExportArgs([...values, '--home-url', 'https://user:pass@example.test/']), /without credentials/);
   assert.throws(() => parseStaticExportArgs([...values, '--overlay']), /Missing value/);
   assert.throws(() => parseStaticExportArgs([...values, '--max-file-bytes', String(HARD_FILE_BYTES + 1)]), /positive integer/);
 });
@@ -141,15 +147,24 @@ test('export replacement guards source data and a failed rebuild preserves an ex
   await assert.rejects(exportStaticSite(optionsFor(fixture, fixture.directory, { force: true })), /protected directory/);
   await fs.unlink(existing);
   const first = await exportStaticSite(optionsFor(fixture, out));
+  const defaultConfig = JSON.parse(await fs.readFile(path.join(out, 'static-config.json'), 'utf8'));
+  assert.equal(defaultConfig.siteLabel, undefined);
+  assert.equal(defaultConfig.home, undefined);
   const beforeFailure = await readTree(out);
   await assert.rejects(exportStaticSite(optionsFor(fixture, out, { force: true, repo: '/no-matching-project' })), /No sessions matched/);
   assert.deepEqual(await readTree(out), beforeFailure);
-  const second = await exportStaticSite(optionsFor(fixture, out, { force: true, raw: false, locales: ['zh-CN'], title: 'Scoped traces', maxFileBytes: 40_000 }));
+  const second = await exportStaticSite(optionsFor(fixture, out, {
+    force: true, raw: false, locales: ['zh-CN'], title: 'Scoped traces', maxFileBytes: 40_000,
+    homeUrl: '../', homeLabel: 'Portal',
+  }));
   assert.notEqual(second.dataVersion, first.dataVersion);
   const files = await readTree(out);
   assert.ok(files.every((file) => !file.path.includes(`/${first.dataVersion}/`) && !/\/s\/[^/]+\/raw\//.test(file.path)));
   assert.ok(second.warnings.some((entry) => entry.code === 'FILE_ABOVE_CHUNK_TARGET'));
   assert.match(await fs.readFile(path.join(out, 'index.html'), 'utf8'), /<title>Scoped traces<\/title>/);
+  const secondConfig = JSON.parse(await fs.readFile(path.join(out, 'static-config.json'), 'utf8'));
+  assert.equal(secondConfig.siteLabel, 'Scoped traces');
+  assert.deepEqual(secondConfig.home, { url: '../', label: 'Portal' });
 });
 
 test('dataVersion reacts to each content option independently', async (t) => {
@@ -180,13 +195,18 @@ test('dataVersion reacts to each content option independently', async (t) => {
     chineseOnly: { locales: ['zh-CN'] },
     maxFileBytes: { maxFileBytes: 32_768 },
     title: { title: 'Synthetic version check' },
+    homeUrl: { homeUrl: '../' },
+    homeLabel: { homeUrl: '../', homeLabel: 'Portal' },
     pathConfig: { pathConfig },
   };
+  const versions = new Map();
   for (const [name, overrides] of Object.entries(variants)) {
     const changed = await exportStaticSite(optionsFor(fixture, path.join(directory, name), overrides));
     assert.notEqual(changed.dataVersion, baseline.dataVersion, name);
     assert.equal(changed.sessionCount, baseline.sessionCount, name);
+    versions.set(name, changed.dataVersion);
   }
+  assert.notEqual(versions.get('homeUrl'), versions.get('homeLabel'));
   const reordered = await exportStaticSite(optionsFor(fixture, path.join(directory, 'reordered-locales'), { locales: ['zh-CN', 'en'] }));
   assert.equal(reordered.dataVersion, baseline.dataVersion);
   await fs.appendFile(transcript, `${JSON.stringify(message('Additional record in the frozen input'))}\n`);

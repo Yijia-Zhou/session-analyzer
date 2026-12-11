@@ -323,3 +323,18 @@ test('static route responses match a fixed Codex viewer over a synthetic snapsho
   assert.equal((await client.request('/api/sessions')).sessions[0].title, originalTitle);
   await comparePageApi({ client, origin, normalize, sessionId, service });
 });
+
+test('static transport sanitizes optional siteChrome home links on /api/state', async () => {
+  const baseConfig = { schemaVersion: 1, dataVersion: 'a'.repeat(64), locales: ['en'], defaultLocale: 'en', capabilities: { raw: false } };
+  const statePayload = { totals: { sessionCount: 0, eventCount: 0, rawEventCount: 0 } };
+  const fetchImpl = async () => new Response(JSON.stringify(statePayload));
+  const unsafe = createStaticTransport({ ...baseConfig, home: { url: 'javascript:alert(1)', label: 'Bad' } }, {
+    documentUrl: 'https://example.test/case/', fetchImpl,
+  });
+  assert.equal((await unsafe.request('/api/state')).staticExport.home, undefined);
+  const safe = createStaticTransport({ ...baseConfig, siteLabel: 'Case', home: { url: '../', label: 'Portal' } }, {
+    documentUrl: 'https://example.test/case/', fetchImpl,
+  });
+  assert.deepEqual((await safe.request('/api/state')).staticExport.home, { url: '../', label: 'Portal' });
+  assert.equal((await safe.request('/api/state')).staticExport.siteLabel, 'Case');
+});

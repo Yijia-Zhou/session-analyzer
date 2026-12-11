@@ -199,6 +199,40 @@ button:hover,
   opacity: 0.55;
 }
 
+body[data-static-export] .projectSwitchHint,
+body[data-static-export] .projectSwitchChevron,
+body[data-static-export] #projectRefreshBtn {
+  display: none;
+}
+
+body[data-static-export] .projectSwitchControl {
+  min-height: 34px;
+  padding: 0.2rem 0.5rem;
+}
+
+body[data-static-export] .projectSwitchControl:disabled {
+  cursor: default;
+}
+
+body[data-static-export] .projectSwitchControl:hover {
+  background: transparent;
+  border-color: transparent;
+}
+
+.staticHomeLink {
+  color: var(--accent);
+  display: inline-block;
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding-inline: 0.5rem;
+  text-decoration: none;
+}
+
+.staticHomeLink:hover,
+.staticHomeLink:focus-visible {
+  text-decoration: underline;
+}
+
 .projectMark {
   align-items: center;
   align-self: center;

@@ -9,7 +9,9 @@ const { stableJson } = require('./shared/static-projection');
 
 const OVERLAY_REVISION = 2;
 const KINDS = ['turning-point', 'dead-end', 'verification', 'retraction'];
-const FILENAMES = ['annotations.json', 'translations.json'];
+const FILENAMES = ['annotations.json', 'translations.json', 'sessions.json'];
+const TITLE_LOCALES = ['en', 'zh'];
+const SESSION_TITLES_PATH = 'overlay/sessions.json';
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const nonemptyText = (value) => typeof value === 'string' && Boolean(value.trim());
 const eventKey = ({ sessionId, eventId }) => JSON.stringify([sessionId, eventId]);
@@ -83,6 +85,17 @@ function validateTranslation(value, field, issues) {
     if (!validateFields(item, ['sessionId', 'eventId'], location, issues) || !address(item, location, issues)) return [];
     return [{ item, location }];
   });
+}
+
+function validateSessionTitle(value, field, issues) {
+  if (!validateFields(value, ['sessionId', 'title'], field, issues)) return false;
+  check(value.sessionId, nonemptyText, field + '.sessionId', 'required nonempty string', issues);
+  const location = field + '.title';
+  if (!validateFields(value.title, TITLE_LOCALES, location, issues)) return false;
+  const supplied = TITLE_LOCALES.filter((locale) => present(value.title[locale]));
+  if (!supplied.length) issues.push(location + ': expected at least one of ' + TITLE_LOCALES.join(', '));
+  for (const locale of supplied) check(value.title[locale], nonemptyText, location + '.' + locale, 'expected a nonempty string', issues);
+  return nonemptyText(value.sessionId) && supplied.length > 0 && supplied.every((locale) => nonemptyText(value.title[locale]));
 }
 
 async function readEntries(directory, names, filename, key, issues) {
@@ -163,12 +176,12 @@ async function readStaticOverlay(directory) {
   for (const name of [...names.keys()].sort(compareText)) {
     if (!FILENAMES.includes(name)) issues.push('unexpected overlay entry: ' + JSON.stringify(name));
   }
-  const [annotationRows, translationRows] = await Promise.all(FILENAMES.map(async (filename) => {
+  const [annotationRows, translationRows, sessionRows] = await Promise.all(FILENAMES.map(async (filename) => {
     const localIssues = [];
     const rows = await readEntries(directory, names, filename, filename.slice(0, -5), localIssues);
     return { rows, localIssues };
   }));
-  issues.push(...annotationRows.localIssues, ...translationRows.localIssues);
+  issues.push(...annotationRows.localIssues, ...translationRows.localIssues, ...sessionRows.localIssues);
   const observations = new Map();
   const annotated = new Map();
   const translated = new Map();
@@ -176,6 +189,8 @@ async function readStaticOverlay(directory) {
   const translations = [];
   const annotationTargets = [];
   const translationTargets = [];
+  const sessionTitles = new Map();
+  const sessionTitleTargets = [];
 
   for (const { value, field } of annotationRows.rows) {
     if (!validateAnnotation(value, field, issues)) continue;
@@ -197,6 +212,17 @@ async function readStaticOverlay(directory) {
       else translated.set(key, translation);
       translationTargets.push({ key, field: location, value: item, sourceSha256: value.sourceSha256 });
     }
+  }
+  for (const { value, field } of sessionRows.rows) {
+    if (!validateSessionTitle(value, field, issues)) continue;
+    if (sessionTitles.has(value.sessionId)) {
+      issues.push(field + '.sessionId: duplicate title entry for this session');
+      continue;
+    }
+    const title = Object.fromEntries(TITLE_LOCALES.filter((locale) => present(value.title[locale]))
+      .map((locale) => [locale, value.title[locale]]));
+    sessionTitles.set(value.sessionId, title);
+    sessionTitleTargets.push({ field, sessionId: value.sessionId });
   }
 
   fail('format', issues);
@@ -234,6 +260,9 @@ async function readStaticOverlay(directory) {
         issues.push(field + ': sourceSha256 mismatch' + identity + '; expected ' + event.digest);
       }
     }
+    for (const { field, sessionId } of sessionTitleTargets) {
+      if (!sessionIds.has(sessionId)) issues.push(field + ': unknown session (' + JSON.stringify(sessionId) + ')');
+    }
     fail('references', issues);
   }
 
@@ -268,11 +297,23 @@ async function readStaticOverlay(directory) {
       writer.blocks('overlay/a', annotationItems, 'overlay'),
       writer.blocks('overlay/t', translationItems, 'overlay'),
     ]);
-    await writer.write('overlay/index.json', stableJson({ schemaVersion: 1, dataVersion, annotationPaths, translationPaths }), 'overlay');
-    return { annotations: annotations.length, byKind, translations: translations.length, translatedEvents: translated.size, draftWarnings };
+    const titled = sessionTitles.size > 0;
+    if (titled) {
+      const sessions = [...sessionTitles].map(([sessionId, title]) => ({
+        sessionId, recordedTitle: sessionIds.get(sessionId)?.title || '', title,
+      })).sort((left, right) => compareText(left.sessionId, right.sessionId));
+      await writer.write(SESSION_TITLES_PATH, stableJson({ schemaVersion: 1, sessions }), 'overlay');
+    }
+    await writer.write('overlay/index.json', stableJson({ schemaVersion: 1, dataVersion, annotationPaths, translationPaths,
+      ...(titled && { sessionTitlesPath: SESSION_TITLES_PATH }) }), 'overlay');
+    return { annotations: annotations.length, byKind, translations: translations.length, translatedEvents: translated.size, draftWarnings,
+      ...(titled && { sessionTitles: sessionTitles.size }) };
   }
 
-  return { fingerprint: { revision: OVERLAY_REVISION, annotations, translations }, visit, forEvent, write };
+  const fingerprint = { revision: OVERLAY_REVISION, annotations, translations,
+    ...(sessionTitles.size && { sessionTitles: [...sessionTitles].sort(([left], [right]) => compareText(left, right)) }) };
+  return { fingerprint, visit, forEvent, write, sessionTitles,
+    sessionTitlesPath: sessionTitles.size ? SESSION_TITLES_PATH : undefined };
 }
 
-module.exports = { readStaticOverlay };
+module.exports = { readStaticOverlay, SESSION_TITLES_PATH };

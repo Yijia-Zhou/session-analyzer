@@ -91,6 +91,7 @@
 /* Toggle between Trail Nodes panel and All Sessions list inside .sessionsPane */
 .sessionsPane[data-publisher-view='nodes']:not([data-publisher-project-search='true']) > .sessionListHeader,
 .sessionsPane[data-publisher-view='nodes']:not([data-publisher-project-search='true']) > #projectRefreshStatus,
+.sessionsPane[data-publisher-view='nodes']:not([data-publisher-project-search='true']) > .publisherSessionLanguageNote,
 .sessionsPane[data-publisher-view='nodes']:not([data-publisher-project-search='true']) > #sessionList {
   display: none;
 }
@@ -125,6 +126,22 @@
   font-size: 0.74rem;
   color: var(--muted, #5e6a70);
   line-height: 1.35;
+}
+
+.publisherLanguageNote,
+.publisherSessionLanguageNote {
+  margin: 0.25rem 0 0;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--line, #d7dee2);
+  border-radius: 6px;
+  background: #f6f9fa;
+  color: var(--muted, #5e6a70);
+  font-size: 0.73rem;
+  line-height: 1.4;
+}
+
+.publisherSessionLanguageNote {
+  margin: 0.35rem 0.75rem 0.2rem;
 }
 
 /* Kind filter pills */
@@ -416,6 +433,10 @@
     z-index: 6;
     backdrop-filter: blur(6px);
   }
+
+  body[data-main-presentation='trajectory'] .publisherTrailBar {
+    position: static;
+  }
 }
 
 .publisherTrailBarInfo {
@@ -424,7 +445,8 @@
   align-items: center;
   gap: 0.42rem;
   min-width: 0;
-  flex: 1 1 260px;
+  overflow: hidden;
+  flex: 1 1 200px;
 }
 
 .publisherTrailProgress {
@@ -438,6 +460,23 @@
   padding: 0.1rem 0.48rem;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.publisherTrailSummary {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink, #182024);
+  background: #fff;
+  border: 1px solid var(--line, #d7dee2);
+  border-radius: 999px;
+  padding: 0.14rem 0.55rem;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
 }
 
 .publisherTrailTitle {
@@ -545,6 +584,39 @@
   filter: brightness(0.96);
 }
 
+/* Trajectory inline marker badge */
+.publisherTrajectoryBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.3rem;
+  border-radius: 999px;
+  background: var(--pub-tp-bg);
+  border: 1px solid var(--pub-tp-border);
+  color: var(--pub-tp-ink);
+  font-size: 0.68rem;
+  font-weight: 700;
+  margin-inline-start: 0.28rem;
+  vertical-align: baseline;
+}
+
+.publisherTrajectoryBadge[data-kind='verification'] {
+  background: var(--pub-ver-bg);
+  border-color: var(--pub-ver-border);
+  color: var(--pub-ver-ink);
+}
+
+.publisherTrajectoryBadge[data-kind='dead-end'] {
+  background: var(--pub-dead-bg);
+  border-color: var(--pub-dead-border);
+  color: var(--pub-dead-ink);
+}
+
+.publisherTrajectoryBadge[data-kind='retraction'] {
+  background: var(--pub-ret-bg);
+  border-color: var(--pub-ret-border);
+  color: var(--pub-ret-ink);
+}
+
 /* Auto-expanded inline callout right below .eventHeader */
 .publisherAnnotationDetails {
   --callout-ink: var(--pub-tp-ink);
@@ -593,10 +665,26 @@
 .publisherTranslationToggle {
   display: flex;
   align-items: center;
-  gap: 0.45rem;
-  padding-block: 0.4rem;
+  gap: 0.5rem;
+  padding: 0.45rem 0.65rem;
+  border-top: 1px solid var(--line, #d7dee2);
   cursor: pointer;
+  font-size: 0.82rem;
   font-weight: 600;
+}
+
+.publisherTranslationToggle input[type='checkbox'] {
+  width: 1rem;
+  height: 1rem;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  flex: 0 0 auto;
+  accent-color: var(--accent, #166b5c);
+}
+
+.searchAssist[data-mode='results'] .publisherTranslationToggle {
+  display: none;
 }
 
 .publisherTranslation {
@@ -605,4 +693,13 @@
   padding: 0.55rem 0.75rem;
   border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
   border-radius: 0.35rem;
+}
+
+.publisherTranslation[data-placement='top'] {
+  margin: 0.45rem 0 0.55rem;
+  padding: 0.6rem 0.8rem;
+  background: #f7fafb;
+  border: 1px solid #c8d8de;
+  border-inline-start: 3px solid #2b6777;
+  border-radius: 6px;
 }
