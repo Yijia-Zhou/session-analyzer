@@ -284,3 +284,46 @@ test('WorkBuddy desktop scheduled input is searchable in Protocol with copied pr
   assert.match(await page.locator('#detail').innerText(), /auto-1/);
   assert.deepEqual(errors, []);
 });
+
+test('WorkBuddy Agent links the indexed child in both Timeline and Trajectory Detail', { timeout: 45000 }, async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'workbuddy-agent-'));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const repo = path.join(home, 'project');
+  const directory = path.join(home, 'projects', 'synthetic');
+  const children = path.join(directory, 'parent', 'subagents');
+  await fs.mkdir(repo);
+  await fs.mkdir(children, { recursive: true });
+  const user = { id: 'u', type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Inspect the example' }] };
+  const rows = [user,
+    { id: 'c', parentId: 'u', type: 'function_call', name: 'Agent', callId: 'start', arguments: JSON.stringify({ prompt: 'Review' }) },
+    { id: 'r', parentId: 'c', type: 'function_call_result', name: 'Agent', callId: 'start', status: 'completed',
+      output: { type: 'text', text: 'WB_AGENT_RESULT' }, providerData: { toolResult: { subAgent: {
+        sessionId: 'agent-child', descriptor: { version: 1, mode: 'attached', status: 'completed',
+          sessionId: 'agent-child', parentSessionId: 'parent', parentToolCallId: 'start' },
+      } } } },
+  ];
+  const line = (sessionId, row) => JSON.stringify({ timestamp: 1793400000000, sessionId, cwd: repo, ...row }) + '\n';
+  await fs.writeFile(path.join(directory, 'parent.jsonl'), rows.map(row => line('parent', row)).join(''));
+  await fs.writeFile(path.join(children, 'agent-child.jsonl'), line('agent-child', {
+    ...user, content: [{ type: 'input_text', text: 'WB_CHILD_INPUT' }],
+  }));
+  const service = await createHistoryService({ repo, source: 'workbuddy', workbuddyHome: home });
+  t.after(() => service.close());
+  const [parent] = (await service.execute('search', { query: 'WB_AGENT_RESULT', presentation: 'full' })).items;
+  const [child] = (await service.execute('search', { query: 'WB_CHILD_INPUT', presentation: 'full' })).items;
+  const server = service.createViewerServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(8000);
+  await page.goto(`http://127.0.0.1:${server.address().port}/#ref=${encodeURIComponent(parent.ref)}`);
+  const link = page.locator('#detail [data-open-collaboration-session]');
+  await link.waitFor();
+  assert.equal(await link.getAttribute('data-open-collaboration-session'), child.sessionId);
+  await page.locator('[data-main-presentation="trajectory"]').click();
+  await page.waitForFunction(() => document.body.dataset.mainPresentation === 'trajectory');
+  await link.click();
+  await page.waitForFunction(id => document.querySelector('#sessionList .sessionItem.active')?.dataset.sessionId === id, child.sessionId);
+});

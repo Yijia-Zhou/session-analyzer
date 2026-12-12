@@ -305,7 +305,7 @@ async function buildWorkbuddyEventDetail(index, session, eventId, layer = 'main'
     toolRequest(detail, event, facts, translate);
     toolResult(detail, event, facts, translate, linkedChild);
     if (linkedChild) {
-      detail.inspectorSections.push({ type: 'collaboration', purpose: 'traceability', targets: [child.id], fields: [], statuses: [],
+      detail.inspectorSections.push({ type: 'collaboration', purpose: 'context', targets: [child.id], fields: [], statuses: [],
         targetLinks: [{ label: child.id, displayName: child.title, status: 'resolved',
           target: { sourceKind: 'workbuddy', repoRoot: index.repoRoot, indexRevision: options.indexRevision || 0,
             sessionId: child.id, layer: 'main' } }] });
