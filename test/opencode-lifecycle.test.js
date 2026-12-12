@@ -175,6 +175,31 @@ test('OpenCode file activity retains different recorded path keys and counts equ
   }
 });
 
+test('OpenCode History rejects earlier mapper references even for unchanged 2.1.4 rows', async (t) => {
+  const f = await fixture(t);
+  const query = 'CAPTURED_LIFECYCLE_EVIDENCE';
+  const read = (service, ref) => service.execute('read', { refs: [ref], parts: ['message'] });
+  // Isolate the mapper identity change without embedding an old reader or database.
+  const logical = require('../src/opencode-logical');
+  const currentVersion = logical.MAPPER_VERSION;
+  let previous;
+  try {
+    logical.MAPPER_VERSION = '1';
+    const before = await f.service();
+    [previous] = (await before.execute('search', { query })).items;
+    assert.match(JSON.stringify(await read(before, previous.ref)), /CAPTURED_LIFECYCLE_EVIDENCE/);
+  } finally {
+    logical.MAPPER_VERSION = currentVersion;
+  }
+
+  const after = await f.service();
+  await assert.rejects(read(after, previous.ref), { code: 'STALE_REFERENCE' });
+  const [current] = (await after.execute('search', { query })).items;
+  assert.equal(current.eventId, previous.eventId);
+  assert.notEqual(current.ref, previous.ref);
+  assert.match(JSON.stringify(await read(await f.service(), current.ref)), /CAPTURED_LIFECYCLE_EVIDENCE/);
+});
+
 for (const firstClose of ['service', 'viewer']) test(`actual OpenCode history/viewer ownership survives closing ${firstClose} first`, async (t) => {
   const f = await fixture(t);
   const service = await f.service();

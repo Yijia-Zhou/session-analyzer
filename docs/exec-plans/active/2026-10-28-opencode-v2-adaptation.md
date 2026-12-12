@@ -210,6 +210,8 @@ M1／M2 已加入 `test/helpers/opencode-fixture.js`、固定 DDL、`test/fixtur
 
 - 2026-12-10，Code Mode 补充验收：在隔离项目显式允许 `execute`、启用 `full_codemode`，用 OpenRouter 免费模型在 2.5.1 实跑四个会话、六个执行和十二条前台嵌套记录。保留外层失败、捕获子错误后的成功、后台回执及完成通知的独立语义，核对七组 Detail／Raw 与物理行。后台回执与通知按 job ID 链接。 / In a disposable project with `execute` permitted and `full_codemode` enabled, an OpenRouter free model produced four OpenCode 2.5.1 sessions, six executions and twelve foreground nested rows. Seven Detail/Raw pairs verified script failures, success after a caught nested error, and separate background launch and result evidence. Background events link by job ID.
 
+- 2026-12-12，#143 兼容边界：保留映射版本切换时的快照校验。对同一 2.1.4 合成数据库，旧映射生成的引用在新版返回 `STALE_REFERENCE`，重新检索后生成的引用可在同版本重启后使用。见[升级说明](../../usage/history-retrieval.md)和[生命周期回归](../../../test/opencode-lifecycle.test.js)。
+
 固定源码入口：
 
 - [OpenCode export 过滤](https://github.com/anomalyco/opencode/blob/68bc26b7da1990ce10ffecfbc1e09eb13aa5d824/packages/core/src/session/transfer.ts#L165)
