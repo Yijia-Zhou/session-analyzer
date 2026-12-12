@@ -2,7 +2,9 @@
 
 const i18n = require('./shared/i18n');
 const storage = require('./deepseek-harness-storage');
+const path = require('node:path');
 const { embeddedStreamFacts } = require('./deepseek-harness-stream');
+const { catalogForSender, subagentSessionLink } = require('./deepseek-subagents');
 const { sanitizeLogicalDetailValue, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
 
 const SOURCE_KIND = storage.DEEPSEEK_SOURCE_KIND;
@@ -84,6 +86,142 @@ function sectionRawJson(value, title = 'Residual source fields') {
   };
 }
 
+function recordedText(value) {
+  return typeof value === 'string' && value.trim() ? value.slice(0, 4000) : '';
+}
+
+function recordedDirectory(value) {
+  const directory = recordedText(value);
+  return path.posix.isAbsolute(directory) || path.win32.isAbsolute(directory) ? directory : '';
+}
+
+function recordedFields(fields) {
+  return Object.entries(fields)
+    .filter(([, value]) => value !== '' && value != null)
+    .map(([key, value]) => ({ key, value }));
+}
+
+function recordedList(items) {
+  return Array.isArray(items) ? items.slice(0, 16).map(recordedText).filter(Boolean).join(', ') : '';
+}
+
+function systemPromptFacts(message) {
+  const source = message?.source;
+  if (source?.kind !== 'system-prompt'
+      || (!Array.isArray(source.sections) && source.complete !== true && source.reset !== true)) return null;
+  const mode = source.reset === true ? 'Reset' : 'Delta';
+  const sections = Array.isArray(source.sections) ? source.sections : [];
+  const content = Array.isArray(message.content) ? message.content : [];
+  const entries = recordedFields({
+    'Update mode': Array.isArray(source.sections) || source.reset === true ? mode : '',
+    'Complete prompt': source.complete === true ? 'Yes' : '',
+  });
+  if (sections.length > 48) entries.push({ key: 'Additional source entries', value: sections.length - 48 });
+  const sectionEntries = [];
+  for (const section of sections.slice(0, 48)) {
+    const name = recordedText(section?.name);
+    if (!name) continue;
+    const notes = Array.isArray(section.noticeIndex)
+      ? section.noticeIndex.slice(0, 16).filter(index => Number.isSafeInteger(index)
+        && index >= 0 && content[index]?.type === 'text')
+      : [];
+    const notices = notes.length ? `, notice blocks ${notes.join(', ')}` : '';
+    if (section.state === 'retired') {
+      sectionEntries.push({ key: name, value: `Retired${notices}` });
+    } else if (section.state === 'active' && Number.isFinite(section.order)
+        && Number.isSafeInteger(section.contentIndex) && section.contentIndex >= 0
+        && content[section.contentIndex]?.type === 'text') {
+      sectionEntries.push({ key: name, value: `Active, order ${section.order}, content block ${section.contentIndex}${notices}` });
+    }
+  }
+  return {
+    title: 'System prompt update',
+    preview: source.reset === true ? 'System prompt reset'
+      : (Array.isArray(source.sections) ? 'System prompt section update' : 'Complete system prompt'),
+    entries,
+    sectionEntries,
+  };
+}
+
+function deepSeekContinuationTitle(source) {
+  if (source?.kind === 'retry') return 'Manual retry';
+  if (source?.kind === 'session-auto-resume') return 'Session auto-resume';
+  return '';
+}
+
+function deepSeekProtocolFacts(type, data, ignorable) {
+  switch (type) {
+    case 'system/message':
+      return systemPromptFacts(data.message);
+    case 'working-directory/change':
+    case 'workspace-root/change': {
+      const cwd = recordedDirectory(data.cwd);
+      if (!cwd) return null;
+      const current = type === 'workspace-root/change';
+      const environment = current && data.environment;
+      const environmentId = recordedText(environment?.id);
+      const environmentCwd = recordedDirectory(environment?.cwd);
+      return {
+        title: current ? 'Workspace root changed' : 'Working directory changed',
+        preview: environmentId && environmentCwd ? `${cwd} · ${environmentId}: ${environmentCwd}` : cwd,
+        entries: recordedFields({
+          [current ? 'Local workspace directory' : 'Working directory']: cwd,
+          'Tool environment': current && data.environment === undefined ? 'Local'
+            : (environmentCwd ? environmentId : ''),
+          'Environment directory': environmentId ? environmentCwd : '',
+        }),
+      };
+    }
+    case 'team/mode':
+      if (typeof data.enabled !== 'boolean') return null;
+      return {
+        title: 'Team mode',
+        preview: data.enabled ? 'Team mode enabled' : 'Team mode disabled',
+        entries: recordedFields({ 'Mode': data.enabled ? 'Enabled' : 'Disabled' }),
+      };
+    case 'team/task': {
+      const task = data.task;
+      const subject = recordedText(task?.subject);
+      const status = task?.status;
+      if (data.version !== 2 || !recordedText(data.teamId) || !recordedText(task?.id) || !subject
+          || !Number.isSafeInteger(task.revision) || task.revision < 0
+          || !['pending', 'in_progress', 'completed', 'deleted'].includes(status)) return null;
+      return {
+        title: 'Team task',
+        preview: `${subject} · ${status.replaceAll('_', ' ')}`,
+        entries: recordedFields({
+          'Subject': subject,
+          'Status': status.replaceAll('_', ' '),
+          'Revision': task.revision,
+          'Owner': recordedText(task.ownerName),
+          'Owner session ID': recordedText(task.ownerId),
+          'Description': recordedText(task.description),
+          'Blocked by': recordedList(task.blockedBy),
+          'Write scopes': recordedList(task.writeScopes),
+          'Task ID': recordedText(task.id),
+          'Team ID': recordedText(data.teamId),
+        }),
+      };
+    }
+    case 'action-cards/decision':
+    case 'plugin:action-cards/decision': {
+      const legacy = type.startsWith('plugin:');
+      if (legacy && ignorable !== true) return null;
+      const id = recordedText(legacy ? data.callId : data.cardId);
+      const action = recordedText(data.action);
+      const phase = recordedText(data.phase);
+      if (!id || !action || !phase) return null;
+      return {
+        title: 'Action card decision',
+        preview: `${action} · ${phase}`,
+        entries: recordedFields({ 'Action': action, 'Phase': phase, [legacy ? 'Proposal call ID' : 'Card ID']: id }),
+      };
+    }
+    default:
+      return null;
+  }
+}
+
 let markdownRenderer = null;
 function renderMarkdownToHtml(text) {
   if (!markdownRenderer) {
@@ -117,11 +255,21 @@ function commonDetail(event, locale) {
   };
 }
 
-function visibleTextFromContent(content) {
+function visibleTextBlocks(content) {
   return (Array.isArray(content) ? content : [])
     .filter((block) => block && block.type === 'text' && typeof block.text === 'string')
-    .map((block) => block.text)
-    .join('');
+    .map((block) => block.text);
+}
+
+function visibleTextFromContent(content, separator = '') {
+  return visibleTextBlocks(content).join(separator);
+}
+
+function sectionedPromptMarkdown(content) {
+  // Each persisted contribution stands on its own, including its Markdown syntax.
+  const blocks = visibleTextBlocks(content);
+  const html = blocks.map(renderMarkdownToHtml).join('');
+  return html ? withMarkdownSource({ purpose: 'content', type: 'markdown', html }, blocks.join('\n\n')) : null;
 }
 
 function reasoningTextFromContent(content) {
@@ -919,12 +1067,65 @@ function appendInboxProvenanceDetail(detail, event, session) {
   return detail;
 }
 
-function detailForInboxMessage(event, session, parsedByOrdinal) {
+function detailForInboxMessage(event, session, parsedByOrdinal, locale) {
   return appendInboxProvenanceDetail(
-    detailForProtocolEvent(event, session, parsedByOrdinal),
+    detailForProtocolEvent(event, session, parsedByOrdinal, locale),
     event,
     session,
   );
+}
+
+function subagentLinkSection(title, purpose, fields, link, locale) {
+  return i18n.localizeSection({
+    type: 'collaboration', purpose, title, fields, statuses: [],
+    targets: link ? [link.label] : [],
+    ...(link ? { targetLinks: [link] } : {}),
+  }, locale);
+}
+
+function detailForSubagentCatalog(event, index, session, locale, indexRevision) {
+  const detail = commonDetail(event, locale);
+  const catalog = event.subagentCatalog;
+  const { childId, childCreatedAt, name, mode, label, version } = catalog;
+  const link = subagentSessionLink(index, session, childId, { catalog, requireChild: true, indexRevision });
+  detail.timelineSections.push(subagentLinkSection('Subagent catalog', 'context', [
+    ...(name ? [{ key: 'Agent name', value: name }] : []),
+    { key: 'Mode', value: mode },
+    ...(label ? [{ key: 'Label', value: label }] : []),
+  ], link, locale));
+  if (link) detail.inspectorSections.push(subagentLinkSection('Subagent catalog', 'traceability', [], link, locale));
+  detail.inspectorSections.push(i18n.localizeSection(sectionKv([
+    { key: 'Child session ID', value: childId },
+    { key: 'Child creation time (ms)', value: childCreatedAt },
+    { key: 'Catalog version', value: version },
+  ], 'traceability', 'Subagent catalog provenance'), locale));
+  return detail;
+}
+
+function detailForSubagentMessage(event, index, session, parsedByOrdinal, locale, indexRevision) {
+  const detail = commonDetail(event, locale);
+  const { kind, form, senderSessionId, stopReason } = event.subagentMessage;
+  const catalog = catalogForSender(session, senderSessionId, event.sourceLocator?.seq);
+  const link = subagentSessionLink(index, session, senderSessionId, {
+    catalog, requireChild: kind === 'subagent-settled', indexRevision,
+  });
+  const fields = [
+    ...(catalog?.name ? [{ key: 'Agent name', value: catalog.name }] : []),
+    ...(stopReason ? [{ key: 'Execution stop reason', value: stopReason }] : []),
+  ];
+  if (fields.length || link) {
+    detail.timelineSections.push(subagentLinkSection(event.label, 'context', fields, link, locale));
+    detail.inspectorSections.push(subagentLinkSection(event.label, 'traceability', fields, link, locale));
+  }
+  const record = parsedEventsForRawIds(session, parsedByOrdinal, [event.rawRefs[0]?.rawId])[0];
+  const text = sectionMarkdown(visibleTextFromContent(record?.data?.content, '\n\n') || event.preview, 'content');
+  if (text) detail.timelineSections.push(text);
+  detail.inspectorSections.push(i18n.localizeSection(sectionKv([
+    { key: 'Sender session ID', value: senderSessionId },
+    { key: 'Source kind', value: kind },
+    { key: 'Context form', value: form },
+  ], 'traceability', 'Context message evidence'), locale));
+  return appendInboxProvenanceDetail(detail, event, session);
 }
 
 function detailForInboxSplice(event) {
@@ -1345,10 +1546,38 @@ function detailForPlanModeState(event) {
   return detail;
 }
 
-function detailForProtocolEvent(event, session, parsedByOrdinal) {
-  const detail = commonDetail(event, i18n.DEFAULT_LOCALE);
+function detailForSideForkRecord(index, event, session, parsedByOrdinal, locale) {
+  const detail = commonDetail(event, locale);
+  const source = parsedEventsForRawIds(session, parsedByOrdinal, [event.rawRefs[0].rawId])[0];
+  const data = source?.data;
+  if (source?.ignorable === true && data && Object.keys(data).length === 3 && data.sourceId === session.sourceSessionId
+      && typeof data.childId === 'string' && data.childId.trim()
+      && Number.isSafeInteger(data.childCreatedAt) && data.childCreatedAt >= 0) {
+    const child = index.sessionsById?.get(`${SOURCE_KIND}:${data.childId}`);
+    if (child?.primarySessionMetaKind === 'side' && child.parentSessionId === session.id
+        && Date.parse(child.startedAt) === data.childCreatedAt) {
+      detail.timelineSections.push(i18n.localizeSection(sectionKv([
+        { key: 'Source session ID', value: data.sourceId },
+        { key: 'Side conversation ID', value: data.childId },
+        { key: 'Side conversation created at', value: child.startedAt },
+      ], 'context', 'Side conversation fork record'), locale));
+      return detail;
+    }
+  }
+  detail.timelineSections.push(i18n.localizeSection(sectionNotice('Side conversation fork record', 'content'), locale));
+  return detail;
+}
+
+function detailForProtocolEvent(event, session, parsedByOrdinal, locale) {
+  const detail = commonDetail(event, locale);
   const sourceEvent = parsedEventsForRawIds(session, parsedByOrdinal, [event.rawRefs?.[0]?.rawId])[0];
   const data = sourceEvent?.data || {};
+  const facts = deepSeekProtocolFacts(event.subtype, data, sourceEvent?.ignorable);
+  if (facts) {
+    const section = i18n.localizeSection(sectionKv(facts.entries, 'context', facts.title), locale);
+    if (facts.sectionEntries) section.entries.push(...facts.sectionEntries);
+    detail.timelineSections.push(section);
+  }
   if (event.subtype === 'request/header') {
     const config = data.header?.config || {};
     detail.timelineSections.push(sectionKv([
@@ -1380,17 +1609,35 @@ function detailForProtocolEvent(event, session, parsedByOrdinal) {
   } else if (event.subtype === 'system/message' || event.subtype === 'developer/message'
       || event.subtype === 'user/message') {
     const message = event.subtype === 'user/message' ? data : data.message;
-    const text = sectionMarkdown(visibleTextFromContent(message?.content), 'content', '');
-    detail.timelineSections.push(text || sectionNotice('This context message contains no visible text.', 'content'));
-    detail.inspectorSections.push(sectionKv([
+    const continuation = deepSeekContinuationTitle(message?.source);
+    const namedContinuation = event.subtype === 'user/message' && continuation && event.label === continuation;
+    const sectionedPrompt = event.subtype === 'system/message' && message?.source?.kind === 'system-prompt'
+      && Array.isArray(message.source.sections);
+    const text = sectionedPrompt
+      ? sectionedPromptMarkdown(message.content)
+      : sectionMarkdown(visibleTextFromContent(message?.content), 'content');
+    if (namedContinuation) {
+      detail.timelineSections.push(i18n.localizeSection(sectionNotice(message.source.kind === 'retry'
+        ? 'The user requested another attempt at this session.'
+        : 'The Harness requested continuation after the host restarted.', 'context'), locale));
+    }
+    if (text || !namedContinuation) {
+      detail.timelineSections.push(text || sectionNotice('This context message contains no visible text.', 'content'));
+    }
+    const context = sectionKv([
       { key: 'Message ID', value: message?.id },
       { key: 'Role', value: message?.role },
       { key: 'Source kind', value: message?.source?.kind },
       ...(message?.source?.form ? [{ key: 'Context form', value: message.source.form }] : []),
       ...(message?.source?.summary ? [{ key: 'Source summary', value: message.source.summary }] : []),
+      ...(namedContinuation ? recordedFields({
+        'Request ID': recordedText(message.source.rpcId),
+        'Client time zone': recordedText(message.source.clientTimeZone),
+      }) : []),
       ...(sourceEvent?.surfaceOp ? [{ key: 'Surface operation', value: typeof sourceEvent.surfaceOp === 'string' ? sourceEvent.surfaceOp : JSON.stringify(sourceEvent.surfaceOp) }] : []),
       ...(Number.isSafeInteger(data.headerSeq) ? [{ key: 'Tool header seq', value: data.headerSeq }] : []),
-    ], 'traceability', 'Context message evidence'));
+    ], 'traceability', 'Context message evidence');
+    detail.inspectorSections.push(namedContinuation ? i18n.localizeSection(context, locale) : context);
   } else if (event.subtype === 'tool/result') {
     detail.timelineSections.push(sectionMarkdown(toolResultTextFromEvent(sourceEvent), 'result', 'Tool result')
       || sectionNotice(event.preview, 'result'));
@@ -1478,7 +1725,7 @@ function detailForProtocolEvent(event, session, parsedByOrdinal) {
       'traceability',
       'Uncorrelated prune provenance',
     ));
-  } else {
+  } else if (!facts) {
     const notice = sectionNotice(event.preview || i18n.humanize(event.subtype || event.kind), 'content', '');
     if (notice) detail.timelineSections.push(notice);
     if (event.subtype === 'unknown_event') {
@@ -1504,7 +1751,7 @@ function buildLogicalDetail(event, session, parsedByOrdinal, locale = i18n.DEFAU
     return detailForCodeDispatch(event, session, parsedByOrdinal, dispatchTopology, locale);
   }
   if (event.inboxProvenance) {
-    return detailForInboxMessage(event, session, parsedByOrdinal);
+    return detailForInboxMessage(event, session, parsedByOrdinal, locale);
   }
   if (event.layer === 'protocol' && event.inboxSplice) {
     return detailForInboxSplice(event);
@@ -1545,7 +1792,7 @@ function buildLogicalDetail(event, session, parsedByOrdinal, locale = i18n.DEFAU
   if (event.kind === 'command' || event.kind === 'other_tool_call') {
     return detailForToolOperation(event, session, parsedByOrdinal, locale);
   }
-  return detailForProtocolEvent(event, session, parsedByOrdinal);
+  return detailForProtocolEvent(event, session, parsedByOrdinal, locale);
 }
 
 function rawDetailFor(raw, parsed, session, parsedByOrdinal, locale) {
@@ -1633,11 +1880,20 @@ async function buildDeepSeekEventDetail(index, session, eventId, layer, options 
   ));
   if (!event) return null;
   const parsedByOrdinal = await parsedRecordsForSession(index, session, options.signal);
+  if (event.subagentCatalog) return detailForSubagentCatalog(event, index, session, locale, options.indexRevision);
+  if (event.subagentMessage) {
+    return detailForSubagentMessage(event, index, session, parsedByOrdinal, locale, options.indexRevision);
+  }
+  if (event.subtype === 'plugin:client-ui-sidechat/forked') {
+    return detailForSideForkRecord(index, event, session, parsedByOrdinal, locale);
+  }
   return buildLogicalDetail(event, session, parsedByOrdinal, locale);
 }
 
 module.exports = {
   buildDeepSeekEventDetail,
+  deepSeekContinuationTitle,
+  deepSeekProtocolFacts,
   sectionCode,
   sectionKv,
   sectionMarkdown,

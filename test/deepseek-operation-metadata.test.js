@@ -167,6 +167,41 @@ test('unknown operation metadata has bounded fallback while physical Raw stays e
   await data.exactRaw();
 });
 
+test('stopped native apply_patch reports an incomplete commit in direct and PTC results', async t => {
+  // DSH 0.2.2-rc.5 and 0.2.3-alpha.4 fs/tool-fs/src/apply-patch-output.ts.
+  const args = { input: '*** Begin Patch\n*** End Patch' };
+  const stopped = { stopped: true, diffs: [{ path: 'example.txt', oldText: 'before', newText: 'after' }] };
+  const rejected = result('rejected', stopped);
+  rejected.data.message.isError = true;
+  const unknown = result('unknown', stopped);
+  unknown.data.message.isError = true;
+  unknown.data.error = { name: 'ToolOutcomeUnknownError', code: 'TOOL_OUTCOME_UNKNOWN' };
+  const records = [
+    call('outer', 'run_code', { code: 'return 1' }),
+    call('direct-patch', 'apply_patch', args), result('direct-patch', stopped),
+    ...nested('nested-patch', 'apply_patch', args, stopped),
+    ...nested('legacy-patch', 'apply_patch', args),
+    call('completed', 'apply_patch', args), result('completed', { stopped: false, diffs: [] }),
+    call('invalid-meta', 'apply_patch', args), result('invalid-meta', { stopped: 'true', diffs: [] }),
+    call('other', 'other_patch', args), result('other', stopped),
+    call('rejected', 'apply_patch', args), rejected,
+    call('unknown', 'apply_patch', args), unknown,
+    call('duplicate-call', 'apply_patch', args), call('duplicate-call', 'apply_patch', args), result('duplicate-call', stopped),
+    call('duplicate-result', 'apply_patch', args), result('duplicate-result', stopped), result('duplicate-result', stopped),
+    result('outer'),
+  ];
+  const data = await fixture(t, records, true);
+  const statusOf = id => data.session.logicalEvents.find(event => event.id.endsWith(`:${id}`))?.status;
+  for (const id of ['direct-patch', 'nested-patch', 'unknown']) assert.equal(statusOf(id), 'incomplete');
+  for (const id of ['legacy-patch', 'completed', 'invalid-meta', 'other']) assert.equal(statusOf(id), 'success');
+  assert.equal(statusOf('rejected'), 'failed');
+  assert.equal(statusOf('duplicate-call'), 'success');
+  assert.equal(statusOf('duplicate-result'), 'success');
+  assert.deepEqual(fallback(await data.detail('direct-patch')).value, stopped);
+  assert.deepEqual(fallback(await data.detail('nested-patch')).value, stopped);
+  await data.exactRaw();
+});
+
 test('duplicate call/result identities and ambiguous PTC metadata are not attributed to an operation', async t => {
   const records = [
     call('duplicate-call', 'bash', { command: 'pwd' }), call('duplicate-call', 'bash', { command: 'pwd' }),

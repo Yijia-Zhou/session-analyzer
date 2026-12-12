@@ -23,7 +23,12 @@ const { codeModePresentationContextMap } = require('./shared/code-mode-presentat
 const storage = require('./deepseek-harness-storage');
 const { projectSearchJson } = require('./search-json');
 const { embeddedStreamFacts } = require('./deepseek-harness-stream');
-const { buildDeepSeekEventDetail } = require('./deepseek-harness-detail');
+const { readSubagentCatalog, readSubagentMessage } = require('./deepseek-subagents');
+const {
+  buildDeepSeekEventDetail,
+  deepSeekProtocolFacts,
+  deepSeekContinuationTitle,
+} = require('./deepseek-harness-detail');
 const { createEmptyMaterializedPresentationIndexes } = require('./canonical-contract');
 const { observeMaterializationPhase } = require('./materialization-observer');
 
@@ -58,11 +63,13 @@ const DSH_FORK_SEGMENTS = Object.freeze([
 
 
 // Union of the accepted v0 (b150a551…, 0.1.1-rc.2) and v4
-// (477b4f42…, 0.1.7-rc.2) packages/core/session/src/known-event-types.ts.
+// (477b4f42…, 0.1.7-rc.2) types, with later format-4 records through
+// da0d9842… (0.2.3-alpha.4), including the RC Action Cards plugin record.
 // Known-but-unmodeled types
 // stay explicit Protocol fallback; anything outside this set is an unknown
 // plugin/third-party event and must never be silently dropped.
 const KNOWN_DS_EVENT_TYPES = new Set([
+  'action-cards/decision',
   'agent-preset/selected',
   'agent/inbox/spliced',
   'approval/asked',
@@ -94,6 +101,8 @@ const KNOWN_DS_EVENT_TYPES = new Set([
   'llm/retry-started',
   'permission/preset',
   'plan/mode',
+  'plugin:action-cards/decision',
+  'plugin:client-ui-sidechat/forked',
   'request/context',
   'request/header',
   'sandbox/mode',
@@ -110,6 +119,7 @@ const KNOWN_DS_EVENT_TYPES = new Set([
   'team/member',
   'team/message/delivered',
   'team/message/queued',
+  'team/mode',
   'team/task',
   'todo/write',
   'tool-workflow/agent-end',
@@ -127,6 +137,7 @@ const KNOWN_DS_EVENT_TYPES = new Set([
   'user/message',
   'web/deepseek-search-llm-request',
   'working-directory/change',
+  'workspace-root/change',
   'workspace/changes',
 ]);
 
@@ -400,12 +411,14 @@ function assistantAttemptPreview(stream) {
   return facts?.text.trim() || facts?.reasoning || '';
 }
 
-function protocolPreview(type, data) {
+function protocolPreview(type, data, ignorable) {
   const value = data && typeof data === 'object' ? data : {};
   switch (type) {
     case 'assistant/attempt':
       return truncatePreview(assistantAttemptPreview(value.stream) || 'Uncommitted assistant attempt');
     case 'system/message':
+      return truncatePreview(deepSeekProtocolFacts(type, value)?.preview
+        || visibleText(value.message?.content) || type);
     case 'developer/message':
       return truncatePreview(visibleText(value.message?.content) || type);
     case 'turn/start':
@@ -463,7 +476,7 @@ function protocolPreview(type, data) {
         : chunk.type || type);
     }
     default:
-      return truncatePreview(fullSearchText(value) || type);
+      return truncatePreview(deepSeekProtocolFacts(type, value, ignorable)?.preview || fullSearchText(value) || type);
   }
 }
 
@@ -595,7 +608,7 @@ function makeRawEvent(record, recordOrdinal, sourceFile, sessionId) {
         ? toolArgumentsSearchText((record.data.args || []).join(''))
         : (record.data.texts || []).join(''));
   } else {
-    preview = protocolPreview(recordType, data);
+    preview = protocolPreview(recordType, data, record.ignorable);
     searchText = protocolSearchText(recordType, data);
   }
   const payloadType = recordType;
@@ -744,7 +757,7 @@ function attachCodeModeOperation(event, sessionId, call, resultRaw = null) {
 }
 
 function makeProtocolEvent(sessionId, event, raw, subtype, options = {}) {
-  const preview = options.preview || protocolPreview(event.type, event.data);
+  const preview = options.preview || protocolPreview(event.type, event.data, event.ignorable);
   return makeLogicalEvent({
     id: `${sessionId}:logical:protocol:${event.seq}`,
     timestamp: safeIso(event.time),
@@ -906,9 +919,8 @@ function makeEmptySession(filePath, relFile, header, committedBytes) {
   const sourceParentSessionId = header.parentSession || '';
   const parentSessionId = sourceParentSessionId ? `${SOURCE_KIND}:${sourceParentSessionId}` : '';
   const subagent = header.origin === 'subagent';
-  // `parentSession` is durable lineage, not subagent classification. A normal
-  // fork has the header field without `origin:"subagent"` and keeps its fork
-  // relationship; only the explicit origin classifies a child as a subagent.
+  // Side conversations and historical ordinary forks record their fork source
+  // in the header. Subagent fork lineage requires separate evidence below.
   const forkedFromSessionId = sourceParentSessionId && !subagent ? parentSessionId : '';
   const seedLength = Number.isSafeInteger(header.seedLength) ? header.seedLength : null;
   return {
@@ -925,7 +937,7 @@ function makeEmptySession(filePath, relFile, header, committedBytes) {
     // from the last durable `agent-preset/selected` with the creation-time
     // header preset as fallback. The header remains byte-exact in Raw.
     agentNickname: header.agentPreset || '',
-    primarySessionMetaKind: subagent ? 'subagent' : '',
+    primarySessionMetaKind: header.origin || '',
     derivedRunId: '',
     startedAt: safeIso(header.createdAt),
     updatedAt: safeIso(header.createdAt),
@@ -1565,6 +1577,11 @@ function finalizeSession(session, repoRoot, repairOnlyTurnIds = new Set(), proje
   return session;
 }
 
+function isStoppedNativePatch(name, args, metadata) {
+  return name === 'apply_patch' && typeof args?.input === 'string'
+    && metadata?.stopped === true && Array.isArray(metadata.diffs);
+}
+
 function addPendingToolResult(session, call, resultRaw, resultEvent) {
   const resultText = toolResultText(resultEvent);
   const failed = toolResultIsError(resultEvent);
@@ -1576,9 +1593,12 @@ function addPendingToolResult(session, call, resultRaw, resultEvent) {
     : (normalizedName === 'run_code' ? 'code_mode_operation' : 'other_tool_call');
   const command = commandTextForTool(call.name, call.arguments);
   const args = parseToolArguments(call.arguments);
-  const shellResult = resultEvent.data?.message?.role === 'tool'
+  const nativeResult = resultEvent.data?.message?.role === 'tool';
+  const shellResult = nativeResult
     ? deepSeekShellResult(call.name, args, resultEvent.data.message.content, failed) : null;
-  const status = outcomeUnknown ? 'incomplete' : (failed ? 'failed' : shellResult?.status || 'success');
+  const shortHandoff = shellResult?.shortHandoff === true;
+  const shellStatus = shortHandoff ? '' : shellResult?.status;
+  const status = outcomeUnknown ? 'incomplete' : (failed ? 'failed' : shellStatus || 'success');
   const codeDescription = normalizedName === 'run_code' && typeof args?.description === 'string'
     ? args.description
     : '';
@@ -1613,7 +1633,7 @@ function addPendingToolResult(session, call, resultRaw, resultEvent) {
     attachCodeModeOperation(logical, session.id, call, resultRaw);
   }
   session.logicalEvents.push(logical);
-  return logical;
+  return { logical, shortHandoff };
 }
 
 function makeIncompleteToolEvent(session, call) {
@@ -1836,14 +1856,19 @@ function dispatchResultText(data) {
   return fullSearchText(data?.content || []);
 }
 
-function makeCodeDispatchEvent(session, node, outerCall) {
+function makeCodeDispatchEvent(session, node, outerCall, formatVersion) {
   const start = node.start;
   const settled = node.settled;
   const facts = node.facts;
   const resultText = settled ? dispatchResultText(settled.event.data) : '';
   const failed = settled?.event?.data?.isError === true;
-  const shellResult = settled ? deepSeekShellResult(facts.name, typeof facts.arguments === 'string' ? parseToolArguments(facts.arguments) : facts.arguments, settled.event.data.content, failed) : null;
-  const status = settled ? (failed ? 'failed' : shellResult?.status || 'success') : 'incomplete';
+  const args = typeof facts.arguments === 'string' ? parseToolArguments(facts.arguments) : facts.arguments;
+  const shellResult = settled ? deepSeekShellResult(facts.name, args, settled.event.data.content, failed) : null;
+  const nativeSettlement = formatVersion === 4 && settled?.event.type === 'tool/ptc-dispatch';
+  const shellStatus = shellResult?.shortHandoff && !nativeSettlement ? '' : shellResult?.status;
+  const patchStopped = nativeSettlement
+    && isStoppedNativePatch(facts.name, args, settled.event.data.meta);
+  const status = settled ? (failed ? 'failed' : shellStatus || (patchStopped ? 'incomplete' : 'success')) : 'incomplete';
   const kind = isShellTool(facts.name) ? 'command' : 'other_tool_call';
   const rawRows = [start, settled]
     .filter(Boolean)
@@ -1877,7 +1902,7 @@ function makeCodeDispatchEvent(session, node, outerCall) {
   return logical;
 }
 
-function projectCodeDispatches(session, rows, toolCallsById) {
+function projectCodeDispatches(session, rows, toolCallsById, formatVersion) {
   if (!rows.length) return;
   const rowsBySubCall = new Map();
   const invalidRows = [];
@@ -1974,7 +1999,7 @@ function projectCodeDispatches(session, rows, toolCallsById) {
     .sort((left, right) => left.anchorSeq - right.anchorSeq);
   for (const node of validNodes) {
     const outerCall = toolCallsById.get(node.facts.rootCallId);
-    session.logicalEvents.push(makeCodeDispatchEvent(session, node, outerCall));
+    session.logicalEvents.push(makeCodeDispatchEvent(session, node, outerCall, formatVersion));
   }
 
   const outerEvents = new Map(session.logicalEvents
@@ -2871,7 +2896,7 @@ function inheritedContextForSession(session, boundary, inheritedEvents, inherite
     preview: event.preview,
   }));
   return {
-    sourceSessionId: session.parentSessionId || `${SOURCE_KIND}:${session._sourceParentSessionId}`,
+    sourceSessionId: session.parentSessionId,
     seedLength: boundary,
     seedBoundarySeq: boundary,
     rawRecordCount: inheritedRaws.length,
@@ -2960,6 +2985,14 @@ function chooseDeepSeekTitle(session, boundary) {
 
 function applyDeepSeekLineage(session) {
   const descriptor = session._subagentDescriptor;
+  if (session.primarySessionMetaKind === 'side') {
+    session.derivedRelationship = {
+      kind: 'side',
+      ownerSessionId: session.parentSessionId,
+      sourceParentSessionId: session._sourceParentSessionId,
+    };
+    return;
+  }
   if (session.primarySessionMetaKind === 'subagent') {
     const forked = descriptor?.provider === 'fork' || session._seedLength !== null;
     if (forked && session.parentSessionId) session.forkedFromSessionId = session.parentSessionId;
@@ -3071,6 +3104,7 @@ async function reconstructSessionArtifact(
   const pruneRows = [];
   const replacementToolResultRows = [];
   const originalToolResultsBySeq = new Map();
+  const nativeAppendResultsByCall = new Map();
   const pendingCompactions = new Map();
   let pendingPartialEvent = null;
   let effectiveRequestProvider = '';
@@ -3229,6 +3263,7 @@ async function reconstructSessionArtifact(
         role: 'system', preview: protocolPreview(event.type, data), searchText: protocolSearchText(event.type, data),
       }));
     } else if (event.type === 'user/message') {
+      const subagentMessage = header.version === 4 ? readSubagentMessage(event) : null;
       if (data.source?.kind === 'goal') {
         goalRows.push({ event, raw });
       } else if (isReplaceSurfaceOp(event.surfaceOp)) {
@@ -3270,13 +3305,25 @@ async function reconstructSessionArtifact(
           role: 'system',
           preview: truncatePreview(visibleText(data.content) || 'Surface replacement user message'),
         }));
+      } else if (subagentMessage) {
+        const label = subagentMessage.kind === 'subagent-settled' ? 'Background subagent settled' : 'Agent message';
+        const logical = makeProtocolEvent(session.id, event, raw, 'user/message', {
+          label,
+          role: 'system',
+          preview: subagentMessage.summary || truncatePreview(visibleText(data.content) || label),
+        });
+        logical.subagentMessage = subagentMessage;
+        attachInboxProvenance(logical, event, inboxReplay);
+        session.logicalEvents.push(logical);
       } else {
         const plugin = typeof data.source?.plugin === 'string' ? data.source.plugin
           : (header.version === 4 ? safeString(data.source?.kind) : '');
+        const continuationTitle = header.version === 4 && event.surfaceOp === 'append' && data.role === 'user'
+          ? deepSeekContinuationTitle(data.source) : '';
         const logical = makeProtocolEvent(session.id, event, raw, 'user/message', {
-          label: plugin || 'Runtime context',
+          label: continuationTitle || plugin || 'Runtime context',
           role: 'system',
-          preview: truncatePreview(visibleText(data.content) || 'Runtime context'),
+          preview: truncatePreview(visibleText(data.content) || continuationTitle || 'Runtime context'),
         });
         attachInboxProvenance(logical, event, inboxReplay);
         session.logicalEvents.push(logical);
@@ -3312,6 +3359,10 @@ async function reconstructSessionArtifact(
       }
       const callId = toolResultCallId(event);
       const pending = pendingToolCalls.get(callId);
+      if (header.version === 4 && event.surfaceOp === 'append' && event.seq >= childOwnedStartSeq) {
+        const count = nativeAppendResultsByCall.get(callId) || 0;
+        nativeAppendResultsByCall.set(callId, count + 1);
+      }
       // Fork repair writes child-owned closers for inherited open calls. Keep
       // that result as its own evidence instead of joining across ownership.
       // A requested call that never started is not an executed operation.
@@ -3331,12 +3382,13 @@ async function reconstructSessionArtifact(
       }
       if (pending) {
         pendingToolCalls.delete(callId);
-        const logical = addPendingToolResult(session, pending, raw, event);
+        const { logical, shortHandoff } = addPendingToolResult(session, pending, raw, event);
         originalToolResultsBySeq.set(event.seq, {
           event,
           raw,
           logical,
           call: pending,
+          shortHandoff,
         });
       } else {
         const failed = toolResultIsError(event);
@@ -3441,6 +3493,15 @@ async function reconstructSessionArtifact(
           severity: 'warning',
         }));
       }
+    } else if (header.version === 4 && event.type === 'subagent/catalog') {
+      const catalog = readSubagentCatalog(data);
+      const logical = makeProtocolEvent(session.id, event, raw, event.type, {
+        label: 'Subagent catalog',
+        role: 'system',
+        ...(catalog ? { preview: `${catalog.name || catalog.childId} · ${catalog.mode}${catalog.label ? ` · ${catalog.label}` : ''}` } : {}),
+      });
+      if (catalog) logical.subagentCatalog = catalog;
+      session.logicalEvents.push(logical);
     } else if (event.type === 'subagent/descriptor') {
       const descriptor = parseSubagentDescriptorData(data);
       if (descriptor) session._subagentDescriptor = descriptor;
@@ -3534,7 +3595,7 @@ async function reconstructSessionArtifact(
       const knownUnmodeled = KNOWN_DS_EVENT_TYPES.has(event.type);
       const subtype = knownUnmodeled ? event.type : 'unknown_event';
       session.logicalEvents.push(makeProtocolEvent(session.id, event, raw, subtype, {
-        label: knownUnmodeled ? i18n.humanize(event.type) : `Unknown event type: ${event.type}`,
+        label: knownUnmodeled ? i18n.eventKindLabel(event.type) : `Unknown event type: ${event.type}`,
         preview: knownUnmodeled ? undefined : truncatePreview(`Unknown DeepSeek event type ${event.type}`),
         severity: knownUnmodeled ? 'normal' : 'warning',
       }));
@@ -3548,6 +3609,18 @@ async function reconstructSessionArtifact(
   for (const pending of pendingCompactions.values()) {
     flushPendingCompaction(pending);
   }
+  // A later duplicate invalidates ownership even if replay could pair the first result.
+  for (const { call, event, logical, shortHandoff } of originalToolResultsBySeq.values()) {
+    throwIfAborted(signal);
+    if (header.version !== 4 || event.surfaceOp !== 'append' || call.eventSeq < childOwnedStartSeq
+        || logical.status !== 'success' || toolCallsById.get(call.callId) !== call
+        || nativeAppendResultsByCall.get(call.callId) !== 1) continue;
+    if (shortHandoff || (call.name === 'apply_patch'
+        && isStoppedNativePatch(call.name, parseToolArguments(call.arguments), event.data.meta))) {
+      logical.status = 'incomplete';
+      logical.severity = 'warning';
+    }
+  }
   applyDeepSeekLineage(session);
   const seedBoundary = resolveSeedBoundary(session, expectedSeq);
   // Only calls that belong to the child continuation may become child-owned
@@ -3557,7 +3630,7 @@ async function reconstructSessionArtifact(
       makeIncompleteToolEvent(session, call);
     }
   }
-  projectCodeDispatches(session, codeDispatchRows, toolCallsById);
+  projectCodeDispatches(session, codeDispatchRows, toolCallsById, header.version);
   projectWorkflowRuns(session, workflowRows);
   projectRetryLifecycles(session, retryRows);
   projectGoalState(session, goalRows);

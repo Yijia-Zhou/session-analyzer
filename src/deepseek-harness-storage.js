@@ -317,7 +317,8 @@ function parseHeaderLine(text, expectedVersion) {
       && (!Number.isSafeInteger(parsed.seedLength) || parsed.seedLength < 0 || Object.is(parsed.seedLength, -0))) {
     throw storageError('corrupt session log: header seedLength is invalid');
   }
-  if (Object.hasOwn(parsed, 'origin') && parsed.origin !== 'subagent') {
+  if (Object.hasOwn(parsed, 'origin') && parsed.origin !== 'subagent'
+      && !(parsed.version === 4 && parsed.origin === 'side')) {
     throw storageError('corrupt session log: header origin is invalid');
   }
   if (Object.hasOwn(parsed, 'agentPreset')
@@ -337,7 +338,7 @@ function parseHeaderLine(text, expectedVersion) {
     ...(typeof parsed.parentSession === 'string' ? { parentSession: parsed.parentSession } : {}),
     ...(Number.isSafeInteger(parsed.seedLength) ? { seedLength: parsed.seedLength } : {}),
     ...(parsed.version === 4 ? { isSeeded: parsed.isSeeded } : {}),
-    ...(parsed.origin === 'subagent' ? { origin: parsed.origin } : {}),
+    ...(Object.hasOwn(parsed, 'origin') ? { origin: parsed.origin } : {}),
     delegationDepth: parsed.delegationDepth,
     ...(typeof parsed.agentPreset === 'string' ? { agentPreset: parsed.agentPreset } : {}),
   };
