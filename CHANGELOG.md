@@ -4,6 +4,10 @@
 
 ### English
 
+- Show Claude Code questions with their choices and recorded answers, preserve additional result text, label stopped background commands, leave unknown tool durations blank, clean up multi-block text output, and deduplicate file-history paths when the recorded directory confirms the same file.
+
+- Show Claude PowerShell calls as commands and recover reported shell exit codes from corroborated error results. Use conversation records for tool pairing so request mirrors cannot hide a recorded result.
+
 - Default history responses to `compact` JSON with context-bound short handles and keep explicit `full` available. Export durable `evidenceRef` values from compact reads and align the packaged English Skill with the recommended workflow.
 
 - Keep ordinary history reads in `content` mode and offer `--mode auto` as an opt-in. Add ordinary CLI flags for existing around-hit reads and support UTF-8 JSON input from a file or piped stdin with `--input-file`.
@@ -29,6 +33,10 @@
 - Skip browser CI for narrowly classified documentation-only pull requests while retaining Node and package checks; execute publish-workflow release checks once through the guarded directory dry-run.
 
 ### 中文
+
+- 展示 Claude Code 提问的选项和已记录回答，保留结果中的附加内容，标明已停止的后台命令，留空未记录的工具耗时，清理多 block 结果中的类型标记，并在记录的目录能够确认同一文件时合并重复路径。
+
+- 将 Claude PowerShell 调用显示为命令，根据相互印证的错误结果显示已报告的退出码。工具配对使用会话记录，保留可能被请求镜像掩盖的已记录结果。
 
 - 历史检索默认返回 `compact` JSON 和绑定上下文的短句柄，保留显式 `full`。compact 读取导出持久 `evidenceRef`，随包英文 Skill 与推荐调用流程同步。
 

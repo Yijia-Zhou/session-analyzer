@@ -36,6 +36,107 @@ function project(records) {
     protocols: session.logicalEvents.filter(e => e.layer === 'protocol') };
 }
 
+function shellLaunch({ id = 'call', task = 'synthetic-shell', name = 'Bash', timed = false } = {}) {
+  return [
+    { type: 'assistant', uuid: `${id}-launch`, message: { content: [{
+      type: 'tool_use', id, name, input: { command: `synthetic ${id}`, run_in_background: !timed },
+    }] } },
+    { type: 'user', sourceToolAssistantUUID: `${id}-launch`, message: { content: [{
+      type: 'tool_result', tool_use_id: id, content: 'Background task started',
+    }] }, toolUseResult: { backgroundTaskId: task, ...(timed ? { timedOutAfterMs: 1000 } : {}) } },
+  ];
+}
+
+function shellStop({ id = 'stop', task = 'synthetic-shell', receipt = {}, fields = {}, input, format = 'text' } = {}) {
+  const message = `Successfully stopped task: ${task} (synthetic call)`;
+  const toolUseResult = { message, task_id: task, task_type: 'local_bash', command: 'synthetic call', ...receipt };
+  const content = format === 'json' ? JSON.stringify(toolUseResult) : message;
+  return [
+    { type: 'assistant', uuid: `${id}-assistant`, message: { content: [{
+      type: 'tool_use', id, name: 'TaskStop', input: input || { task_id: task },
+    }] } },
+    { type: 'user', sourceToolAssistantUUID: `${id}-assistant`, message: { content: [{
+      type: 'tool_result', tool_use_id: id, content, ...fields,
+    }] }, toolUseResult },
+  ];
+}
+
+test('exact TaskStop receipt marks a background shell stopped with its own Raw References', () => {
+  for (const [options, stopOptions] of [
+    [{}, {}],
+    [{ name: 'PowerShell', timed: true }, { format: 'json' }],
+    [{}, { input: { shell_id: 'synthetic-shell' } }],
+  ]) {
+    const { session, event } = project([...shellLaunch(options), ...shellStop(stopOptions)]);
+    assert.equal(event.kind, 'command');
+    assert.equal(event.status, 'incomplete');
+    assert.equal(event.label, 'Stopped background command');
+    assert.equal(event.lifecycle.phase, 'terminal');
+    assert.equal(event.lifecycle.timedOutAfterMs, options.timed ? 1000 : null);
+    assert.equal(event.lifecycle.terminal.status, 'stopped');
+    assert.equal(event.outputStats.exitCode, null);
+    assert.equal(event.outputStats.durationMs, null);
+    assert.equal(event.rawRefs.length, 2);
+    const stop = session.logicalEvents.find((item) => item.callId === 'stop');
+    assert.equal(stop.status, 'success');
+    assert.equal(stop.rawRefs.length, 2);
+    for (const [locale, title] of [['en', 'Stopped'], ['zh-CN', '已停止']]) {
+      const detail = buildClaudeEventDetail(session, event.id, 'main', { locale });
+      for (const [sections, purpose] of [[detail.timelineSections, 'result'], [detail.inspectorSections, 'content']]) {
+        const notice = sections.find((section) => section.type === 'notice' && section.purpose === purpose);
+        assert.deepEqual([notice.title, notice.level], [title, 'warning']);
+      }
+    }
+  }
+});
+
+test('ambiguous, failed and non-causal TaskStop receipts keep the shell in progress', () => {
+  const launch = shellLaunch();
+  const stop = shellStop();
+  const mismatchedOwner = structuredClone(stop);
+  mismatchedOwner[1].sourceToolAssistantUUID = 'unrelated';
+  const untrusted = structuredClone(stop);
+  untrusted[1].type = 'api-request-blob';
+  const cases = [
+    [...launch, ...shellStop({ receipt: { command: 'other command' } })],
+    [...launch, ...shellStop({ receipt: { task_id: 'other-task' } })],
+    [...launch, ...shellStop({ receipt: { task_type: 'local_agent' } })],
+    [...launch, ...shellStop({ receipt: { message: 'Stopped' } })],
+    [...launch, ...shellStop({ fields: { is_error: true } })],
+    [...launch, ...shellStop({ fields: { content: 'No running task found' } })],
+    [...launch, ...shellStop({ input: { task_id: 'synthetic-shell', shell_id: 'other' } })],
+    [...launch, ...mismatchedOwner],
+    [...launch, ...untrusted],
+    [...stop, ...launch],
+    [launch[0], stop[0], launch[1], stop[1]],
+    [...launch, ...stop, ...shellStop({ id: 'another-stop' })],
+    [...launch, ...shellLaunch({ id: 'another-launch' }), ...stop],
+  ];
+  for (const records of cases) {
+    const { event } = project(records);
+    assert.equal(event.status, 'in_progress');
+    assert.equal(event.lifecycle.terminal, null);
+  }
+});
+
+test('trusted background-command notifications take precedence over TaskStop receipts', () => {
+  for (const [status, expectedStatus, label, notice] of [
+    ['completed', 'success', 'Background command', ['Completion', 'info']],
+    ['failed', 'failed', 'Failed background command', ['Completion', 'error']],
+    ['stopped', 'incomplete', 'Stopped background command', ['Stopped', 'warning']],
+  ]) {
+    const rows = [...shellLaunch(), ...shellStop(), ...notification({ task: 'synthetic-shell', id: 'call', status })];
+    const { session, event } = project(rows);
+    assert.equal(event.status, expectedStatus);
+    assert.equal(event.label, label);
+    assert.equal(event.lifecycle.terminal.summary, 'Synthetic terminal');
+    assert.equal(event.rawRefs.length, 4);
+    const detail = buildClaudeEventDetail(session, event.id);
+    const section = detail.timelineSections.find((item) => item.type === 'notice' && item.purpose === 'result');
+    assert.deepEqual([section.title, section.level], notice);
+  }
+});
+
 test('MCP launch remains in progress; exact trusted success/failure mirrors finish one operation', () => {
   assert.equal(project(pair()).event.status, 'in_progress');
   for (const [status, expected] of [['completed', 'success'], ['failed', 'failed']]) {

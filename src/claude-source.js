@@ -1,8 +1,11 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
-const { sanitizeLogicalDetailValue } = require('./shared/logical-detail-sanitizer');
+const { sameRecordedPath } = require('./shared/fs-path');
+const { DATA_URL_MARKER, sanitizeLogicalDetailValue } = require('./shared/logical-detail-sanitizer');
 
 const CLAUDE_SOURCE_KIND = 'claude-code';
 const JSONL_LINE_LOCATOR_TYPE = 'jsonl_line';
@@ -38,6 +41,10 @@ function stringifyValue(value, budget = TEXT_LIMIT) {
   }
 }
 
+function isTextBlock(value) {
+  return value.type === 'text' && typeof value.text === 'string';
+}
+
 function collectText(value, budget = TEXT_LIMIT, key = '') {
   if (budget <= 0 || value == null || OPAQUE_SEARCH_KEYS.has(key) || isOpaqueSearchNode(value)) return '';
   if (typeof value === 'string') return value.slice(0, budget);
@@ -63,7 +70,7 @@ function collectText(value, budget = TEXT_LIMIT, key = '') {
   const parts = [];
   let remaining = budget;
   for (const childKey of keys) {
-    if (childKey === 'signature') continue;
+    if (childKey === 'signature' || (childKey === 'type' && isTextBlock(value))) continue;
     const text = collectText(value[childKey], remaining, childKey);
     if (!text) continue;
     parts.push(text);
@@ -131,7 +138,7 @@ function blockSearchText(block) {
     const preferred = ['text', 'thinking', 'content', 'message', 'stdout', 'stderr', 'error', 'reason', 'description', 'query', 'url'];
     const keys = [...preferred.filter((key) => Object.hasOwn(value, key)),
       ...Object.keys(value).filter((key) => !preferred.includes(key)
-        && !OPAQUE_SEARCH_KEYS.has(key))];
+        && !OPAQUE_SEARCH_KEYS.has(key) && !(key === 'type' && isTextBlock(value)))];
     for (let index = keys.length - 1; index >= 0; index -= 1) pending.push(value[keys[index]]);
   }
   return parts.filter(Boolean).join('\n');
@@ -171,6 +178,46 @@ function claudeRawRef(raw) {
   };
 }
 
+function recordedDuration(...values) {
+  return values.find((value) => typeof value === 'number' && Number.isFinite(value) && value >= 0) ?? null;
+}
+
+// A file-history delta may record a project-relative or differently spelled
+// path. Only its recorded real directory proves that it names the stated file.
+function deltaNamesFile(delta, file) {
+  const directory = delta?.backup?.realParentDir;
+  if (typeof delta?.trackingPath !== 'string' || typeof directory !== 'string' || !directory) return false;
+  const api = /^(?:[A-Za-z]:[\\/]|[\\/]{2})/u.test(directory) ? path.win32 : path.posix;
+  const name = api.basename(delta.trackingPath);
+  return Boolean(name && name !== '.' && name !== '..' && !name.includes(DATA_URL_MARKER)
+    && !directory.includes(DATA_URL_MARKER)) && sameRecordedPath(api.join(directory, name), file);
+}
+
+function sameRecordedCommand(command, other) {
+  return command === other && !command.includes(DATA_URL_MARKER);
+}
+
+function singleToolResultText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content) || content.length !== 1) return '';
+  const [block] = content;
+  return block?.type === 'text' && typeof block.text === 'string'
+    && Object.keys(block).every((key) => key === 'type' || key === 'text') ? block.text : '';
+}
+
+function taskStopReceiptEchoesResult(receipt, content) {
+  const text = singleToolResultText(content);
+  if (!text || text.includes(DATA_URL_MARKER)) return false;
+  if (text === receipt.message) return true;
+  // Desktop writes the structured receipt as a JSON string in the result.
+  if (text.length > 64_000 || !text.trimStart().startsWith('{')) return false;
+  try {
+    return isDeepStrictEqual(JSON.parse(text), receipt);
+  } catch {
+    return false;
+  }
+}
+
 function toolInputFiles(name, input) {
   if (!input || typeof input !== 'object') return [];
   const normalized = String(name || '').toLowerCase();
@@ -192,7 +239,7 @@ function toolInputFiles(name, input) {
 }
 
 function commandTextFromToolUse(block) {
-  if (String(block?.name || '').toLowerCase() !== 'bash') return '';
+  if (!['bash', 'powershell'].includes(String(block?.name || '').toLowerCase())) return '';
   const command = block?.input?.command;
   if (Array.isArray(command)) return command.map(String).join(' ');
   return typeof command === 'string' ? command : '';
@@ -428,11 +475,9 @@ function makeClaudeRawEvent(record, lineNumber, relFile, analyzerSessionId, sour
       : ownsRecordResultMetadata && Number.isFinite(Number(structuredResult?.exit_code))
         ? Number(structuredResult.exit_code)
         : null,
-    durationMs: ownsRecordResultMetadata && Number.isFinite(Number(structuredResult?.durationMs))
-      ? Number(structuredResult.durationMs)
-      : ownsRecordResultMetadata && Number.isFinite(Number(structuredResult?.duration_ms))
-        ? Number(structuredResult.duration_ms)
-        : 0,
+    durationMs: ownsRecordResultMetadata
+      ? recordedDuration(structuredResult?.durationMs, structuredResult?.duration_ms)
+      : null,
     touchedFiles,
     contentBlocks: blocks,
     toolCalls,
@@ -477,13 +522,18 @@ module.exports = {
   claudeBashEditDiff,
   claudeSourceLocator,
   collectText,
+  deltaNamesFile,
   isPlainObject,
   makeClaudeRawEvent,
   normalizedContentBlocks,
   rawEventsForLogicalEvent,
+  recordedDuration,
   safeIso,
+  sameRecordedCommand,
+  singleToolResultText,
   stringifyValue,
   stringifySearchValue,
+  taskStopReceiptEchoesResult,
   toolInputFiles,
   truncate,
 };
