@@ -10,6 +10,7 @@ const assert = require('node:assert/strict');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const i18n = require('../src/shared/i18n');
 const { zstdCompressSync } = require('node:zlib');
 const { buildDeepSeekIndex, deepSeekAdapter, readDeepSeekRawRecord } = require('../src/deepseek-harness');
 const { materializeSessionForIndex, validateIndexOwnershipForCommit, buildEventDetailForSession } = require('../src/source-adapters');
@@ -81,6 +82,114 @@ for (const compressed of [false, true]) {
       const detail = await buildEventDetailForSession(index, session, event.id, 'protocol');
       assert.deepEqual(detail.rawRefs, event.rawRefs);
     }
+  });
+
+  test(`mixed RC and Alpha Protocol records retain exact evidence (compressed=${compressed})`, async t => {
+    const rows = [
+      row('working-directory/change', 0, { cwd: '/synthetic/rc' }),
+      row('plugin:action-cards/decision', 1, { callId: 'proposal-call', action: 'archive', phase: 'dismissed' }, { ignorable: true }),
+      message(2, { kind: 'retry', rpcId: 'browser-request', clientTimeZone: 'Asia/Shanghai' }, ''),
+      row('workspace-root/change', 3, { cwd: '/synthetic/alpha' }),
+      row('workspace-root/change', 4, {
+        cwd: '/synthetic/alpha', environment: { id: 'isolated-host', cwd: '/remote/work' },
+      }),
+      row('action-cards/decision', 5, { cardId: 'assistant-answer-id', action: 'archive', phase: 'dismissed' }),
+      row('team/mode', 6, { enabled: false }),
+      row('team/task', 7, { version: 2, teamId: 'lead', task: {
+        id: 'task-1', revision: 3, subject: 'Review changes', description: '', status: 'in_progress',
+        ownerId: 'child', ownerName: 'reviewer', blockedBy: ['task-2'], writeScopes: ['docs'],
+      } }),
+      message(8, { kind: 'session-auto-resume' }, ''),
+      row('system/message', 9, { message: {
+        role: 'system', id: 'legacy-prompt', source: { kind: 'system-prompt' },
+        content: [{ type: 'text', text: 'Whole system' }, { type: 'text', text: ' prompt' }],
+      } }, { surfaceOp: 'append' }),
+      row('system/message', 10, { message: {
+        role: 'system', id: 'section-prompt', source: {
+          kind: 'system-prompt', complete: true, reset: true, sections: [
+            { name: 'workspace', state: 'active', order: 2, contentIndex: 0 },
+            { name: 'legacy', state: 'retired', noticeIndex: [1] },
+            { name: 'snippet', state: 'active', order: 3, contentIndex: 2 },
+            { name: 'next-section', state: 'active', order: 4, contentIndex: 3 },
+            { name: 'invalid-block', state: 'active', order: 5, contentIndex: 99 },
+          ],
+        },
+        content: [
+          { type: 'text', text: 'Updated workspace instruction' },
+          { type: 'text', text: 'Retirement notice' },
+          { type: 'text', text: '```text\nExample snippet' },
+          { type: 'text', text: '# Independent section' },
+        ],
+      } }, { surfaceOp: 'append' }),
+      row('system/message', 11, { message: {
+        role: 'system', id: 'delta-prompt', source: { kind: 'system-prompt', sections: [] }, content: [],
+      } }, { surfaceOp: 'append' }),
+      message(12, { kind: 'user' }, 'Continue with the review.'),
+      row('workspace-root/change', 13, { cwd: '/synthetic/local', environment: { id: 'bad-location', cwd: 'relative' } }),
+      row('plugin:unknown/decision', 14, { cardId: 'unrelated', action: 'archive', phase: 'dismissed' }),
+      row('plugin:action-cards/decision', 15, { callId: 'missing-envelope', action: 'archive', phase: 'dismissed' }),
+    ];
+    const { index, session, repoRoot } = await fixture(t, rows, compressed);
+    assert.equal(session.projectAssociation, repoRoot);
+    assert.deepEqual(session.cwdSet, [repoRoot]);
+    assert.equal(session.counts.userMessages, 1);
+    const eventAt = seq => session.logicalEvents.find(item => item.rawRefs[0]?.sourceLocator.seq === seq);
+    const detailAt = async seq => {
+      const event = eventAt(seq);
+      const detail = await buildEventDetailForSession(index, session, event.id, 'protocol');
+      assert.deepEqual(detail.rawRefs, [event.rawRefs[0]]);
+      return detail;
+    };
+    const fieldsAt = async seq => Object.fromEntries((await detailAt(seq)).timelineSections
+      .flatMap(section => section.entries || []).map(({ key, value }) => [key, value]));
+    const protocolSeqs = [...rows.keys()].filter(seq => seq !== 12 && seq !== 14);
+    assert.ok(protocolSeqs.every(seq => eventAt(seq).layer === 'protocol'
+      && eventAt(seq).subtype === rows[seq].type && eventAt(seq).severity === 'normal'));
+    assert.equal(eventAt(14).subtype, 'unknown_event');
+    assert.equal(eventAt(14).severity, 'warning');
+    assert.deepEqual(await fieldsAt(15), {});
+    assert.deepEqual(await fieldsAt(0), { 'Working directory': '/synthetic/rc' });
+    assert.equal((await fieldsAt(1))['Proposal call ID'], 'proposal-call');
+    for (const [seq, en, zh] of [
+      [1, 'Action card decision (plugin)', '操作卡片决定（插件）'],
+      [5, 'Action card decision (native)', '操作卡片决定（原生）'],
+    ]) {
+      const event = eventAt(seq);
+      assert.equal(event.label, en);
+      for (const [locale, label] of [['en-US', en], ['zh-CN', zh]]) {
+        assert.equal(i18n.eventKindLabel(event.subtype, locale), label);
+        assert.equal(i18n.rawRecordLabel(event.subtype, locale), locale === 'en-US' ? rows[seq].type : zh);
+        assert.equal((await buildEventDetailForSession(index, session, event.id, 'protocol', { locale })).title, label);
+      }
+    }
+    assert.equal(eventAt(2).label, 'Manual retry');
+    assert.ok((await detailAt(2)).inspectorSections.flatMap(section => section.entries || [])
+      .some(entry => entry.key === 'Request ID' && entry.value === 'browser-request'));
+    const localizedRetry = await buildEventDetailForSession(index, session, eventAt(2).id, 'protocol', { locale: 'zh-CN' });
+    assert.equal(localizedRetry.title, '手动重试');
+    assert.match(localizedRetry.timelineSections[0].text, /重试当前会话/);
+    assert.deepEqual(await fieldsAt(3), { 'Local workspace directory': '/synthetic/alpha', 'Tool environment': 'Local' });
+    assert.deepEqual(await fieldsAt(4), {
+      'Local workspace directory': '/synthetic/alpha', 'Tool environment': 'isolated-host',
+      'Environment directory': '/remote/work',
+    });
+    assert.equal((await fieldsAt(5))['Card ID'], 'assistant-answer-id');
+    assert.equal((await fieldsAt(6)).Mode, 'Disabled');
+    for (const [field, value] of Object.entries({ Status: 'in progress', Revision: '3', Owner: 'reviewer' })) {
+      assert.equal((await fieldsAt(7))[field], value);
+    }
+    assert.equal(eventAt(8).label, 'Session auto-resume');
+    assert.match((await detailAt(9)).timelineSections[0].html, /Whole system prompt/);
+    const reset = await fieldsAt(10);
+    assert.equal(reset['Update mode'], 'Reset');
+    assert.match(reset.workspace, /Active.*content block 0/);
+    assert.match(reset.legacy, /Retired.*notice blocks 1/);
+    assert.equal(reset['invalid-block'], undefined);
+    const sectionedHtml = (await detailAt(10)).timelineSections[1].html;
+    assert.match(sectionedHtml, /<p>Updated workspace instruction<\/p>\s*<p>Retirement notice<\/p>/);
+    assert.match(sectionedHtml, /Example snippet\s*<\/code><\/pre>\s*<h1>Independent section<\/h1>/);
+    assert.equal((await fieldsAt(11))['Update mode'], 'Delta');
+    assert.deepEqual(await fieldsAt(13), { 'Local workspace directory': '/synthetic/local' });
   });
 
   test(`0.2.1 rc.2 optional principal preserves human classification and exact source (compressed=${compressed})`, async t => {

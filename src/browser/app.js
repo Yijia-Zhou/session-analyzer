@@ -1678,7 +1678,9 @@ function presentedEventLabel(event, presentation = codeModeEventPresentation(eve
   if (terminalLabel) return terminalLabel;
   if (compactWebLifecycle) return t('webActivityObserved');
   if (event?.presentationFacts?.cacheUsage) return t('tokenUsage');
-  return presentation ? presentation.label : event.label;
+  if (presentation) return presentation.label;
+  return state.sourceKind === 'deepseek-harness' && event.layer === 'protocol'
+    ? i18n.knownLabel(event.label, state.locale) : event.label;
 }
 
 function cacheUsageFact(event) {
@@ -3839,6 +3841,10 @@ function sessionRelationshipLabel(session, relationships = sessionRelationshipIn
     const parentLabel = shortSessionTitle(earlierBranch.title) || shortId(earlierBranch.id);
     return t('continuesFromEarlierBranch', { parent: parentLabel });
   }
+  if (session.derivedKind === 'side') {
+    const parent = shortSessionTitle(session.parentSessionTitle) || shortId(session.parentSessionId);
+    return parent ? t('derivedFrom', { kind: t('sideConversationKind'), nickname: '', parent }) : t('sideConversationKind');
+  }
   if (session.isDerivedSession) {
     const parent = shortId(session.parentSessionId);
     const kind = session.derivedKind === 'review'
@@ -3873,7 +3879,8 @@ function sessionItemClasses(session, active) {
     classes.push('secondarySession', 'earlierBranchSession');
   } else if (session.isDerivedSession) {
     classes.push('secondarySession');
-    classes.push(session.derivedKind === 'review' ? 'derived-review' : 'derived-subagent');
+    if (session.derivedKind === 'side') classes.push('derived-side');
+    else classes.push(session.derivedKind === 'review' ? 'derived-review' : 'derived-subagent');
   }
   if (active) classes.push('active');
   return classes.join(' ');
@@ -7173,7 +7180,10 @@ function renderInheritedContextCard() {
   const context = session?.inheritedContext;
   if (!context) return '';
   const sourceSessionId = context.sourceSessionId || context.ownerSessionId || session.forkedFromSessionId;
+  const canOpenSource = sourceSessionId && (session.derivedKind !== 'side' || session.parentSessionTitle
+    || state.sessions.some((candidate) => candidate.id === sourceSessionId));
   const parentLabel = shortSessionTitle(session.forkedFromSessionTitle) || shortId(sourceSessionId);
+  const forkTime = fmtDate(session.forkedAt || session.startedAt);
   const previewEvents = Array.isArray(context.previewEvents) ? context.previewEvents : [];
   const previewItems = previewEvents.map((event) => `<li class="inheritedContextEvent">
     <div class="inheritedContextEventHeader">
@@ -7195,10 +7205,9 @@ function renderInheritedContextCard() {
     <div class="inheritedContextHeader">
       <div>
         <strong>${escapeHtml(t('inheritedContextTitle'))}</strong>
-        <p>${escapeHtml(t('inheritedContextFrom', {
-          parent: parentLabel,
-          time: fmtDate(session.forkedAt || session.startedAt),
-        }))}</p>
+        <p>${escapeHtml(sourceSessionId
+          ? t('inheritedContextFrom', { parent: parentLabel, time: forkTime })
+          : t('inheritedContextAt', { time: forkTime }))}</p>
       </div>
       <span class="chip inheritedContextOwner">${escapeHtml(t('inheritedContextSource'))}</span>
     </div>
@@ -7210,7 +7219,7 @@ function renderInheritedContextCard() {
     ${preview}
     <div class="inheritedContextActions">
       <span>${escapeHtml(t('inheritedContextForkPoint', { id: shortId(context.forkPointUuid || context.forkPointRawId) }))}</span>
-      <button class="smallBtn" type="button" data-inherited-parent-session="${escapeHtml(sourceSessionId)}" data-inherited-target-layer="${escapeHtml(context.forkPointTarget?.layer || '')}" data-inherited-target-event="${escapeHtml(context.forkPointTarget?.eventId || '')}" data-inherited-target-index="${escapeHtml(context.forkPointTarget?.timelineIndex ?? '')}">${escapeHtml(t('openParentSession'))}</button>
+      ${canOpenSource ? `<button class="smallBtn" type="button" data-inherited-parent-session="${escapeHtml(sourceSessionId)}" data-inherited-target-layer="${escapeHtml(context.forkPointTarget?.layer || '')}" data-inherited-target-event="${escapeHtml(context.forkPointTarget?.eventId || '')}" data-inherited-target-index="${escapeHtml(context.forkPointTarget?.timelineIndex ?? '')}">${escapeHtml(t('openParentSession'))}</button>` : ''}
     </div>
   </aside>`;
 }

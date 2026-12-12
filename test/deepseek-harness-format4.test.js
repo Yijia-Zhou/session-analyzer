@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { zstdCompressSync } = require('node:zlib');
 const { buildDeepSeekIndex, discoverDeepSeekProjects, deepSeekAdapter, parseSessionArtifact, readDeepSeekRawRecord } = require('../src/deepseek-harness');
+const { parseHeaderText } = require('../src/deepseek-harness-storage');
 const { materializeSessionForIndex, validateIndexOwnershipForCommit, buildEventDetailForSession } = require('../src/source-adapters');
 const { projectQueryProjectionDigestAsync } = require('../src/project-query-store');
 const { projectTrajectoryEvents, TRAJECTORY_LANES } = require('../src/browser/trajectory-presentation');
@@ -286,6 +287,79 @@ test('v4 last tagged inherited marker determines ownership, untagged resume mark
   assert.equal(session.rawEvents.find(r => r.seq0 === 4).forkSegment, 'continuation');
   const ordinary = await fixture(t, [row('session/end-seed', 0, {}), user(1, 'ordinary')]);
   assert.equal((await read(ordinary)).session.counts.userMessages, 1);
+});
+
+for (const parentSession of ['parent', undefined]) {
+  test(`alpha format 4 side conversations preserve their own activity${parentSession ? ' and recorded parent' : ' without a parent'}`, async t => {
+    const f = await fixture(t, [user(0, 'Inherited prompt'), row('session/end-seed', 1, { inherited: true }),
+      user(2, 'Side conversation prompt')], { origin: 'side', isSeeded: true, parentSession });
+    const { index, indexed, session } = await read(f);
+    const parentId = parentSession ? `deepseek-harness:${parentSession}` : '';
+    const [summary] = (await deepSeekAdapter.query.filterSessions(index, {})).sessions;
+    assert.equal(summary.derivedKind, 'side');
+    assert.equal(summary.isDerivedSession, true);
+    assert.equal(summary.parentSessionId, parentId);
+    assert.equal(summary.forkedFromSessionId, parentId);
+    assert.deepEqual(summary.derivedRelationship, {
+      kind: 'side', ownerSessionId: parentId, sourceParentSessionId: parentSession || '',
+    });
+    assert.equal(summary.forkEvidence.origin, 'side');
+    assert.equal(summary.inheritedContext.sourceSessionId, parentId);
+    assert.equal(summary.inheritedContext.mainEventCount, 1);
+    assert.equal(summary.projectAssociation, f.repoRoot);
+    assert.equal(indexed.counts.userMessages, 1);
+    assert.deepEqual(deepSeekAdapter.query.getTimeline(index, session, {}).events.map(event => event.preview), [
+      'Side conversation prompt',
+    ]);
+    const rawTimeline = deepSeekAdapter.query.getTimeline(index, session, { layer: 'raw' });
+    const inherited = rawTimeline.events.find(event => event.sourceLocator.seq === 0);
+    assert.equal(inherited.forkSegment, 'inherited_context');
+    assert.equal(inherited.inheritedFromSessionId, parentId || undefined);
+    assert.equal((await readDeepSeekRawRecord(index, session, session.rawEvents[0])).raw, JSON.stringify(f.head));
+  });
+}
+
+test('side header origin is specific to format 4 and unknown origins stay invalid', () => {
+  const head = { type: 'session', id: 'synthetic', createdAt: 1, delegationDepth: 0 };
+  assert.throws(() => parseHeaderText(JSON.stringify({ ...head, version: 0, origin: 'side' })), /header origin is invalid/);
+  assert.throws(() => parseHeaderText(JSON.stringify({ ...head, version: 4, isSeeded: false, origin: 'unexpected' })), /header origin is invalid/);
+  assert.equal(parseHeaderText(JSON.stringify({ ...head, version: 0, origin: 'subagent' })).origin, 'subagent');
+});
+
+test('alpha side fork record Detail only corroborates an exact source-owned child', async t => {
+  const type = 'plugin:client-ui-sidechat/forked';
+  const facts = { sourceId: 'synthetic', childId: 'side-child', childCreatedAt: 2000 };
+  const records = [
+    row(type, 0, facts, { ignorable: true }),
+    row(type, 1, { ...facts, sourceId: 'copied-source' }, { ignorable: true }),
+    row(type, 2, { ...facts, childCreatedAt: 2001 }, { ignorable: true }),
+    row(type, 3, { ...facts, childId: 'missing-target' }, { ignorable: true }),
+  ];
+  const f = await fixture(t, records);
+  const childDirectory = path.join(path.dirname(f.directory), 'side-child');
+  await fsp.mkdir(childDirectory);
+  const child = { ...f.head, id: facts.childId, createdAt: facts.childCreatedAt,
+    origin: 'side', parentSession: facts.sourceId, isSeeded: true };
+  const childRecords = [child, user(0, 'Inherited prompt'), row('session/end-seed', 1, { inherited: true }), user(2, 'Side prompt')];
+  await fsp.writeFile(path.join(childDirectory, 'session.v4.jsonl'), childRecords.map(JSON.stringify).join('\n') + '\n');
+  const index = await buildDeepSeekIndex(f);
+  assert.equal(index.sourceDiagnostics.totalCount, 0);
+  const source = await materializeSessionForIndex(index, index.sessionsById.get('deepseek-harness:synthetic'));
+  const events = deepSeekAdapter.query.getTimeline(index, source, { layer: 'protocol' }).events;
+  assert.equal(events.length, 4);
+  for (const [i, event] of events.entries()) {
+    assert.equal(event.subtype, type);
+    assert.equal(event.severity, 'normal');
+    assert.equal(event.rawRefs.length, 1);
+    const detail = await buildEventDetailForSession(index, source, event.id, 'protocol', { locale: 'zh-CN' });
+    const section = detail.timelineSections[0];
+    if (i === 0) {
+      assert.equal(section.type, 'kv');
+      assert.ok(section.entries.some(entry => entry.key === '旁支会话 ID' && entry.value === 'side-child'));
+    } else {
+      assert.equal(section.type, 'notice');
+    }
+  }
 });
 
 test('v4 seeded headers without matching markers and huge seq jumps fail before semantic projection', async t => {

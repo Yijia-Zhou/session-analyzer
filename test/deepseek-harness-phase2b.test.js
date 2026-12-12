@@ -276,7 +276,7 @@ test('M1 malformed or unowned DeepSeek dispatch identities fail closed to separa
   assert.deepEqual(rawSeqs(duplicateFallback), [3]);
 });
 
-test('M1 source-permitted settlement-only history remains one successful nested activity', async (t) => {
+test('M1 source-permitted settlement-only history retains successful nested activities', async (t) => {
   const fixture = await makeSyntheticFixture(t, 'settlement-only-code-dispatch', [
     { type: 'turn/start', seq: 0, time: 2, data: { turn: 1 } },
     {
@@ -292,7 +292,15 @@ test('M1 source-permitted settlement-only history remains one successful nested 
       },
     },
     {
-      type: 'tool/result', seq: 3, time: 5, surfaceOp: 'append',
+      type: 'tool/code-dispatch', seq: 3, time: 5,
+      data: {
+        rootCallId: ' outer ', parentCallId: ' outer ', subCallId: 'legacy-shell',
+        name: 'bash', arguments: { command: 'printf literal-output' }, isError: false,
+        content: [{ type: 'text', text: '[still running after 10.5ms; moved to background job bash-3261d47f37624d06]' }],
+      },
+    },
+    {
+      type: 'tool/result', seq: 4, time: 6, surfaceOp: 'append',
       data: {
         turn: 1, step: 1,
         message: {
@@ -305,9 +313,12 @@ test('M1 source-permitted settlement-only history remains one successful nested 
   const { materialized } = await buildFor(fixture.repoRoot, fixture.sourceHome);
   const outer = outerByCall(materialized, ' outer ');
   const nested = nestedBySubCall(materialized, ' child ');
+  const shell = nestedBySubCall(materialized, 'legacy-shell');
   assert.equal(nested.status, 'success');
   assert.deepEqual(rawSeqs(nested), [2]);
-  assert.deepEqual(outer.codeModeOperation.eventRefs, [nested.id]);
+  assert.equal(shell.status, 'success');
+  assert.deepEqual(rawSeqs(shell), [3]);
+  assert.deepEqual(outer.codeModeOperation.eventRefs, [nested.id, shell.id]);
   assert.equal(outer.codeModeOperation.dispatches[0].rootCallId, ' outer ');
   assert.equal(outer.codeModeOperation.dispatches[0].subCallId, ' child ');
 });

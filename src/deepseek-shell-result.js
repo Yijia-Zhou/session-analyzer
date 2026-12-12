@@ -1,15 +1,33 @@
 'use strict';
 
-// Source contract: DeepSeek 639ed015 shell/bash/pwsh renderers. Callers prove
-// unique direct/PTC ownership before interpreting this model-facing result.
+// Bash and pwsh dropped the guidance line in 0.2.2-alpha.2. The handoff can be
+// the only output, or follow the captured output on a line of its own.
+const SHORT_BACKGROUND_HANDOFF = /(?:^|\n)\[still running after ([0-9.e+-]+)ms; moved to background job (bash|pwsh)-[a-f0-9]{16}\]$/;
+const HISTORICAL_BACKGROUND_HANDOFF = /(?:^|\n)\[still running after \d+ms; moved to background job [^\]\r\n]+\]$/;
+const HISTORICAL_BACKGROUND_GUIDANCE = '\nThe command keeps running in the background. You will be notified when it finishes; '
+  + 'read newer output with job_output, stop it with job_kill.';
+
+function isHistoricalBackgroundHandoff(text) {
+  return text.endsWith(HISTORICAL_BACKGROUND_GUIDANCE)
+    && HISTORICAL_BACKGROUND_HANDOFF.test(text.slice(0, -HISTORICAL_BACKGROUND_GUIDANCE.length));
+}
+
+function isShortBackgroundHandoff(name, text) {
+  const handoff = SHORT_BACKGROUND_HANDOFF.exec(text);
+  if (!handoff || handoff[2] !== name) return false;
+  // The renderer interpolates its positive finite numeric wait into the marker.
+  const timeout = Number(handoff[1]);
+  return Number.isFinite(timeout) && timeout > 0 && String(timeout) === handoff[1];
+}
+
+// The short form is only admitted after the caller proves unique ownership.
 function deepSeekShellResult(name, args, content, isError = false) {
   if (!['bash', 'pwsh'].includes(name) || !args || typeof args.command !== 'string'
       || !Array.isArray(content) || content.length !== 1
       || content[0]?.type !== 'text' || typeof content[0].text !== 'string' || isError) return null;
   const text = content[0].text;
-  if (args.run_in_background === true) return { status: 'incomplete' };
-  const promoted = /(?:^|\n)\[still running after \d+ms; moved to background job [^\]\n]+\]\nThe command keeps running in the background\. You will be notified when it finishes; read newer output with job_output, stop it with job_kill\.$/;
-  if (promoted.test(text)) return { status: 'incomplete' };
+  if (args.run_in_background === true || isHistoricalBackgroundHandoff(text)) return { status: 'incomplete' };
+  if (isShortBackgroundHandoff(name, text)) return { status: 'incomplete', shortHandoff: true };
 
   // Only the terminal suffix is the renderer's status grammar. Never scan
   // arbitrary body text or trim away a newline that changes its meaning.
