@@ -183,6 +183,7 @@ function statePayload(state, locale = i18n.DEFAULT_LOCALE) {
     : null;
   return {
     ...sourceConfigurationPayload(state),
+    ...(state.adapter?.sourceRootForHome ? { sourceRoot: state.index.sourceRoot } : {}),
     locale: resolvedLocale,
     supportedLocales: i18n.SUPPORTED_LOCALES,
     repoRoot: state.index.repoRoot,
@@ -552,9 +553,12 @@ function legacySourceHomePayload(sourceConfigs) {
 function sourceConfigurationPayload(state) {
   const sourceConfigs = sourceConfigsFromState(state);
   const context = activeProjectPathContext(state, sourceConfigs);
+  const sourceHome = activeSourceHome(state, state.sourceKind, sourceConfigs);
+  const sourceRoot = state.adapter?.sourceRootForHome?.(sourceHome);
   return {
     sourceKind: state.sourceKind,
-    sourceHome: activeSourceHome(state, state.sourceKind, sourceConfigs),
+    sourceHome,
+    ...(sourceRoot ? { sourceRoot } : {}),
     sourceConfigs,
     projectPathPolicyId: context.digest,
     projectPathVersion: PROJECT_PATH_VERSION,

@@ -8,7 +8,8 @@ const object = (value) => value !== null && typeof value === 'object' && !Array.
 const own = (value, key) => object(value) && Object.hasOwn(value, key);
 const LIMITS = Object.freeze({ textChars: 12_000, namedItems: 8, blocks: 8 });
 const labels = Object.freeze({ input: 'Input tokens', output: 'Output tokens', cacheRead: 'Cache read tokens',
-  cacheWrite: 'Cache write tokens', cacheWrite1h: 'Cache write tokens (1 hour subset)', reasoning: 'Reasoning tokens (output subset)', totalTokens: 'Total tokens' });
+  cacheWrite: 'Cache write tokens', cacheWrite1h: 'Cache write tokens (1 hour subset)', reasoning: 'Reasoning tokens (output subset)',
+  imageOutput: 'Image tokens (output subset)', totalTokens: 'Total tokens' });
 const categories = Object.freeze({ assistant: 'Assistant responses', tool_nested_model_work: 'Tool result nested model work',
   usage: 'Standalone usage records', compaction: 'Compactions', branch_summary: 'Branch summaries' });
 const safe = (value) => sanitizeLogicalDetailValue(value, { maxDepth: 8, maxNodes: 120,
@@ -70,12 +71,15 @@ function readableUsageSections(entry) {
   if (!receipt) return [];
   const entries = [['Usage category', categories[receipt.category] || receipt.category]];
   if (receipt.kind !== undefined) entries.push(['Recorded usage kind', receipt.kind]);
+  if (receipt.note !== undefined) entries.push(['Usage note', receipt.note]);
   entries.push(['Usage record provider', receipt.provider], ['Usage record model', receipt.model]);
   for (const [field, label] of Object.entries(labels)) entries.push([label, own(receipt.values, field)
     ? String(receipt.values[field]) : receipt.invalid.includes(field) ? 'Invalid recorded value' : 'Not recorded (unknown)']);
   const sections = [kv('Recorded usage and field coverage', entries)];
-  if (Object.keys(receipt.cost).length) sections.push(kv('Recorded cost values', Object.entries(receipt.cost)));
-  sections.push(notice('Only recorded nonnegative numeric usage is shown. Missing and invalid values are unknown, not zero. Reasoning is included in output; cacheWrite1h is included in cacheWrite. No billing, currency, cache behavior, or model attribution is inferred.'));
+  const costEntries = Object.entries(receipt.cost);
+  if (receipt.costBasis) costEntries.push(['Total cost basis', receipt.costBasis === 'provider_reported' ? 'Provider-reported billed cost' : 'Catalog estimate']);
+  if (costEntries.length) sections.push(kv('Recorded cost values', costEntries));
+  sections.push(notice('Missing and invalid usage values remain unknown. Reasoning and image tokens count toward output; cacheWrite1h counts toward cacheWrite.'));
   return sections;
 }
 
@@ -96,7 +100,7 @@ function branchUsageSections(rows) {
     }
     sections.push(kv(`Selected branch usage: ${categories[category] || category}`, entries));
   }
-  sections.push(notice('Missing or invalid usage is not zero. Reasoning is an output subset and 1 hour cache writes are a cache write subset; neither is added again. Recorded usage does not establish billed amounts or attribute unattributed work to the selected model.'));
+  sections.push(notice('Missing or invalid usage is not zero. Output includes reasoning and image tokens. Cache writes include 1 hour cache writes. These subsets are counted only once. Recorded usage does not establish billed amounts or attribute unattributed work to the selected model.'));
   return sections;
 }
 

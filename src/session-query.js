@@ -89,11 +89,7 @@ function defaultDerivedSessionKind(session) {
 function defaultLocalizedLogicalLabel(logical, locale = i18n.DEFAULT_LOCALE) {
   if (!logical) return '';
   const label = sanitizeLogicalDetailValue(logical.label, { marker: DATA_URL_MARKER });
-  const translated = i18n.lookupKnownLabel(label, locale);
-  if (translated) return translated;
-  if (label) return label;
-  if (logical.layer === 'protocol') return i18n.eventKindLabel(logical.subtype || logical.kind, locale);
-  return i18n.eventKindLabel(logical.kind, locale);
+  return i18n.logicalEventLabel({ label, layer: logical.layer, kind: logical.kind, subtype: logical.subtype }, locale);
 }
 
 function defaultRawRecordLabel(raw, locale = i18n.DEFAULT_LOCALE) {

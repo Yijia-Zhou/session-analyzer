@@ -3819,22 +3819,22 @@ function createCatalogAccumulator() {
         }
       }
     },
-    finish() {
+    finish(locale = i18n.DEFAULT_LOCALE) {
       return {
         main: [...counts.main.entries()]
           .sort((a, b) => a[0].localeCompare(b[0]))
           .map(([value, count]) => ({
             value,
-            label: i18n.eventKindLabel(value, i18n.DEFAULT_LOCALE),
+            label: i18n.eventKindLabel(value, locale),
             count,
             ...(matchFields.main.has(value) ? { matchField: matchFields.main.get(value) } : {}),
           })),
         protocol: [...counts.protocol.entries()]
           .sort((a, b) => a[0].localeCompare(b[0]))
-          .map(([value, count]) => ({ value, label: i18n.eventKindLabel(value, i18n.DEFAULT_LOCALE), count })),
+          .map(([value, count]) => ({ value, label: i18n.eventKindLabel(value, locale), count })),
         raw: [...counts.raw.entries()]
           .sort((a, b) => a[0].localeCompare(b[0]))
-          .map(([value, count]) => ({ value, label: i18n.rawRecordLabel(value, i18n.DEFAULT_LOCALE), count })),
+          .map(([value, count]) => ({ value, label: i18n.rawRecordLabel(value, locale), count })),
       };
     },
   };
@@ -4263,10 +4263,10 @@ const deepSeekQuery = createSessionQuery({
   schemaVersion: CANONICAL_SCHEMA_VERSION,
   rawRef: dshRawRef,
   derivedSessionKind: deepSeekDerivedSessionKind,
-  eventKindCatalog(sessions) {
+  eventKindCatalog(sessions, { locale } = {}) {
     const catalog = createCatalogAccumulator();
     for (const session of sessions || []) catalog.addSession(session);
-    return catalog.finish();
+    return catalog.finish(locale);
   },
   presentation: {
     normalizeFilters(filters) {
@@ -4291,9 +4291,6 @@ const deepSeekQuery = createSessionQuery({
       return !filters.sourcePresentation?.scriptOperation || presentationFact?.scriptOperation === true;
     },
     rawForkSegment: deepSeekRawForkSegment,
-  },
-  rawRecordLabel(raw) {
-    return i18n.rawRecordLabel(raw?.payloadType || raw?.recordType || '', i18n.DEFAULT_LOCALE);
   },
 });
 

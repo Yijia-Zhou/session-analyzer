@@ -264,7 +264,12 @@ test('v4 native PTC tags form nested operations with unchanged source identities
     dispatch('tool/ptc-dispatch', 6, 'nested', 'outer', 'run_code', { isError: false, content: text('nested complete') }),
     result(7, 'outer', 'outer complete'), row('step/end', 8, { turn: 1, step: 1 }), row('turn/end', 9, { turn: 1, reason: { kind: 'completed' } }),
   ]);
-  const { session } = await read(f);
+  const { index, session } = await read(f);
+  const rawTimeline = deepSeekAdapter.query.getTimeline(index, session, { layer: 'raw', kind: 'tool/ptc-dispatch', locale: 'zh-CN' });
+  const option = rawTimeline.eventKinds.raw.find((candidate) => candidate.value === 'tool/ptc-dispatch');
+  assert.equal(option?.label, '程序化工具调用已结算');
+  assert.ok(rawTimeline.events.length > 0);
+  assert.ok(rawTimeline.events.every((event) => event.payloadType === option.value && event.label === option.label));
   const outer = session.logicalEvents.find(e => e.kind === 'code_mode_operation');
   assert.equal(outer.codeModeOperation.dispatches.length, 2);
   assert.equal(outer.codeModeOperation.dispatches.find(d => d.subCallId === 'read').depth, 2);

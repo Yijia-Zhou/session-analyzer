@@ -31,7 +31,7 @@ The scope-neutral reducer retains the existing branch reducer's contract. Native
 
 Each category exposes eligible records, records lacking a usage property and receipts. A receipt means the usage property exists, including null or malformed values; it does not mean valid usage. Each numeric field exposes its recorded partial sum, recorded/missing/invalid counts and overflow. Missing fields among receipts and records without a receipt are separate coverage facts. Zero remains zero; unknown and overflow sums remain null and are labelled distinctly in the UI. / 每类提供符合条件记录、缺 usage 属性记录及回执数。回执指存在 usage 属性，含 null 或无效值，不等于有效用量。每个数值字段提供已记录部分和、已记录／缺失／无效数及溢出；回执内缺字段与整条记录缺回执是不同覆盖事实。零保持为零，未知和溢出部分和为 null，界面分别标注。
 
-Reasoning is included in output and cacheWrite1h is included in cacheWrite; these fields must not be added again. Standalone or nested work is not attributed to the currently selected model. No cost, currency, price, provider-attempt count or final request is reconstructed. Recorded per-entry costs remain available in existing Detail. / reasoning 已含在 output，cacheWrite1h 已含在 cacheWrite，不重复相加；独立或嵌套工作不归因于当前所选模型。不重建费用、币种、价格、provider 尝试次数或最终请求；逐条已记录费用仍可从现有 Detail 检查。
+Output includes reasoning and imageOutput. CacheWrite includes cacheWrite1h. The reducer reports each subset separately. Standalone or nested work is not attributed to the currently selected model. No cost, currency, price, provider-attempt count or final request is reconstructed. Recorded per-entry costs remain available in existing Detail. / output 包含 reasoning 和 imageOutput，cacheWrite 包含 cacheWrite1h。汇总单独展示各子集；独立或嵌套工作不归因于当前所选模型。不重建费用、币种、价格、provider 尝试次数或最终请求；逐条已记录费用仍可从现有 Detail 检查。
 
 ## Read boundary and presentation / 读取边界与展示
 

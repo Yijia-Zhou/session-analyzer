@@ -132,12 +132,15 @@ async function createHistoryService(options = {}) {
   if (sourceObservation) await sourceObservation.bindIndex(index, { startedAt: indexStartedAt, endedAt: indexEndedAt });
   const sourceRoot = index.sourceRoot || sourceHome;
   const sourceRootAccessible = await fs.stat(sourceRoot).then((stat) => stat.isDirectory(), () => false);
-  const scope = digest([projectPath.key, adapter.kind, projectPathContext.sourceHomeIdentity, projectPathContext.digest]);
+  const customPiRoot = adapter.kind === 'pi' && sourceRoot !== path.resolve(sourceHome, 'sessions');
+  const scopeParts = [projectPath.key, adapter.kind, projectPathContext.sourceHomeIdentity, projectPathContext.digest];
+  if (customPiRoot) scopeParts.push(sourceRoot);
+  const scope = digest(scopeParts);
   // Old references did not encode a path policy. Preserve them only where the
   // default, unambiguous interpretation has the same recorded-path meaning.
   // A scoped rule or ambiguous/unsupported recorded cwd cannot acquire this
   // alias, even when the current bytes happen to be unchanged.
-  const unambiguousDefault = projectPathContext.rules.length === 0
+  const unambiguousDefault = !customPiRoot && projectPathContext.rules.length === 0
     && !/^\/{2}/.test(options.repo) && !projectPath.legacyAssumption
     && index.sessions.every((session) => [...(session.cwdSet || [])].every((cwd) => {
       const descriptor = interpretProjectPath(cwd);

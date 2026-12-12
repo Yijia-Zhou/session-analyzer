@@ -42,8 +42,8 @@ test('selection history and actual assistant evidence stay distinct and branch l
 });
 
 test('usage distinguishes zero, invalid and missing while leaving unattributed work unattributed', () => {
-  const sections = readableUsageSections({ type: 'usage', kind: 'future-kind', usage: {
-    input: 0, output: 8, cacheRead: '0', cacheWrite: 3, cacheWrite1h: 1, reasoning: 2, cost: { total: 0 },
+  const sections = readableUsageSections({ type: 'usage', kind: 'future-kind', note: 'audit note', usage: {
+    input: 0, output: 8, cacheRead: '0', cacheWrite: 3, cacheWrite1h: 1, reasoning: 2, imageOutput: 4, cost: { total: 0, totalFromProvider: true },
   } });
   const usage = values(sections, 'Recorded usage and field coverage');
   assert.equal(usage['Input tokens'], '0');
@@ -52,10 +52,16 @@ test('usage distinguishes zero, invalid and missing while leaving unattributed w
   assert.equal(usage['Output tokens'], '8');
   assert.equal(usage['Reasoning tokens (output subset)'], '2');
   assert.equal(usage['Recorded usage kind'], 'future-kind');
+  assert.equal(usage['Image tokens (output subset)'], '4');
+  assert.equal(usage['Usage note'], 'audit note');
   assert.equal(usage['Usage record provider'], 'Not recorded');
   assert.equal(usage['Usage record model'], 'Not recorded');
   assert.equal(values(sections, 'Recorded cost values').total, '0');
-  assert.match(JSON.stringify(sections), /No billing, currency, cache behavior, or model attribution is inferred/);
+  assert.equal(values(sections, 'Recorded cost values')['Total cost basis'], 'Provider-reported billed cost');
+  const estimate = readableUsageSections({ type: 'usage', usage: { cost: { total: 0.01 } } });
+  assert.equal(values(estimate, 'Recorded cost values')['Total cost basis'], 'Catalog estimate');
+  const invalidBasis = readableUsageSections({ type: 'usage', usage: { cost: { total: 0, totalFromProvider: 'true' } } });
+  assert.equal(values(invalidBasis, 'Recorded cost values')['Total cost basis'], undefined);
   const missing = values(readableUsageSections({ type: 'compaction', usage: null }), 'Recorded usage and field coverage');
   assert.equal(missing['Input tokens'], 'Not recorded (unknown)');
   assert.deepEqual(readableUsageSections({ type: 'message', message: { role: 'user', usage: { input: 99 } } }), []);

@@ -103,6 +103,10 @@ test('normal current-writer zstd fixture indexes strictly and materializes with 
   assert.equal(materialized.rawEvents.length, 39);
   assert.equal(materialized.logicalEvents.length, 22);
   assert.ok(materialized.rawEvents.every((raw) => !Object.hasOwn(raw, 'parsed')));
+  for (const [locale, label] of [['en', 'User message'], ['zh-CN', '用户消息']]) {
+    const { eventKinds } = deepSeekAdapter.query.getTimeline(index, materialized, { layer: 'main', locale });
+    assert.deepEqual(eventKinds.main.find((item) => item.value === 'user_message'), { value: 'user_message', label, count: 1 });
+  }
 
   const projectionDigest = await projectQueryProjectionDigestAsync(
     materialized,

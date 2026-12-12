@@ -12,7 +12,7 @@ test('usage preserves zero, rejects coercion and keeps subsets separate', () => 
   assert.deepEqual(receipt.cost, { total: 0 });
   assert.equal(recordedUsage({ type: 'message', message: { role: 'user', usage: { input: 5 } } }), null);
   assert.deepEqual(recordedUsage({ type: 'compaction', usage: null }).missing,
-    ['input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h', 'reasoning', 'totalTokens']);
+    ['input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h', 'reasoning', 'imageOutput', 'totalTokens']);
 });
 
 test('selected branch accounting separates sources and reports field coverage', () => {

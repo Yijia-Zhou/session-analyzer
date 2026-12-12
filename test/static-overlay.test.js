@@ -28,7 +28,7 @@ test('the plain export matches the frozen data and agent text snapshot', async (
   const out = path.join(directory, 'site');
   await exportStaticSite({ source: 'codex', codexHome, repo, projectPathSemantics: 'posix', agentText: true, out });
   const files = await readTree(out, { snapshot: true });
-  assert.equal(sha256(JSON.stringify(files)), '0a5a710097548800c49eb0dc33cff36c8345af62d4081329c2ad75afa799e67c',
+  assert.equal(sha256(JSON.stringify(files)), '1b810b08ab8640075648dc40ac3ccf93e3733c9fb00dca5c7c983e82e36f83d1',
     'Regenerate with node scripts/static-export-tree-hash.js --snapshot');
 });
 

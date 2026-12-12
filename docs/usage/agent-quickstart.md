@@ -34,7 +34,7 @@ For Codex or Claude Code, use `--source codex` or `--source claude-code` and the
 
 ### Native pi in this checkout / 此 checkout 的原生 pi
 
-The published `0.2.1` example does not include pi support. Use a source revision containing this adapter, build it, record its commit, and run `node server.js --source pi --repo /path/to/project --pi-home /path/to/pi/agent`. The root is the agent directory containing `sessions/`; its default is `PI_CODING_AGENT_DIR` or `~/.pi/agent`. / 已发布的 `0.2.1` 示例不包含 pi 支持。使用包含此适配器的源码修订，构建并记录 commit，然后运行所列命令。根目录为包含 `sessions/` 的 agent 目录；默认使用 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。
+The published `0.2.1` example does not include pi support. Use a source revision containing this adapter, build it, record its commit, and run `node server.js --source pi --repo /path/to/project --pi-home /path/to/pi/agent`. The root is the agent directory containing `sessions/`; its default is `PI_CODING_AGENT_DIR` or `~/.pi/agent`. Set `PI_CODING_AGENT_SESSION_DIR` when Pi writes to a custom session directory. / 已发布的 `0.2.1` 示例不包含 pi 支持。使用包含此适配器的源码修订，构建并记录 commit，然后运行所列命令。根目录为包含 `sessions/` 的 agent 目录；默认使用 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。Pi 使用自定义会话目录时，设置 `PI_CODING_AGENT_SESSION_DIR`。
 
 Check `sourceKind: pi`, the intended agent directory and repository, diagnostics, and actual branch reading. Session counts represent root-to-leaf branches, not unique transcript files; shared-prefix search hits may occur in several branches. Rebuilding after a branch append changes that branch's tip-based Session ID. Unsupported versions are skipped; an invalid tree is a Protocol/Raw-only fallback Session. Do not report either as fully interpreted successful reading. / 核验 `sourceKind: pi`、预期 agent 目录与仓库、诊断及实际分支阅读。Session 计数表示根到叶分支而非独立文件；共享前缀可能在多分支命中。追加分支后重建会改变以叶节点为基础的 Session ID。不支持版本会跳过，无效树仅产生 Protocol／Raw 回退 Session；不要将这些情况报告为完整解释成功。
 
@@ -79,7 +79,7 @@ while ($job.status -in @('queued', 'running') -and [DateTime]::UtcNow -lt $deadl
 $job | Select-Object id, repoRoot, status, error, errorCode
 if ($job.status -eq 'succeeded') {
     $state = Invoke-RestMethod "$baseUrl/api/state" -TimeoutSec 10 -ErrorAction Stop
-    $state | Select-Object projectSelected, repoRoot, sourceKind, sourceHome,
+    $state | Select-Object projectSelected, repoRoot, sourceKind, sourceHome, sourceRoot,
         @{Name='sessionCount'; Expression={$_.totals.sessionCount}}, sourceDiagnostics |
         ConvertTo-Json -Depth 8
 }
@@ -87,7 +87,7 @@ if ($job.status -eq 'succeeded') {
 
 The loop has a 60-second deadline plus at most one in-flight request timeout. Report `queued` or `running` if it expires; this is not failure or completion. HTTP/request errors must be reported as verification failures, not indexing outcomes. A status 404 means no matching job exists; inspect the browser before selecting/retrying, since a newer selection may have replaced it. Before project selection, `/api/state` returns HTTP 409; during indexing it may return HTTP 202. / 循环期限为 60 秒，另加最多一次进行中请求的超时。到期仍未结束则报告 `queued` 或 `running`，不等于失败或完成。HTTP／请求错误应报告为核验失败，不能当成索引结果。状态 404 表示不存在匹配任务；先查看浏览器再选择／重试，因为更新的选择可能已替换它。未选项目时 `/api/state` 返回 HTTP 409；索引期间可能返回 HTTP 202。
 
-On success, compare `projectSelected`, `repoRoot`, `sourceKind`, and `sourceHome` with the intended values before trusting `totals.sessionCount`. A concurrent selection can change state after a successful status response. On failure, report both `job.error` and `job.errorCode` (including an empty code); a retained older index does not mean the attempted refresh succeeded. `cancelled` requires an explicit cancelled report and a new selection/retry if the task should continue. / 成功后先将 `projectSelected`、`repoRoot`、`sourceKind` 与 `sourceHome` 对照预期，再采用 `totals.sessionCount`。并发选择可能在状态成功响应后改变 state。失败时报告 `job.error` 与 `job.errorCode`（包括空错误码）；保留旧索引不代表本次刷新成功。`cancelled` 要明确报告取消；如需继续则重新选择／重试。
+On success, compare `projectSelected`, `repoRoot`, `sourceKind`, and `sourceHome` with the intended values before trusting `totals.sessionCount`. For a custom Pi session directory, verify `sourceRoot` against that directory. A concurrent selection can change state after a successful status response. On failure, report both `job.error` and `job.errorCode` (including an empty code); a retained older index does not mean the attempted refresh succeeded. `cancelled` requires an explicit cancelled report and a new selection/retry if the task should continue. / 成功后先将 `projectSelected`、`repoRoot`、`sourceKind` 与 `sourceHome` 对照预期，再采用 `totals.sessionCount`。如使用 Pi 自定义会话目录，还需核对 `sourceRoot`。并发选择可能在状态成功响应后改变 state。失败时报告 `job.error` 与 `job.errorCode`（包括空错误码）；保留旧索引不代表本次刷新成功。`cancelled` 要明确报告取消；如需继续则重新选择／重试。
 
 ## 3. Read and report the result / 阅读并报告结果
 

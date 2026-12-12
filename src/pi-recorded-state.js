@@ -1,10 +1,10 @@
 'use strict';
 
-// Pi 1.4.0 session-format/message-types: recorded evidence, never a wire request.
+// Native Pi session v3 entries capture recorded evidence.
 const { sanitizeLogicalDetailValue } = require('./shared/logical-detail-sanitizer');
 const bounded = (value) => sanitizeLogicalDetailValue(value, { maxDepth: 16, maxNodes: 1000, maxArrayItems: 128, maxObjectEntries: 128 });
 const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-const fields = ['input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h', 'reasoning', 'totalTokens'];
+const fields = ['input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h', 'reasoning', 'imageOutput', 'totalTokens'];
 const valid = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const notice = (text) => ({ type: 'notice', purpose: 'context', level: 'info', text });
 const json = (title, value) => ({ type: 'json', purpose: 'context', title, value: bounded(value) });
@@ -34,7 +34,12 @@ function recordedUsage(entry) {
   if (record(usage?.cost)) for (const field of ['input', 'output', 'cacheRead', 'cacheWrite', 'total']) {
     if (valid(usage.cost[field])) cost[field] = usage.cost[field];
   }
+  const provenance = usage?.cost?.totalFromProvider;
+  const costBasis = cost.total !== undefined && (provenance === undefined || typeof provenance === 'boolean')
+    ? (provenance === true ? 'provider_reported' : 'catalog_estimate') : undefined;
   return { category, ...(typeof source.kind === 'string' ? { kind: source.kind } : {}), values, missing, invalid, cost,
+    ...(costBasis ? { costBasis } : {}),
+    ...(category === 'usage' && typeof source.note === 'string' ? { note: source.note } : {}),
     ...(typeof source.provider === 'string' ? { provider: source.provider } : {}),
     ...(typeof source.model === 'string' ? { model: source.model } : {}) };
 }
@@ -46,7 +51,7 @@ function usageSections(entry) {
   const items = Object.entries(receipt.values).map(([field, value]) => ({ key: field, field, label: field,
     value, formatted: String(value), primary: false }));
   if (items.length) sections.unshift({ type: 'token_usage', purpose: 'context', title: `Recorded usage: ${receipt.category}`, items });
-  sections.push(notice('Only recorded nonnegative numeric fields are shown. Missing fields are unknown, not zero. Reasoning is included in output; cacheWrite1h is included in cacheWrite. No billing or cache behavior is inferred.'));
+  sections.push(notice('Missing usage fields are unknown. Reasoning and imageOutput are output subsets, and cacheWrite1h is a cache-write subset.'));
   return sections;
 }
 

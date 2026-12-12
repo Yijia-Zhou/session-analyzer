@@ -9,6 +9,7 @@ const { chromium } = require('playwright');
 const { requestHistory } = require('../src/history-cli');
 const { startHistoryServer } = require('../src/history-server');
 const { createHistoryService } = require('../src/history-service');
+const { addSearchFilter, expectInputValue } = require('./browser-helpers');
 
 // Synthetic native-v3 shapes. This checks the shared viewer, not pi's TUI.
 for (const width of [1440, 390]) test(`pi branch default compact handoff, detail and Raw reading (${width})`, { timeout: 45000 }, async (t) => {
@@ -28,6 +29,8 @@ for (const width of [1440, 390]) test(`pi branch default compact handoff, detail
     msg('call', 'route-b', 'assistant', [{ type: 'toolCall', id: 'lookup-1', name: 'read', arguments: { path: 'example.txt' } }]),
     msg('result', 'call', 'toolResult', [{ type: 'text', text: 'BETA_TOOL_OUTPUT: synthetic file contents.' }], { toolCallId: 'lookup-1', toolName: 'read', isError: false }),
     msg('answer', 'result', 'assistant', [{ type: 'text', text: 'BETA_FINAL: implementation B is ready.' }]),
+    { type: 'future_type', id: 'future', parentId: 'answer' },
+    { type: 'future_type ', id: 'future-spaced', parentId: 'future' },
   ].map((row, i) => ({ timestamp: new Date(1790000000000 + i * 1000).toISOString(), ...row }));
   const file = path.join(directory, 'synthetic.jsonl');
   const original = rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
@@ -83,6 +86,25 @@ for (const width of [1440, 390]) test(`pi branch default compact handoff, detail
   await page.locator('[data-main-presentation="trajectory"]').click();
   await page.waitForFunction(() => document.body.dataset.mainPresentation === 'trajectory');
   assert.doesNotMatch(await page.locator('#timeline').innerText(), /ALPHA_BRANCH_ONLY/);
+  if (width >= 760) {
+    const rawReady = page.waitForResponse((response) => new URL(response.url()).searchParams.get('layer') === 'raw'
+      && new URL(response.url()).pathname.endsWith('/timeline'));
+    await page.locator('#layerSelect').selectOption('raw');
+    await expectInputValue(page, '#layerSelect', 'raw');
+    await rawReady;
+    const filtered = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname.endsWith('/timeline') && url.searchParams.get('kind') === 'future_type ';
+    });
+    await addSearchFilter(page, 'kind', 'future_type ');
+    const filteredTimeline = await (await filtered).json();
+    assert.deepEqual(filteredTimeline.events.map((event) => event.payloadType), ['future_type ']);
+    assert.equal(await page.locator('#searchFilterBtn').getAttribute('title'), 'Kind: future_type ');
+    const optionValues = await page.locator('#searchKindSelect option').evaluateAll((options) => (
+      options.map((option) => option.value).filter((value) => value.startsWith('future_type'))
+    ));
+    assert.deepEqual(optionValues.sort(), ['future_type', 'future_type ']);
+  }
   assert.equal(await fs.readFile(file, 'utf8'), original, 'viewer preserves source bytes');
   assert.deepEqual(errors, []);
 });
