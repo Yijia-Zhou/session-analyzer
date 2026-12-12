@@ -56,6 +56,8 @@ Verify `sourceKind:qoder`, the intended root/project, completed indexing, diagno
 
 After source setup/build, run `node server.js --source workbuddy --repo /path/to/project --workbuddy-home /path/to/config-root`. The root contains `projects/`; use the engine's actual configured root, not a guessed desktop database path or stream-json stdout export. Default: `CODEBUDDY_CONFIG_DIR` or `~/.codebuddy`. Reading needs no producer installation, login or model access. / 源码配置及构建后运行所列命令。根目录包含 `projects/`；使用引擎实际配置根，不猜测桌面数据库路径，也不使用 stream-json 标准输出导出。默认值如上。阅读不需要安装 producer、登录或访问模型。
 
+For a Windows desktop root read from WSL, pass the mounted root such as `/mnt/c/Users/<user>/.workbuddy-ai` as `--workbuddy-home`. Keep the recorded Windows project path for `--repo`, for example `'C:\Users\<user>\WorkBuddy AI\project'`. / 在 WSL 读取 Windows 桌面转录时，将示例所示的挂载根传给 `--workbuddy-home`，将日志记录的 Windows 项目路径传给 `--repo`。
+
 Check `sourceKind: workbuddy`, selected root, recorded project identity, diagnostics, session count and an actual tool search→Detail→Raw read. Report unsupported/ambiguous evidence as such; do not equate a displayed request with successful execution. See [format limits](../design-docs/workbuddy-native-sessions.md). / 核验来源、所选根、记录中的项目身份、诊断、会话数及实际工具搜索→详情→Raw 阅读。明确报告未支持／歧义依据，不把展示的请求等同于成功执行。详见[格式限制](../design-docs/workbuddy-native-sessions.md)。
 
 ## 2. Verify indexing with a deadline / 有界核验索引

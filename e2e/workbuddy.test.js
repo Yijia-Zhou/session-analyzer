@@ -57,6 +57,9 @@ for (const width of [1440, 390]) test(`WorkBuddy native search, tool Detail and 
       text: '<system-reminder data-role="additional-data"><attached_files>\n<file path="/synthetic/WORKBUDDY_FILE.txt" />\n</attached_files></system-reminder><user_query>@"/synthetic/WORKBUDDY_FILE.txt" WORKBUDDY_FILE_TEXT: summarize this file.</user_query>' }] },
     { id: 'file-only', type: 'message', role: 'user', content: [{ type: 'input_text',
       text: '<system-reminder data-role="additional-data"><attached_files>\n<file path="/synthetic/WORKBUDDY_ONLY_FILE.txt" />\n</attached_files></system-reminder><user_query>@"/synthetic/WORKBUDDY_ONLY_FILE.txt"</user_query>' }] },
+    { id: 'desktop-text', type: 'message', role: 'user',
+      providerData: { agent: 'cli', conversationRequestId: 'request-desktop', startsNewUserRequest: true },
+      content: [{ type: 'input_text', text: '<system-reminder data-role="additional-data">\nWORKBUDDY_PROMPT_CONTEXT\n</system-reminder>\n<user_query><message_quote type="text" source_message_id="synthetic-message">\n<original_text><![CDATA[WORKBUDDY_QUOTED_SAMPLE]]></original_text>\n</message_quote>\nWORKBUDDY_PROMPT_QUERY: review the sample.</user_query>' }] },
     { id: 'defer-call', parentId: 'image-input', type: 'function_call', callId: 'defer-1', name: 'DeferExecuteTool',
       arguments: JSON.stringify({ toolName: 'im_list_conversations', arguments: {} }) },
     { id: 'defer-result', parentId: 'defer-call', type: 'function_call_result', callId: 'defer-1', name: 'DeferExecuteTool', status: 'completed',
@@ -95,7 +98,7 @@ for (const width of [1440, 390]) test(`WorkBuddy native search, tool Detail and 
   await page.locator('[data-main-presentation="trajectory"]').click();
   await page.waitForFunction(() => document.body.dataset.mainPresentation === 'trajectory');
   assert.match(await page.locator('#timeline').innerText(), /WORKBUDDY_FINAL|Read|example\.txt/);
-  for (const marker of ['WORKBUDDY_COMPLETED_TASK', 'WORKBUDDY_COMPACT_SUMMARY', 'WORKBUDDY_INTERNAL_CONTEXT', 'WORKBUDDY_IMAGE.png', 'WORKBUDDY_MULTI.png', 'WORKBUDDY_MIXED', 'WORKBUDDY_HEADLESS_UNAVAILABLE', 'WORKBUDDY_FILE_TEXT', 'WORKBUDDY_ONLY_FILE.txt']) {
+  for (const marker of ['WORKBUDDY_COMPLETED_TASK', 'WORKBUDDY_COMPACT_SUMMARY', 'WORKBUDDY_INTERNAL_CONTEXT', 'WORKBUDDY_IMAGE.png', 'WORKBUDDY_MULTI.png', 'WORKBUDDY_MIXED', 'WORKBUDDY_HEADLESS_UNAVAILABLE', 'WORKBUDDY_FILE_TEXT', 'WORKBUDDY_ONLY_FILE.txt', 'WORKBUDDY_PROMPT_QUERY']) {
     const matches = (await service.execute('search', { query: marker, presentation: 'full',
       ...(marker === 'WORKBUDDY_INTERNAL_CONTEXT' ? { layer: 'protocol' } : {}) })).items;
     assert.equal(matches.length, 1);
@@ -131,6 +134,24 @@ for (const width of [1440, 390]) test(`WorkBuddy native search, tool Detail and 
       const text = (await page.locator('#timeline article.selected').innerText()).split('Search match')[0];
       assert.match(text, /FILE REFERENCE/); assert.doesNotMatch(text, /system-reminder|attached_files|user_query/);
       if (marker === 'WORKBUDDY_FILE_TEXT') assert.match(text, /summarize this file/);
+    }
+    if (marker === 'WORKBUDDY_PROMPT_QUERY') {
+      const card = page.locator('#timeline article.selected');
+      const quote = card.locator('blockquote');
+      await quote.waitFor();
+      assert.match(await quote.innerText(), /WORKBUDDY_QUOTED_SAMPLE/);
+      assert.doesNotMatch(await card.innerText(), /WORKBUDDY_PROMPT_CONTEXT|user_query|message_quote|CDATA/);
+      if (width < 760) await page.getByRole('button', { name: 'Detail', exact: true }).click();
+      const context = page.locator('#detail details.rawJsonDetails').filter({ has: page.getByText('Additional context', { exact: true }) });
+      await context.locator('summary').waitFor();
+      assert.equal(await context.getAttribute('open'), null);
+      await context.locator('summary').click();
+      await context.locator('pre').waitFor();
+      assert.match(await context.locator('pre').innerText(), /WORKBUDDY_PROMPT_CONTEXT/);
+      await page.locator('#detail [data-detail-action="raw"]').click();
+      await page.waitForFunction(() => document.querySelector('#detail .rawRefsView')?.textContent.includes('WORKBUDDY_PROMPT_CONTEXT'));
+      assert.match(await page.locator('#detail .rawRefsView').innerText(), /message_quote/);
+      if (width < 760) await page.locator('button[data-mobile-view="events"]').click();
     }
   }
   if (width === 1440) {
@@ -262,4 +283,47 @@ test('WorkBuddy desktop scheduled input is searchable in Protocol with copied pr
   assert.match(await page.locator('#detail').innerText(), /已记录的自动化来源/);
   assert.match(await page.locator('#detail').innerText(), /auto-1/);
   assert.deepEqual(errors, []);
+});
+
+test('WorkBuddy Agent links the indexed child in both Timeline and Trajectory Detail', { timeout: 45000 }, async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'workbuddy-agent-'));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const repo = path.join(home, 'project');
+  const directory = path.join(home, 'projects', 'synthetic');
+  const children = path.join(directory, 'parent', 'subagents');
+  await fs.mkdir(repo);
+  await fs.mkdir(children, { recursive: true });
+  const user = { id: 'u', type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Inspect the example' }] };
+  const rows = [user,
+    { id: 'c', parentId: 'u', type: 'function_call', name: 'Agent', callId: 'start', arguments: JSON.stringify({ prompt: 'Review' }) },
+    { id: 'r', parentId: 'c', type: 'function_call_result', name: 'Agent', callId: 'start', status: 'completed',
+      output: { type: 'text', text: 'WB_AGENT_RESULT' }, providerData: { toolResult: { subAgent: {
+        sessionId: 'agent-child', descriptor: { version: 1, mode: 'attached', status: 'completed',
+          sessionId: 'agent-child', parentSessionId: 'parent', parentToolCallId: 'start' },
+      } } } },
+  ];
+  const line = (sessionId, row) => JSON.stringify({ timestamp: 1793400000000, sessionId, cwd: repo, ...row }) + '\n';
+  await fs.writeFile(path.join(directory, 'parent.jsonl'), rows.map(row => line('parent', row)).join(''));
+  await fs.writeFile(path.join(children, 'agent-child.jsonl'), line('agent-child', {
+    ...user, content: [{ type: 'input_text', text: 'WB_CHILD_INPUT' }],
+  }));
+  const service = await createHistoryService({ repo, source: 'workbuddy', workbuddyHome: home });
+  t.after(() => service.close());
+  const [parent] = (await service.execute('search', { query: 'WB_AGENT_RESULT', presentation: 'full' })).items;
+  const [child] = (await service.execute('search', { query: 'WB_CHILD_INPUT', presentation: 'full' })).items;
+  const server = service.createViewerServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(8000);
+  await page.goto(`http://127.0.0.1:${server.address().port}/#ref=${encodeURIComponent(parent.ref)}`);
+  const link = page.locator('#detail [data-open-collaboration-session]');
+  await link.waitFor();
+  assert.equal(await link.getAttribute('data-open-collaboration-session'), child.sessionId);
+  await page.locator('[data-main-presentation="trajectory"]').click();
+  await page.waitForFunction(() => document.body.dataset.mainPresentation === 'trajectory');
+  await link.click();
+  await page.waitForFunction(id => document.querySelector('#sessionList .sessionItem.active')?.dataset.sessionId === id, child.sessionId);
 });

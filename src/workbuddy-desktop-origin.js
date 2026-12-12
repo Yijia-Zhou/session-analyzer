@@ -51,6 +51,7 @@ async function readDesktopOrigins(sourceHome, candidates, signal, onDiagnostic, 
       CASE WHEN typeof(cwd) = 'text' AND length(cwd) <= 4096 THEN cwd END AS cwd,
       CASE WHEN typeof(is_background_automation) IN ('integer', 'real') AND is_background_automation = 1 THEN 1
         WHEN typeof(is_background_automation) IN ('integer', 'real') AND is_background_automation = 0 THEN 0 END AS is_background_automation,
+      CASE WHEN is_background_automation IS NULL AND session_settings IS NULL THEN 1 ELSE 0 END AS automation_metadata_absent,
       CASE WHEN typeof(session_settings) = 'text' AND length(session_settings) <= 16384 THEN session_settings END AS settings
       FROM sessions WHERE id = ? LIMIT 2`);
     // Scan the copied run table once, rather than once per session. Guard
@@ -68,7 +69,11 @@ async function readDesktopOrigins(sourceHome, candidates, signal, onDiagnostic, 
       if (++processed % 128 === 0) { await yieldImmediate(); storage.abort(signal); }
       if (candidate.sourceFile.split('/').length !== 2) continue;
       const sessions = sessionQuery.all(candidate.header.id);
-      if (sessions.length !== 1 || sessions[0].is_background_automation === 0) continue;
+      // The desktop stores SQL NULL in both columns when it has no automation
+      // metadata. An invalid typed value can also project to NULL, but still
+      // warrants a diagnostic instead of being treated as absent.
+      if (sessions.length !== 1 || sessions[0].is_background_automation === 0
+          || sessions[0].automation_metadata_absent === 1) continue;
       const session = sessions[0];
       const unverified = () => onDiagnostic?.({ code: 'WORKBUDDY_DESKTOP_ORIGIN_UNVERIFIED', path: candidate.sourceFile,
         message: 'Background session metadata lacks a unique matching scheduled run; recorded JSONL identity is retained.' });

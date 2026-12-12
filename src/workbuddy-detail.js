@@ -76,7 +76,7 @@ function toolRequest(detail, event, facts, translate) {
       if (typeof args.description === 'string') primary.push(...content(args.description, 'request'));
     }
   } else if (args && facts.activity === 'coordination') {
-    const fields = ['name', 'description', 'subagent_type', 'team_name', 'recipient', 'type', 'summary', 'agent_id', 'task_id'];
+    const fields = ['name', 'description', 'subagent_type', 'resume', 'run_in_background', 'team_name', 'recipient', 'type', 'summary', 'agent_id', 'task_id'];
     primary.push(kv('Coordination request', fields.map((key) => [key, args[key]]), 'request'));
     const message = text(args.prompt) || text(args.content) || text(args.message);
     if (message) primary.push(...content(message, 'request'));
@@ -86,9 +86,10 @@ function toolRequest(detail, event, facts, translate) {
   if (facts.argumentsValid === false) detail.inspectorSections.push(notice('Arguments are not a valid JSON object; no native command or file operation is inferred.'));
 }
 
-function toolResult(detail, event, facts, translate) {
+function toolResult(detail, event, facts, translate, linkedChild) {
   const result = object(facts.toolResult) ? facts.toolResult : {};
   const renderer = object(result.renderer) ? result.renderer : {};
+  const task = facts.backgroundTask;
   const primary = detail.timelineSections;
   let shown = false;
   if (result.rawResponse?.is_error === true) primary.push({ type: 'notice', purpose: 'result', level: 'error', text: translate('toolError') });
@@ -111,10 +112,25 @@ function toolResult(detail, event, facts, translate) {
   if (output) {
     if (facts.activity === 'read' && renderer.type === 'code' && !value) primary.push(code(text(result.title) || 'Recorded file content', output, 'result', text(renderer.context?.language) || 'text'));
     else if (renderer.type === 'markdown' && !value) primary.push(...content(output, 'result'));
-    else primary.push({ type: 'terminal', purpose: 'result', title: text(result.title) || 'Tool result', text: displayText(output) });
+    else primary.push({ type: 'terminal', purpose: 'result',
+      title: task ? translate('backgroundLaunchReceipt') : text(result.title) || 'Tool result', text: displayText(output) });
     shown = true;
   } else if (value && !shown) {
     primary.push({ type: 'terminal', purpose: 'result', text: displayText(value) });
+    shown = true;
+  }
+  if (task) {
+    const terminal = task.terminal;
+    const status = terminal?.status === 'completed' ? 'backgroundCompleted' : terminal ? 'backgroundFailed' : 'backgroundLaunched';
+    primary.push(kv(translate('backgroundTask'), [[translate('taskId'), task.taskId], [translate('terminalId'), task.terminalId],
+      [translate('backgroundStatus'), translate(status)]], 'result'));
+    if (terminal) primary.push(code(translate('backgroundSummary'), terminal.summary, 'result'));
+    shown = true;
+  }
+  if (event.toolName === 'PowerShell' && Number.isInteger(event.outputStats.exitCode)
+      && (event.outputStats.exitCode !== 0 || result.rawResponse?.interrupted === true)) {
+    primary.push(kv(translate('processOutcome'), [[translate('exitCode'), event.outputStats.exitCode],
+      [translate('interrupted'), result.rawResponse?.interrupted]], 'result'));
     shown = true;
   }
   const todos = result.rawResponse?.todos ?? result.replTaskPlanTodos;
@@ -137,7 +153,7 @@ function toolResult(detail, event, facts, translate) {
       ['Interrupted', response.interrupted], ['Sandbox denied', response.sandboxDenied], ['Tool error code', response.tool_error_code],
       ['Truncated stdout bytes', response.stdoutBytesTruncated], ['Truncated stderr bytes', response.stderrBytesTruncated]]));
   }
-  if (object(result.subAgent)) detail.inspectorSections.push(kv('Recorded child session (reference only)', [
+  if (object(result.subAgent)) detail.inspectorSections.push(kv(linkedChild ? 'Recorded child session' : 'Recorded child session (reference only)', [
     ['Session id', result.subAgent.sessionId], ['After message id', result.subAgent.afterId], ['Last message id', result.subAgent.lastId]]));
   for (const [key, title] of [['rawResponse', 'Recorded tool response'], ['replToolCalls', 'Recorded nested tool calls'],
     ['acpV2FileChange', 'Recorded file change receipt'], ['producedArtifacts', 'Recorded artifacts (references only)']]) {
@@ -213,7 +229,7 @@ function protocolSections(detail, raw) {
 function residualFields(raw, event) {
   if (!object(raw.parsed)) return raw.parsed;
   const { id, parentId, logicalParentId, sessionId, timestamp, cwd, type, ...rest } = raw.parsed;
-  if (event.workbuddy?.imageMessage || event.workbuddy?.fileMessage) return rest;
+  if (event.workbuddy?.imageMessage) return rest;
   if (['user_message', 'assistant_message', 'reasoning', 'compaction'].includes(event.kind)) {
     // The selected content block is presented above. Preserve other block types
     // as residual evidence without repeating all message text in every detail.
@@ -284,9 +300,23 @@ async function buildWorkbuddyEventDetail(index, session, eventId, layer = 'main'
   const context = [['Status', event.status], ['Tool', event.toolName], ['Tool call id', facts.callId],
     ['Pairing evidence', facts.pairing], ['Recorded result status', facts.resultStatus]];
   if (['command', 'other_tool_call'].includes(event.kind)) {
+    const child = facts.childSessionId && index.sessionsById.get(facts.childSessionId);
+    const linkedChild = child?.sourceKind === 'workbuddy' && child.parentSessionId === session.id;
     toolRequest(detail, event, facts, translate);
-    toolResult(detail, event, facts, translate);
+    toolResult(detail, event, facts, translate, linkedChild);
+    if (linkedChild) {
+      detail.inspectorSections.push({ type: 'collaboration', purpose: 'context', targets: [child.id], fields: [], statuses: [],
+        targetLinks: [{ label: child.id, displayName: child.title, status: 'resolved',
+          target: { sourceKind: 'workbuddy', repoRoot: index.repoRoot, indexRevision: options.indexRevision || 0,
+            sessionId: child.id, layer: 'main' } }] });
+    }
   } else if (['user_message', 'assistant_message', 'reasoning', 'compaction'].includes(event.kind)) {
+    if (facts.textQuotes?.length) {
+      const quotation = facts.textQuotes
+        .map((quote) => quote.split(/\r?\n/).map((line) => `> ${line}`).join('\n'))
+        .join('\n\n');
+      detail.timelineSections.push(...content(quotation));
+    }
     if (facts.fileMessage) {
       if (text(facts.text)) detail.timelineSections.push(...content(facts.text));
       for (const file of (facts.files || []).slice(0, 16)) detail.timelineSections.push(kv(translate('fileReference'), [[translate('path'), file]], 'content'));
@@ -300,7 +330,7 @@ async function buildWorkbuddyEventDetail(index, session, eventId, layer = 'main'
       }
       if (facts.imageCount > 16) detail.timelineSections.push(notice(translate('imageRemainder', { count: facts.imageCount }), 'content'));
       detail.timelineSections.push(notice(translate('imageNotice'), 'content'));
-    } else detail.timelineSections.push(...content(text(facts.text) || event.preview));
+    } else if (!facts.textQuotes?.length || text(facts.text).trim()) detail.timelineSections.push(...content(text(facts.text) || event.preview));
     if (event.kind === 'compaction') detail.inspectorSections.push(notice(translate('compactionNotice')));
   } else if (!protocolSections(detail, raws[0])) {
     detail.timelineSections.push(...content(text(facts.text) || event.preview));
@@ -309,6 +339,7 @@ async function buildWorkbuddyEventDetail(index, session, eventId, layer = 'main'
     detail.timelineSections.unshift(notice(translate('subagentNotice'), 'content'));
     context.push([translate('parentSession'), session.parentSessionId]);
   }
+  if (facts.promptContext?.length) detail.inspectorSections.push(fallback(translate('promptContext'), facts.promptContext));
   if (facts.desktopOrigin) {
     detail.timelineSections.unshift(notice(translate('scheduledNotice'), 'content'));
     detail.inspectorSections.push(kv(translate('automationOrigin'), [[translate('source'), 'workbuddy.db: sessions + automation_runs'],
