@@ -212,6 +212,8 @@ M1／M2 已加入 `test/helpers/opencode-fixture.js`、固定 DDL、`test/fixtur
 
 - 2026-12-12，#143 兼容边界：保留映射版本切换时的快照校验。对同一 2.1.4 合成数据库，旧映射生成的引用在新版返回 `STALE_REFERENCE`，重新检索后生成的引用可在同版本重启后使用。见[升级说明](../../usage/history-retrieval.md)和[生命周期回归](../../../test/opencode-lifecycle.test.js)。
 
+- 2026-12-12，M4 后续验证：六版新建库各十项通过，2.0.26 缺列被拒绝。顺序升级和 2.0.26 直升 2.5.1 均可回读混合历史。加入只读版本发现，兼容工作流进入默认分支后按周执行。详见[矩阵与复跑步骤](../../design-docs/opencode-compatibility-maintenance.md)。 / M4 follow-up on 2026-12-12 verified ten checks each on six releases with fresh databases and confirmed the 2.0.26 rejection. Sequential and direct upgrades preserved mixed history. Added read-only weekly release discovery for the default branch. See the [matrix and replay steps](../../design-docs/opencode-compatibility-maintenance.md).
+
 固定源码入口：
 
 - [OpenCode export 过滤](https://github.com/anomalyco/opencode/blob/68bc26b7da1990ce10ffecfbc1e09eb13aa5d824/packages/core/src/session/transfer.ts#L165)

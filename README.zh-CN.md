@@ -147,7 +147,7 @@ npm run dev -- --source workbuddy --repo /path/to/project --workbuddy-home /path
 
 ## 此 checkout 的原生 OpenCode 会话支持
 
-源码 checkout 可读取 OpenCode 原生 SQLite 历史，已用 **2.1.4**、**2.2.0** 和 **2.5.1** 验证对应布局。请使用开发 checkout 运行以下命令。[源码配置与构建](docs/development.md)
+源码 checkout 可读取 OpenCode 原生 SQLite 历史，已用 **2.0.27**、**2.1.4**、**2.2.0**、**2.2.2**、**2.4.6** 和 **2.5.1** 验证对应布局。请使用开发 checkout 运行以下命令。[源码配置与构建](docs/development.md)
 
 ```sh
 npm run dev -- --source opencode --repo /path/to/project --opencode-home /path/to/opencode.db

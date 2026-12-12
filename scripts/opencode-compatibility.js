@@ -62,6 +62,50 @@ async function stop(child) {
     await until(() => child.exitCode !== null || child.signalCode !== null, 5000);
   }
 }
+async function startProducer(binary, env, project, shutdown) {
+  const port = await freePort();
+  const child = spawn(binary, ['serve', '--hostname', '127.0.0.1', '--port', String(port)], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  // Do not put upstream logs, responses, paths, or authentication in public artifacts.
+  child.stdout.resume(); child.stderr.resume();
+  let spawnError; child.on('error', error => { spawnError = error; });
+  async function request(route, method = 'GET', payload, timeout = 10000) {
+    const response = await fetch(`http://127.0.0.1:${port}${route}`, { method, signal: AbortSignal.any([shutdown.signal, AbortSignal.timeout(timeout)]),
+      headers: { authorization: `Basic ${Buffer.from(`opencode:${env.OPENCODE_SERVER_PASSWORD}`).toString('base64')}`, 'content-type': 'application/json' },
+      body: payload === undefined ? undefined : JSON.stringify(payload) });
+    if (!response.ok) { await response.body?.cancel(); throw Object.assign(new Error('Upstream HTTP request failed'), { code: `HTTP_${response.status}` }); }
+    if (response.status === 204) return null;
+    const reader = response.body.getReader(); const chunks = []; let bytes = 0;
+    try { while (true) { const part = await reader.read(); if (part.done) break; bytes += part.value.length; assert.ok(bytes <= 2 * 1024 * 1024, 'HTTP response budget'); chunks.push(part.value); } }
+    finally { await reader.cancel(); }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  }
+  try {
+    await waitForServer(request, () => {
+      if (spawnError) throw spawnError;
+      if (child.exitCode !== null || child.signalCode !== null) throw Object.assign(new Error('Producer exited'), { code: 'PRODUCER_EXITED' });
+    });
+    return { child, request };
+  } catch (error) {
+    await stop(child);
+    throw error;
+  }
+}
+async function verifyIndexedSession(index, sessionID, expected) {
+  const meta = index.sessions.find(s => s.sourceSessionId === sessionID);
+  assert.ok(meta, 'session is discoverable');
+  const session = await materializeSessionForIndex(index, meta);
+  assert.equal(session.rawEvents.length, 1 + expected.rows.length + expected.parts.length);
+  for (const raw of session.rawEvents) {
+    const result = await readIndexedRawRecord(index, session, raw.rawId);
+    const { table, messageID, ordinal } = raw.sourceLocator;
+    const original = table === 'session_v2' ? expected.session
+      : table === 'session_part' ? expected.parts.find(part => part.message_id === messageID && part.ordinal === ordinal)
+        : expected.rows.find(row => row.id === messageID);
+    assert.deepEqual(JSON.parse(result.raw), JSON.parse(JSON.stringify(original)), 'exact SQL row including JSON data string');
+  }
+  for (const event of session.logicalEvents) assert.ok(await buildEventDetailForSession(index, session, event.id, event.layer));
+  return session;
+}
 async function run(options) {
   if (process.platform !== 'linux') throw new Error('Producer probe currently supports Linux only; ordinary reader tests remain cross-platform');
   // System-managed plugins cannot be overridden completely by the supported CLI.
@@ -100,27 +144,10 @@ async function run(options) {
     });
     report.producer.reportedVersion = execFileSync(binary, ['--version'], { cwd: project, env, timeout: 15000, maxBuffer: 65536, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
     assert.equal(report.producer.reportedVersion, `opencode v${options['--version']}`);
-    const port = await freePort();
-    child = spawn(binary, ['serve', '--hostname', '127.0.0.1', '--port', String(port)], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    // Do not put upstream logs, responses, paths, or authentication in public artifacts.
-    child.stdout.resume(); child.stderr.resume();
-    let spawnError; child.on('error', error => { spawnError = error; });
-    async function request(route, method = 'GET', payload, timeout = 10000) {
-      const response = await fetch(`http://127.0.0.1:${port}${route}`, { method, signal: AbortSignal.any([shutdown.signal, AbortSignal.timeout(timeout)]),
-        headers: { authorization: `Basic ${Buffer.from(`opencode:${env.OPENCODE_SERVER_PASSWORD}`).toString('base64')}`, 'content-type': 'application/json' },
-        body: payload === undefined ? undefined : JSON.stringify(payload) });
-      if (!response.ok) { await response.body?.cancel(); throw Object.assign(new Error('Upstream HTTP request failed'), { code: `HTTP_${response.status}` }); }
-      if (response.status === 204) return null;
-      const reader = response.body.getReader(); const chunks = []; let bytes = 0;
-      try { while (true) { const part = await reader.read(); if (part.done) break; bytes += part.value.length; assert.ok(bytes <= 2 * 1024 * 1024, 'HTTP response budget'); chunks.push(part.value); } }
-      finally { await reader.cancel(); }
-      return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    }
     stage = 'server-startup';
-    await waitForServer(request, () => {
-      if (spawnError) throw spawnError;
-      if (child.exitCode !== null || child.signalCode !== null) throw Object.assign(new Error('Producer exited'), { code: 'PRODUCER_EXITED' });
-    });
+    const producer = await startProducer(binary, env, project, shutdown);
+    child = producer.child;
+    const { request } = producer;
     infrastructureReady = true;
     const main = await check('session-create', async () => {
       const result = await request('/api/session', 'POST', { id: 'ses_compat_main', title: 'Compatibility probe', location: { directory: project } });
@@ -136,19 +163,7 @@ async function run(options) {
     async function indexed(sessionID, expected) {
       const index = await buildOpenCodeIndex({ sourceHome: dbPath, repoRoot: project, snapshotBase: path.join(root, 'snapshots') });
       indexes.push(index);
-      const meta = index.sessions.find(s => s.sourceSessionId === sessionID);
-      assert.ok(meta, 'session is discoverable');
-      const session = await materializeSessionForIndex(index, meta);
-      assert.equal(session.rawEvents.length, 1 + expected.rows.length + expected.parts.length);
-      for (const raw of session.rawEvents) {
-        const result = await readIndexedRawRecord(index, session, raw.rawId);
-        const { table, messageID, ordinal } = raw.sourceLocator;
-        const original = table === 'session_v2' ? expected.session
-          : table === 'session_part' ? expected.parts.find(part => part.message_id === messageID && part.ordinal === ordinal)
-            : expected.rows.find(row => row.id === messageID);
-        assert.deepEqual(JSON.parse(result.raw), JSON.parse(JSON.stringify(original)), 'exact SQL row including JSON data string');
-      }
-      for (const event of session.logicalEvents) assert.ok(await buildEventDetailForSession(index, session, event.id, event.layer));
+      const session = await verifyIndexedSession(index, sessionID, expected);
       return { index, session, expected };
     }
     await check('database-layout', async () => { report.databaseSchema = sql().schema; assert.ok(report.databaseSchema.length > 0); });
@@ -267,4 +282,4 @@ if (require.main === module) {
     process.exitCode = report.outcome === 'passed' ? 0 : report.outcome === 'review-required' ? 2 : 1;
   })().catch(() => { console.error(`Compatibility probe could not run. ${HELP}`); process.exitCode = 1; });
 }
-module.exports = { parseArgs, run, markdown, safeCode, stop, waitForServer };
+module.exports = { parseArgs, run, markdown, safeCode, stop, waitForServer, startProducer, verifyIndexedSession, until };

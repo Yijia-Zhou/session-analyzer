@@ -1,8 +1,10 @@
 name: OpenCode compatibility
 
-# Deliberately separate from PR CI. Add scheduling only after manual evidence
-# has been reviewed; discovering a release never changes supported profiles.
+# The scheduled job only reads release metadata. Running upstream binaries
+# remains a separate, explicitly requested operation.
 on:
+  schedule:
+    - cron: '17 4 * * 1'
   workflow_dispatch:
     inputs:
       candidate_version:
@@ -15,7 +17,25 @@ permissions:
   contents: read
 
 jobs:
+  releases:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Compare stable npm and GitHub releases with the reviewed version
+        run: |
+          set -eo pipefail
+          node scripts/check-opencode-release.js | tee -a "$GITHUB_STEP_SUMMARY"
+
   compatibility:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

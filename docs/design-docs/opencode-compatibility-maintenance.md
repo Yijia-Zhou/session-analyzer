@@ -12,11 +12,15 @@ Local producer evidence on Linux x64 and Node 24.19.0 / Linux x64、Node 24.19.0
 
 | Version / 版本 | Source commit / 源码提交 | Observed result / 实测结果 | Support / 支持 |
 | --- | --- | --- | --- |
+| 2.0.26 | `9b4ec5714d481559990db0a816d5dec19541a814` | Three passed, snapshot rejected, six unrun / 三项通过，快照拒绝，六项未运行 | Missing `project.time_archived` / 缺少该列 |
+| 2.0.27 | `1f4d07a4a519185955ae8ab2ea3607805509e386` | Ten passed, same database schema as 2.1.4 / 十项通过，实库结构与 2.1.4 一致 | Inline / 内联 |
 | 2.1.4 | `68bc26b7da1990ce10ffecfbc1e09eb13aa5d824` | Ten named checks passed; independent repeat produced equal source/schema/shape fingerprints / 十项具名检查通过，独立复跑源码／schema／形态摘要一致 | Existing accepted native profile / 既有已接纳原生 profile |
 | 2.2.0 | `1097e2668b1e08ad63bdf0b1c4860b9bc01e420c` | Ten checks passed after admitting the inline message layout with `blob`/`blob_ref` and without `session_pending` / 适配含 `blob`／`blob_ref`、已移除 `session_pending` 的内联消息布局后，十项检查通过 | Blob-backed references / blob 附件引用 |
+| 2.2.2 | `098aa7fd6e02b03d6fc410f0b052038c7d4c5e81` | Ten passed, local streamed reply stored inline / 十项通过，本地流式回复内联保存 | `session_part` table with inline fallback / 分表布局兼容内联 |
+| 2.4.6 | `9f37636147b5426080bb14cac524cca7ca71f116` | Ten passed, local streamed reply stored in `session_part` / 十项通过，本地流式回复分表保存 | Split and inline / 分表与内联 |
 | 2.5.1 | `d98c6c183c72d0f9aa66108721b2a27c04936df2` | Ten checks passed. Separate free-model runs verified split reasoning, tool calls/results and reply text, plus a PNG stored by reference / 十项检查通过。独立免费模型实测验证分表 reasoning、工具调用／结果、回复文本及按引用存储的 PNG | Split assistant parts and inline fallback / 分表助手片段及仍在原处的内联片段 |
 
-The 2.2.0 probe previously stopped with `OPENCODE_SCHEMA_UNSUPPORTED`. In the new comparison, both candidates reported `review-required` for source and schema drift with all behavior checks passed. The GitHub workflow has a separate result. An incomplete shape inventory remains uncomparable (`null`). / 2.2.0 探针此前在 `OPENCODE_SCHEMA_UNSUPPORTED` 停止。新对照中两版的行为检查全部通过，因源码和 schema 漂移仍报告 `review-required`。GitHub workflow 另计结果。未完整采集的形态集合仍标记为不可比较（`null`）。
+On 2026-12-12 the same Analyzer runtime (`5f1ad74`) ran all seven fresh database probes. The five successful candidates still report `review-required` because source or migration hashes changed relative to 2.1.4. 2.0.26 failed the fourth check with `OPENCODE_SCHEMA_UNSUPPORTED`. Its incomplete shape comparison is `null`. These results cover the listed releases only. / 2026-12-12 在同一分析器运行时代码（`5f1ad74`）上复跑七个新建库。通过行为检查的五个候选因源码或迁移摘要相对 2.1.4 有变化，仍报告 `review-required`。2.0.26 在第四项检查返回 `OPENCODE_SCHEMA_UNSUPPORTED`，形态采集不完整，对比值为 `null`。这些结果仅覆盖表中版本。
 
 The dev commit `c9b55845035db9bf6ce6bd8dafafb86107c7c9f2` adds `blob_ref_v2` against `blob_v2`, retains the previous blob tables, and keeps message references in the same `media:<hash>` form. Static review puts the change in media hydration. The dev writer was outside the execution matrix. / dev 提交新增引用 `blob_v2` 的 `blob_ref_v2`，保留旧 blob 表；消息引用仍为 `media:<hash>`。从源码判断，这次变化属于媒体内容加载。本轮实测矩阵未包含 dev writer。
 
@@ -24,7 +28,7 @@ A separate OpenCode 2.5.1 OpenRouter free-model run recorded four sessions, six 
 
 | Area / 范围 | Evidence / 依据 | Boundary / 边界 |
 | --- | --- | --- |
-| Storage layout / 存储布局 | Real producer-created SQLite columns, keys and indexes; fixed SQL/projector/migration source hashes / 实际建库的列、键、索引及固定 SQL／projector／迁移源码摘要 | Fresh database only; no user DB migration / 仅新建库，不迁移用户库 |
+| Storage layout / 存储布局 | Real producer-created SQLite columns, keys and indexes; fixed SQL/projector/migration source hashes / 实际建库的列、键、索引及固定 SQL／projector／迁移源码摘要 | Fresh database in this probe. See the separate upgrade run below. / 本探针只测新建库，另见下文升级验证。 |
 | Create, rename, metadata, delete / 创建、改名、metadata、删除 | Real HTTP handlers → producer → SQL → adapter snapshots / 真实 handler 写入，再由 SQL 与 adapter 快照核验 | Synthetic isolated project / 隔离合成项目 |
 | Shell running → exited / shell 从运行到结束 | Real shell writer, fixed message ID, nonzero exit, ordered API/SQL equality / 真实 shell writer、固定消息 ID、非零退出及有序 API／SQL 比较 | No assistant/model execution / 不执行 assistant／模型 |
 | Export filtering / export 过滤 | Running shell absent from export but present in SQL and captured Raw; completed export equals SQL / 运行中 shell 在 export 缺失、SQL 与 Raw 保留，完成后 export 与 SQL 相符 | Does not prove every interrupted assistant shape / 不证明所有中断 assistant 形态 |
@@ -52,6 +56,26 @@ Run the npm installation command from outside the checkout. Paths above are exam
 
 For a candidate, install its exact version and fetch its corresponding tag, then supply `--baseline-report /tmp/oc-baseline-report/report.json`. Baseline and candidate must use the same Analyzer commit, actual runtime digest (`src/` plus package manifests), Node version, platform and exact probe digest. Repeating 2.1.4 with this option is a useful comparison self-check. The ordinary offline tests also inject changed source hashes, SQL layouts, message shapes, missing rows, bad cursors and incomplete evidence. / 候选版本需精确安装并拉取对应 tag，再提供 baseline-report 参数。两次运行须使用相同 Analyzer 提交、实际运行代码摘要（src/ 与包清单）、Node 版本、平台及精确探针摘要；以相同参数复跑 2.1.4 可自检比较稳定性。普通离线测试另注入源码、SQL、消息形态变化、缺行、异常游标与不完整依据。
 
+## Disposable upgrade replay / 隔离升级复跑
+
+The Linux-only [upgrade script](../../scripts/opencode-upgrade.js) takes increasing version and binary pairs. Install each exact platform package as above. The script checks its reported version and creates one private database per run. Only the OpenCode processes perform migrations. No existing database path, model credentials or external inference endpoint is needed. / [升级脚本](../../scripts/opencode-upgrade.js) 仅在 Linux 上运行。按上文安装各精确版本的平台包，再按版本递增传入版本号和二进制路径。脚本核对版本，每次运行新建一个私有库，只有 OpenCode 进程执行迁移。无需提供已有数据库路径、模型凭据或外部推理服务。
+
+```bash
+# Bash, using the installation prefixes above / 使用上文的安装前缀
+replay_opencode_upgrade() {
+  local v
+  local args=()
+  for v in "$@"; do
+    args+=("$v" "/tmp/oc-producer-$v/node_modules/@opencode/cli-linux-x64-baseline/bin/opencode")
+  done
+  node scripts/opencode-upgrade.js "${args[@]}"
+}
+replay_opencode_upgrade 2.0.26 2.0.27 2.1.4 2.2.0 2.2.2 2.4.6 2.5.1
+replay_opencode_upgrade 2.0.26 2.5.1
+```
+
+Both paths passed on 2026-12-12. Each step appends a shell command to the same session and imports a separate settled conversation. After the expected rejection of the initial 2.0.26 schema, every step checks all prior messages against HTTP and SQLite, reads Detail and exact Raw rows, and searches for each answer. From 2.2.2 the CLI also sends a prompt to a loopback server that returns fixed text. The real writers preserved the 2.2.2 inline reply alongside split 2.4.6 and 2.5.1 replies. The final sequential database contained seven shell commands, seven imports and three prompted sessions. This checks persistence and retrieval with synthetic inputs. Production databases, model quality and arbitrary upgrade paths remain untested. / 2026-12-12 两条路径均通过。每步向同一会话追加一条 Shell 命令，并另行导入一组已完成对话。起始 2.0.26 布局按预期被拒绝，之后每步都核对历史消息的 HTTP 与 SQLite 内容、Detail、逐行 Raw 及各回复的搜索结果。从 2.2.2 起，CLI 还向返回固定文本的本地回环服务发送提示。真实写入器保留了 2.2.2 内联回复以及 2.4.6 和 2.5.1 的分表回复。顺序升级最终包含七条命令、七组导入对话和三个提示会话。验证使用合成输入，未覆盖生产库、模型质量或任意升级组合。
+
 ## Reports and failures / 报告与失败
 
 Each run writes only `report.json` and `report.md` to the chosen output directory. Reports include producer version/source commit/binary hash, Analyzer commit/worktree state/runtime digest, Node version/platform, probe digest, selected source and full migration-tree digests, database schema, value-free message shapes, ten named checks and explicit gaps. They contain no raw message payloads, database copies, producer logs, server passwords or API credentials. / 每轮仅在所选目录写入 JSON 与 Markdown 报告，包含 producer 版本／源码提交／二进制摘要、Analyzer 提交／工作区状态／运行代码摘要、Node 版本／平台、探针摘要、选定源码与完整迁移树摘要、数据库结构、无字段值的消息形态、十项具名检查及明确缺口。不保存原始消息正文、数据库副本、producer 日志、服务密码或 API 凭据。
@@ -66,8 +90,8 @@ Checks after a failure are `not-run`, never silently passed. A source hash diffe
 
 The process uses fresh XDG/config/data directories and a private local server password. Provider keys and inherited config/launch hooks are excluded; managed HTTP proxy and CA trust settings are retained. Model downloads/free providers/automatic updates are disabled. Hosts with `/etc/opencode` are rejected because the CLI can load system plugins. The shell is bounded and released on ordinary failures; the producer is stopped before snapshots and temporary data are removed. Abrupt machine termination may leave temp files; reports never advertise cleanup success before it completes. / 进程使用新建 XDG／配置／数据目录及私有本地服务密码；不继承 provider key、配置覆盖及启动 hook，保留托管 HTTP proxy 与 CA 信任。关闭模型目录下载、免费 provider 与自动更新；存在系统配置目录的主机会被拒绝。Shell 有时限且普通失败时释放；先停 producer，再清理快照与临时数据。机器异常终止仍可能留下临时文件，报告只有在清理完成后才声明成功。
 
-## CI boundary / CI 边界
+## Release discovery and CI / 版本发现与 CI
 
-`.github/workflows/opencode-compatibility.yml` is **workflow_dispatch only**. It runs baseline 2.1.4 first, then an optional exact stable candidate, and uploads only the four explicitly named report files for 14 days. It neither reads repository secrets nor calls a model. No cron is enabled in this increment. GitHub exposes dispatch after the workflow exists on the repository's default branch; the CLI is usable before that. / 独立 workflow 仅支持手动触发，先跑 2.1.4 基线，再跑可选的精确稳定候选，且仅上传四个明确报告文件、保留 14 天。不读取仓库 secrets、不调用模型；本轮不启用定时任务。Workflow 进入默认分支后 GitHub 才提供 dispatch；CLI 可提前使用。
+Run `node scripts/check-opencode-release.js` to compare the npm `@opencode/cli` stable version with the highest stable Git tag and the reviewed version and commit in [the checker](../../scripts/check-opencode-release.js). Exit 0 means agreement, 2 requests review for a change or mismatch, and 1 means discovery failed. Resolve mismatches first. For a new release, pin its version and tag commit, run the baseline and candidate probes and replay upgrades before updating `REVIEWED` and this matrix. Keep the fixed 2.1.4 probe baseline separate. / 运行 `node scripts/check-opencode-release.js`，核对 npm 的 `@opencode/cli` 稳定版、最高稳定 Git 标签与[检查脚本](../../scripts/check-opencode-release.js)中的已审阅版本和提交。退出码 0 表示一致，2 表示发现变化或不一致、需要审阅，1 表示采集失败。先解决渠道不一致。遇到新版时，固定版本与标签提交，复跑基线、候选和升级验证后再更新 `REVIEWED` 与本表。探针基线仍固定在 2.1.4。
 
-Ordinary CI only executes `test/opencode-compatibility.test.js` with local synthetic inputs; it does not install the producer or access a model/network service for these tests. / 普通 CI 仅用本地合成输入执行维护工具测试，不因此安装 producer 或访问模型／网络服务。
+[OpenCode compatibility](../../.github/workflows/opencode-compatibility.yml) checks metadata each Monday at 04:17 UTC once the workflow reaches the default branch. A nonzero exit fails the scheduled job. No packages are installed and no upstream binary is executed by discovery. Manual dispatch remains separate and runs the baseline plus an optional exact candidate. It uploads only their JSON and Markdown reports for 14 days. Ordinary CI uses offline fixtures. / [兼容工作流](../../.github/workflows/opencode-compatibility.yml) 进入默认分支后，每周一 UTC 04:17 检查元数据，非零退出会导致定时任务失败。发现阶段不安装包、不执行上游二进制。手动触发仍独立运行基线和可选的精确候选，仅上传 JSON 和 Markdown 报告，保留 14 天。普通 CI 只使用离线样本。

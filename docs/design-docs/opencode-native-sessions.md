@@ -2,9 +2,11 @@
 
 ## Scope and authority / 范围与依据
 
-The source-checkout adapter recognizes three native SQLite layouts verified against OpenCode **2.1.4**, **2.2.0**, and **2.5.1**. Admission uses the persisted schema, including the ordering indexes, because a newer database can still contain earlier sessions. The [compatibility matrix](opencode-compatibility-maintenance.md) records the pinned sources and verification scope. / 源码 checkout 适配器识别三种原生 SQLite 布局，分别以 OpenCode **2.1.4**、**2.2.0**、**2.5.1** 验证。新数据库可保留旧版本会话，读取器依据落盘结构及排序索引判断能否读取。[兼容矩阵](opencode-compatibility-maintenance.md)记录固定源码及验证范围。
+The source-checkout adapter recognizes three native SQLite layouts verified against OpenCode **2.0.27**, **2.1.4**, **2.2.0**, **2.2.2**, **2.4.6**, and **2.5.1**. Admission uses the persisted schema, including the ordering indexes, because a newer database can still contain earlier sessions. The [compatibility matrix](opencode-compatibility-maintenance.md) records the pinned sources and verification scope. / 源码 checkout 适配器识别三种原生 SQLite 布局，分别以 OpenCode **2.0.27**、**2.1.4**、**2.2.0**、**2.2.2**、**2.4.6** 和 **2.5.1** 验证。新数据库可保留旧版本会话，读取器依据落盘结构及排序索引判断能否读取。[兼容矩阵](opencode-compatibility-maintenance.md)记录固定源码及验证范围。
 
 The [research report](opencode-v2-adaptation-research.md) records upstream source, isolated real cases and evidence limitations. The [implementation plan](../exec-plans/active/2026-10-28-opencode-v2-adaptation.md) owns execution and verification status. Reader tests use minimized synthetic data with fixed upstream shapes; ordinary tests and product reads do not install or start OpenCode, call a model, or require an API key. / [研究报告](opencode-v2-adaptation-research.md)记录上游源码、隔离真实案例及证据边界；[实施计划](../exec-plans/active/2026-10-28-opencode-v2-adaptation.md)记录执行与验证状态。阅读器测试使用固定上游形态的最小合成数据；普通测试和产品读取不安装或启动 OpenCode、不调用模型、不要求 API key。
+
+A fresh 2.0.26 database lacks `project.time_archived` and returns `OPENCODE_SCHEMA_UNSUPPORTED`. In isolated tests, opening it with OpenCode 2.0.27 or 2.5.1 applied upstream migrations and made the earlier sessions readable. The Analyzer never migrates the source. / 新建的 2.0.26 库缺少 `project.time_archived`，会返回 `OPENCODE_SCHEMA_UNSUPPORTED`。隔离实测中，分别使用 OpenCode 2.0.27 或 2.5.1 打开旧库，由上游完成迁移后，分析器可以读取早期会话。分析器自身不迁移来源库。
 
 ## Source selection / 来源选择
 
