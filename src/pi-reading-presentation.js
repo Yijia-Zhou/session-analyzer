@@ -100,7 +100,7 @@ function branchUsageSections(rows) {
     }
     sections.push(kv(`Selected branch usage: ${categories[category] || category}`, entries));
   }
-  sections.push(notice('Missing or invalid usage is not zero. Reasoning is an output subset and 1 hour cache writes are a cache write subset; neither is added again. Recorded usage does not establish billed amounts or attribute unattributed work to the selected model.'));
+  sections.push(notice('Missing or invalid usage is not zero. Output includes reasoning and image tokens. Cache writes include 1 hour cache writes. These subsets are counted only once. Recorded usage does not establish billed amounts or attribute unattributed work to the selected model.'));
   return sections;
 }
 

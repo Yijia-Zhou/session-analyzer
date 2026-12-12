@@ -30,7 +30,7 @@ async function fixture(t, extraBranches = 0, statistics = false) {
   if (statistics) {
     rows.find((row) => row.id === 'call-a').parentId = 'shared-result-a';
     rows.find((row) => row.id === 'summary-b').parentId = 'shared-result-b';
-    rows.find((row) => row.id === 'call-a').message.usage = { input: 0, output: null, cacheRead: 123456789012345680 };
+    rows.find((row) => row.id === 'call-a').message.usage = { input: 0, output: null, imageOutput: 4, cacheRead: 123456789012345680 };
     rows.find((row) => row.id === 'answer-b').message.usage = null;
     rows.splice(3, 0,
       { type: 'message', id: 'shared-call', parentId: 'name', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'shared-tool', name: 'bash', arguments: { command: 'shared request' } }] } },
@@ -813,6 +813,10 @@ for (const [locale, width] of [['en-US', 1440], ['zh-CN', 390]]) test(`pi whole-
   const input = assistant.locator('[data-pi-usage-field="input"]');
   assert.match(await input.innerText(), locale === 'en-US' ? /0 recorded partial sum/ : /0 已记录部分和/);
   assert.match(await input.innerText(), locale === 'en-US' ? /1 recorded · 1 missing · 0 invalid/ : /1 已记录 · 1 缺失 · 0 无效/);
+  const imageOutput = await assistant.locator('[data-pi-usage-field="imageOutput"]').innerText();
+  assert.match(imageOutput, locale === 'en-US' ? /Image tokens \(output subset\)[\s\S]*4 recorded partial sum/ : /图像 token（输出子集）[\s\S]*4 已记录部分和/);
+  assert.match(imageOutput, locale === 'en-US' ? /1 recorded · 1 missing · 0 invalid/ : /1 已记录 · 1 缺失 · 0 无效/);
+  assert.match(await statistics.innerText(), locale === 'en-US' ? /Output includes reasoning and image tokens/ : /输出包含推理和图像 token/);
   assert.match(await assistant.locator('[data-pi-usage-field="output"]').innerText(), locale === 'en-US' ? /Unknown[\s\S]*0 recorded · 1 missing · 1 invalid/ : /未知[\s\S]*0 已记录 · 1 缺失 · 1 无效/);
   assert.match(await statistics.locator('[data-pi-usage-category="usage"] [data-pi-usage-field="input"]').innerText(), locale === 'en-US' ? /Unknown \(sum overflow\)/ : /未知（求和溢出）/);
   assert.match(await statistics.locator('[data-pi-usage-category="branch_summary"]').innerText(), locale === 'en-US' ? /Records eligible for usage: 1 · Usage receipts: 0 · Without saved usage: 1/ : /可记录用量的记录：1 · 用量回执：0 · 未保存用量：1/);

@@ -5866,7 +5866,7 @@ function renderPiNativeStatistics(statistics) {
     ['piNativeMessages', ['userMessages', 'assistantMessages', 'systemMessages', 'otherMessages']],
     ['piNativeTools', ['assistantToolRequests', 'toolResultMessages', 'directShellExecutions']],
   ];
-  const fields = ['input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h', 'reasoning', 'totalTokens'];
+  const fields = ['input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h', 'reasoning', 'imageOutput', 'totalTokens'];
   const categories = ['assistant', 'tool_nested_model_work', 'usage', 'compaction', 'branch_summary'];
   const usage = categories.filter((category) => statistics.usageByCategory?.[category]).map((category) => {
     const group = statistics.usageByCategory[category];
