@@ -10,6 +10,7 @@ const assert = require('node:assert/strict');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const i18n = require('../src/shared/i18n');
 const { zstdCompressSync } = require('node:zlib');
 const { buildDeepSeekIndex, deepSeekAdapter, readDeepSeekRawRecord } = require('../src/deepseek-harness');
 const { materializeSessionForIndex, validateIndexOwnershipForCommit, buildEventDetailForSession } = require('../src/source-adapters');
@@ -149,6 +150,18 @@ for (const compressed of [false, true]) {
     assert.deepEqual(await fieldsAt(15), {});
     assert.deepEqual(await fieldsAt(0), { 'Working directory': '/synthetic/rc' });
     assert.equal((await fieldsAt(1))['Proposal call ID'], 'proposal-call');
+    for (const [seq, en, zh] of [
+      [1, 'Action card decision (plugin)', '操作卡片决定（插件）'],
+      [5, 'Action card decision (native)', '操作卡片决定（原生）'],
+    ]) {
+      const event = eventAt(seq);
+      assert.equal(event.label, en);
+      for (const [locale, label] of [['en-US', en], ['zh-CN', zh]]) {
+        assert.equal(i18n.eventKindLabel(event.subtype, locale), label);
+        assert.equal(i18n.rawRecordLabel(event.subtype, locale), locale === 'en-US' ? rows[seq].type : zh);
+        assert.equal((await buildEventDetailForSession(index, session, event.id, 'protocol', { locale })).title, label);
+      }
+    }
     assert.equal(eventAt(2).label, 'Manual retry');
     assert.ok((await detailAt(2)).inspectorSections.flatMap(section => section.entries || [])
       .some(entry => entry.key === 'Request ID' && entry.value === 'browser-request'));
