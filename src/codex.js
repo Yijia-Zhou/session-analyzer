@@ -1698,11 +1698,7 @@ function localizeDetailSections(sections, locale) {
 function localizedLogicalLabel(logical, locale) {
   if (!logical) return '';
   const label = sanitizeLogicalEnvelopeValue(logical.label);
-  const translated = i18n.lookupKnownLabel(label, locale);
-  if (translated) return translated;
-  if (label) return label;
-  if (logical.layer === 'protocol') return eventKindLabel(logical.subtype || logical.kind, locale);
-  return '';
+  return i18n.logicalEventLabel({ label, layer: logical.layer, kind: logical.kind, subtype: logical.subtype }, locale);
 }
 
 function readSessionIndexEntry(line) {

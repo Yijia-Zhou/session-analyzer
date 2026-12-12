@@ -1428,7 +1428,7 @@ async function refreshProjectList({ retryScope = true } = {}) {
     renderProjects();
     if (el.projectStatus) {
       el.projectStatus.textContent = state.projects.length
-        ? t('projectActivityLoading', { sourceHome: summary.sourceHome })
+        ? t('projectActivityLoading', { sourceHome: summary.sourceRoot || summary.sourceHome })
         : t('discoveringProjects');
     }
   }
@@ -1459,8 +1459,8 @@ async function refreshProjectList({ retryScope = true } = {}) {
   renderSourceSwitch();
   if (el.projectStatus) {
     el.projectStatus.textContent = state.projects.length
-      ? t('projectCandidates', { count: state.projects.length, sourceHome: data.sourceHome })
-      : t('noProjectCandidates', { sourceHome: data.sourceHome });
+      ? t('projectCandidates', { count: state.projects.length, sourceHome: data.sourceRoot || data.sourceHome })
+      : t('noProjectCandidates', { sourceHome: data.sourceRoot || data.sourceHome });
   }
   return data;
 }
@@ -4222,7 +4222,7 @@ function normalizedKindOptions(layerId = activeLayerId()) {
     ? state.sessionEventKinds
     : state.eventKinds;
   for (const item of source?.[layerId] || []) {
-    const value = String(item?.value || '').trim();
+    const value = String(item?.value ?? '');
     if (!value || seen.has(value)) continue;
     seen.add(value);
     options.push({
@@ -4307,6 +4307,7 @@ function kindControlValue(search = currentSearchState()) {
 
 function kindFilterDisplayLabel(search = currentSearchState()) {
   const kind = search.kind || (search.codeModeRequest ? 'code_mode_operation' : '');
+  if (search.layer === 'raw') return i18n.rawRecordLabel(kind, state.locale);
   if (kind !== 'code_mode_operation' || !search.codeModeRequest) return kindLabel(kind);
   return `${kindLabel(kind)} › ${t('declaredRequestOption', {
     value: codeModeRequestDisplayLabel(search.codeModeRequest),
@@ -12118,8 +12119,9 @@ el.searchAssist?.addEventListener('change', (event) => {
   }
   const control = event.target.closest('[data-search-filter-control]');
   if (!control) return;
-  if (control.dataset.searchFilterControl === 'file') hideFileSuggestions();
-  applySearchFilter(control.dataset.searchFilterControl, control.value.trim());
+  const key = control.dataset.searchFilterControl;
+  if (key === 'file') hideFileSuggestions();
+  applySearchFilter(key, key === 'file' ? control.value.trim() : control.value);
 });
 
 el.searchAssist?.addEventListener('input', (event) => {
@@ -12163,7 +12165,8 @@ el.searchAssist?.addEventListener('keydown', (event) => {
   if (!control) return;
   event.preventDefault();
   hideFileSuggestions();
-  applySearchFilter(control.dataset.searchFilterControl, control.value.trim());
+  const key = control.dataset.searchFilterControl;
+  applySearchFilter(key, key === 'file' ? control.value.trim() : control.value);
 });
 
 el.searchLayerShortcut?.addEventListener('click', () => {

@@ -1,5 +1,6 @@
 'use strict';
 
+const i18n = require('./shared/i18n');
 const { createTranscriptMarkdownRenderer } = require('./shared/transcript-markdown');
 const { nativePatchSections } = require('./pi-native-tools');
 const { recordedConfiguration, recordedStateSections } = require('./pi-recorded-state');
@@ -26,6 +27,17 @@ const contextText = (value) => value === null || ['string', 'number', 'boolean']
 const kv = (entries, purpose = 'context', title = '') => ({ type: 'kv', purpose, ...(title ? { title } : {}),
   entries: entries.filter(([, value]) => value !== undefined && value !== '').map(([key, value]) => ({ key, value: contextText(value) })) });
 const notice = (text, purpose = 'context') => ({ type: 'notice', purpose, level: 'info', text });
+const assistantFields = [
+  ['responseId', 'Provider response ID'],
+  ['rawStopReason', 'Raw stop reason'],
+  ['thinkingLevel', 'Requested thinking level'],
+  ['providerThinkingLevel', 'Provider thinking level'],
+];
+function bashOutputSaveError(message) {
+  if (message?.truncated !== true || (typeof message.fullOutputPath === 'string' && message.fullOutputPath)) return '';
+  return typeof message.fullOutputError === 'string' ? message.fullOutputError : '';
+}
+
 function content(text, purpose = 'content') {
   const source = String(text || '');
   return withMarkdownSource({ type: 'markdown', purpose, html: markdown.render(source.slice(0, 100_000)) }, source);
@@ -39,7 +51,10 @@ function residualFields(raw, event) {
   if (type === 'session') remove('version', 'cwd', 'parentSession');
   if (type === 'message' && rest.message && typeof rest.message === 'object') {
     const { role, timestamp: messageTimestamp, model, provider, api, durationMs, ...message } = rest.message;
-    if (role === 'assistant') for (const key of ['stopReason', 'errorMessage', 'usage']) delete message[key];
+    if (role === 'assistant') {
+      for (const key of ['stopReason', 'errorMessage', 'usage']) delete message[key];
+      for (const [key] of assistantFields) if (typeof message[key] === 'string') delete message[key];
+    }
     // Main content and tool requests/results have their own sections. Unknown
     // blocks retain only that block; never repeat the whole message envelope.
     const unknownBlock = event.subtype.match(/^pi_content_.*_(\d+)$/);
@@ -49,6 +64,7 @@ function residualFields(raw, event) {
     if (['command', 'other_tool_call', 'patch'].includes(event.kind)) {
       for (const key of ['toolCallId', 'toolName', 'isError', 'details', 'nestedCalls', 'command', 'output', 'exitCode',
         'cancelled', 'truncated', 'fullOutputPath', 'excludeFromContext']) delete message[key];
+      if (event.subtype === 'pi_bash_execution' && bashOutputSaveError(rest.message)) delete message.fullOutputError;
     }
     if (!Object.keys(message).length) delete rest.message;
     else rest.message = message;
@@ -71,7 +87,7 @@ async function buildPiEventDetail(index, session, eventId, layer = 'main', optio
     const text = snapshot.lines[raw.line - 1];
     let parsed; try { parsed = JSON.parse(text); } catch { parsed = null; }
     return boundedDetail({ id: raw.rawId, schemaVersion: CANONICAL_SCHEMA_VERSION, sourceKind: 'pi', kind: raw.payloadType,
-      subtype: raw.role || '', layer: 'raw', title: raw.payloadType, sourceLocator: raw.sourceLocator,
+      subtype: raw.role || '', layer: 'raw', title: i18n.rawRecordLabel(raw.payloadType, options.locale), sourceLocator: raw.sourceLocator,
       sourceRecordType: raw.recordType, sourceEventType: raw.payloadType, meta: { source: raw.source }, rawRefs: [piRawRef(raw)],
       timelineSections: parsed === null ? [{ type: 'code', purpose: 'content', code: safe(text), language: 'text' }]
         : [{ type: 'raw_json', purpose: 'fallback', title: 'Physical pi JSONL record', value: safe(sanitizePiImageRecord(parsed)), expanded: true }],
@@ -82,7 +98,7 @@ async function buildPiEventDetail(index, session, eventId, layer = 'main', optio
   const raws = event.rawRefs.map((ref) => session.rawEvents.find((raw) => raw.rawId === ref.rawId)).filter(Boolean);
   const facts = event.pi || {};
   const detail = { id: event.id, schemaVersion: event.schemaVersion, sourceKind: 'pi', kind: event.kind,
-    subtype: event.subtype, layer: event.layer, title: event.label || event.toolName || event.kind,
+    subtype: event.subtype, layer: event.layer, title: i18n.logicalEventLabel(event, options.locale),
     sourceLocator: event.sourceLocator, meta: { source: event.source }, rawRefs: event.rawRefs,
     timelineSections: [], inspectorSections: [] };
   // Readable summaries lead; the full typed evidence stays available in a
@@ -98,6 +114,13 @@ async function buildPiEventDetail(index, session, eventId, layer = 'main', optio
     ['API', raws[0]?.parsed?.message?.api],
     ['Status', event.status], ['Stop reason', raws[0]?.role === 'assistant' ? raws[0]?.parsed?.message?.stopReason : undefined],
     ['Tool call id', facts.callId], ['Pairing evidence', facts.pairing]];
+  const sourceMessage = raws[0]?.parsed?.message;
+  if (raws[0]?.role === 'assistant' && sourceMessage) {
+    for (const [key, label] of assistantFields) {
+      if (typeof sourceMessage[key] === 'string') context.push([label, sourceMessage[key]]);
+    }
+    if (Number.isFinite(sourceMessage.durationMs) && sourceMessage.durationMs >= 0) context.push(['Response duration (ms)', sourceMessage.durationMs]);
+  }
   if (['command', 'other_tool_call', 'patch'].includes(event.kind)) {
     const native = nativeToolReadingSections(facts, facts.pairing === 'exact_id_ancestor'
       ? raws.filter((raw) => raw.role === 'toolResult').map((raw) => raw.parsed.message) : []);
@@ -120,8 +143,12 @@ async function buildPiEventDetail(index, session, eventId, layer = 'main', optio
       if (message?.role === 'toolResult' && message.details !== undefined) detail.inspectorSections.push({ type: 'json', purpose: 'context', title: 'Recorded tool result details', value: safe(message.details) });
     }
     if (event.subtype === 'pi_bash_execution') {
+      const saveError = bashOutputSaveError(sourceMessage);
+      if (saveError) detail.timelineSections.unshift({
+        type: 'notice', purpose: 'result', level: 'warning', text: 'Output is truncated. Pi could not save the full output.',
+      });
       context.push(['Cancelled', facts.cancelled], ['Truncated', facts.truncated], ['Excluded from model context', facts.excludeFromContext],
-        ['Full output path (reference only)', facts.fullOutputPath]);
+        ['Full output path (reference only)', facts.fullOutputPath], ['Full output save error', saveError]);
     }
     if (event.outputStats.exitCode != null) context.push(['Exit code', event.outputStats.exitCode]);
     if (event.outputStats.durationMs) context.push(['Duration (ms)', event.outputStats.durationMs]);

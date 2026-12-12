@@ -163,6 +163,7 @@ test('formatHelp returns the exact public help without terminal output or traili
     "  --claude-home <path>   Claude home directory. Used only with --source claude-code. Defaults to ~/.claude.",
     "  --dsh-home <path>      DeepSeek Harness sessions persistence root. Used only with --source deepseek-harness. Defaults to ~/.dsh/sessions.",
     "  --pi-home <path>       pi agent directory containing sessions/. Used only with --source pi. Defaults to PI_CODING_AGENT_DIR or ~/.pi/agent.",
+    "                         Set PI_CODING_AGENT_SESSION_DIR to read a custom pi session directory directly.",
     "  --opencode-home <path> OpenCode data directory or SQLite database. Used only with --source opencode. Defaults to OPENCODE_DB or the OpenCode XDG data directory.",
     "  --workbuddy-home <path> WorkBuddy / CodeBuddy config root containing projects/. Used only with --source workbuddy. Defaults to CODEBUDDY_CONFIG_DIR or ~/.codebuddy.",
     "  --qoder-home <path>    Qoder home directory containing projects/. Used only with --source qoder. Defaults to ~/.qoder-cn.",

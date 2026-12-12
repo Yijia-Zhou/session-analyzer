@@ -707,6 +707,19 @@
         event: 'Event',
       },
       protocol: {
+        pi_branch: 'Session branch',
+        pi_branch_summary: 'Branch summary',
+        pi_custom: 'Custom record',
+        pi_custom_message: 'Custom message',
+        pi_label: 'Entry label',
+        pi_session_info: 'Session name',
+        pi_model_change: 'Model change',
+        pi_thinking_level_change: 'Thinking level change',
+        pi_message: 'Message record',
+        pi_context_edit: 'Context edit',
+        pi_usage: 'Recorded usage',
+        'tool-workflow/run': 'Workflow run',
+        pi_system: 'System message',
         workbuddy_scheduled_input: 'Scheduled automation input',
         'assistant/attempt': 'Uncommitted assistant attempt',
         'system/message': 'System message',
@@ -773,6 +786,21 @@
         outcome_unavailable: 'Approval was unavailable.',
       },
       logicalLabel: {
+        'pi branch': 'Session branch',
+        request_user_input: 'User input request',
+        update_plan: 'Plan update',
+        view_image: 'Image inspection',
+        js_repl_reset: 'JS REPL reset',
+        'Partial assistant output': 'Partial assistant output',
+        'Compaction failed': 'Compaction failed',
+        'Compaction incomplete': 'Compaction incomplete',
+        'Goal create': 'Goal created',
+        'Goal edit': 'Goal updated',
+        'Goal block': 'Goal blocked',
+        'Goal pause': 'Goal paused',
+        'Goal resume': 'Goal resumed',
+        'Goal cleared': 'Goal cleared',
+        'Todo list updated': 'Todo list updated',
         'Delivered assistant message': 'Assistant messaged the user',
         'Code Mode operation': 'Code Mode tool call',
         'Other tool call': 'Other tool call',
@@ -1948,6 +1976,19 @@
         event: '事件',
       },
       protocol: {
+        pi_branch: '会话分支',
+        pi_branch_summary: '分支摘要',
+        pi_custom: '自定义记录',
+        pi_custom_message: '自定义消息',
+        pi_label: '条目标签',
+        pi_session_info: '会话名称',
+        pi_model_change: '模型变更',
+        pi_thinking_level_change: '推理级别变更',
+        pi_message: '消息记录',
+        pi_context_edit: '上下文编辑',
+        pi_usage: '已记录用量',
+        'tool-workflow/run': '工作流运行',
+        pi_system: '系统消息',
         workbuddy_scheduled_input: '定时自动化输入',
         'assistant/attempt': '未提交消息的助手尝试',
         'system/message': '系统消息',
@@ -2014,6 +2055,21 @@
         outcome_unavailable: '审批不可用。',
       },
       logicalLabel: {
+        'pi branch': '会话分支',
+        request_user_input: '用户输入请求',
+        update_plan: '计划更新',
+        view_image: '图片检查',
+        js_repl_reset: '重置 JS REPL',
+        'Partial assistant output': '助手的部分输出',
+        'Compaction failed': '上下文压缩失败',
+        'Compaction incomplete': '上下文压缩未完成',
+        'Goal create': '目标已创建',
+        'Goal edit': '目标已更新',
+        'Goal block': '目标已阻塞',
+        'Goal pause': '目标已暂停',
+        'Goal resume': '目标已继续',
+        'Goal cleared': '目标已清除',
+        'Todo list updated': '待办列表已更新',
         'Delivered assistant message': '助手发给用户的消息',
         'Code Mode operation': 'Code Mode 工具调用',
         'Other tool call': '其他工具调用',
@@ -2655,7 +2711,9 @@
   }
 
   function readPath(locale, namespace, key) {
-    return catalogs[locale]?.[namespace]?.[key];
+    const entries = catalogs[locale]?.[namespace];
+    const value = entries && Object.hasOwn(entries, key) ? entries[key] : undefined;
+    return typeof value === 'string' ? value : undefined;
   }
 
   function interpolate(text, vars = {}) {
@@ -2710,7 +2768,7 @@
   }
 
   function rawRecordLabel(value, locale) {
-    const key = String(value || '').trim();
+    const key = String(value ?? '');
     if (!key) return '';
     const resolved = resolveLocale(locale);
     if (resolved === DEFAULT_LOCALE) return key;
@@ -2777,6 +2835,15 @@
   function knownLabel(label, locale) {
     const key = String(label || '').trim();
     return lookupKnownLabel(key, locale) || key;
+  }
+
+  function logicalEventLabel(event, locale) {
+    if (!event) return '';
+    const label = typeof event.label === 'string' ? event.label : '';
+    if (label.trim()) return lookupKnownLabel(label, locale) || label;
+    const subtype = event.layer === 'protocol' && typeof event.subtype === 'string' ? event.subtype.trim() : '';
+    const kind = typeof event.kind === 'string' ? event.kind.trim() : '';
+    return eventKindLabel(subtype || kind || 'event', locale);
   }
 
   function localizeCondition(condition, locale) {
@@ -2877,6 +2944,7 @@
     sectionTitle,
     lookupKnownLabel,
     knownLabel,
+    logicalEventLabel,
     localizeCondition,
     localizeProfile,
     localizeSection,

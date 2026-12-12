@@ -345,6 +345,14 @@ test('unknown display labels use shared humanization without changing machine va
   assert.deepEqual(catalog.raw[0], { value: 'future_raw_type', label: 'future_raw_type', count: 1 });
 });
 
+test('empty event labels fall back to localized kinds while raw identifiers remain literal', () => {
+  assert.equal(i18n.logicalEventLabel({ kind: 'user_message', layer: 'main', label: '  ' }, 'zh-CN'), '用户消息');
+  assert.equal(i18n.logicalEventLabel({ kind: 'protocol', layer: 'protocol', subtype: 'pi_usage' }, 'zh-CN'), '已记录用量');
+  for (const type of ['constructor', '__proto__', 'future_type', 'future_type ']) {
+    assert.equal(i18n.rawRecordLabel(type, 'zh-CN'), type);
+  }
+});
+
 test('event-kind options sort by the requested language in live and frozen catalogs', () => {
   const sessions = [{
     logicalEvents: [
@@ -499,6 +507,11 @@ test('locale keeps curated protocol labels more specific than event kind', async
 
   assert.ok(event, 'protocol timeline should preserve the curated Empty reasoning label');
   const detail = buildEventDetail(session, event.id, 'protocol', { locale: 'zh-CN' });
+  const main = getTimeline(index, session.id, { layer: 'main', locale: 'zh-CN', limit: 200 });
+  const plan = main.events.find((item) => item.toolName === 'update_plan');
+  assert.equal(plan?.label, '计划更新');
+  assert.equal(plan.subtype, 'update_plan');
+  assert.equal(buildEventDetail(session, plan.id, 'main', { locale: 'zh-CN' }).title, plan.label);
   assert.equal(event.label, '空推理');
   assert.equal(detail.title, '空推理');
   assert.equal(detail.kind, 'reasoning');

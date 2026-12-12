@@ -32,7 +32,7 @@ function detailNavigation(session, detail, locale, lookup) {
       .flatMap((section) => section.items.map((item) => item.id)));
     const items = owners.filter((event) => !existing.has(event.id)).map((event) => ({
       id: event.id, layer: event.layer, kind: event.kind, status: event.status,
-      label: sanitizeLogicalDetailValue(i18n.knownLabel(event.label, locale) || event.label || event.id),
+      label: sanitizeLogicalDetailValue(i18n.logicalEventLabel(event, locale)),
     }));
     if (items.length) inspectorSections.push({ purpose: 'traceability', type: 'event_refs',
       title: i18n.sectionTitle('Logical events using this record', locale), items });

@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { createServer } = require('../server');
 const { piAdapter, buildPiIndex, discoverPiProjects } = require('../src/pi');
 const { materializeSessionForIndex, buildEventDetailForSession, readIndexedRawRecord,
@@ -172,6 +173,153 @@ test('pi unsupported versions produce diagnostics and never trigger migration', 
   assert.equal(index.sessions.length, 0);
   assert.ok(diagnostics.some((d) => d.code === 'PI_SESSION_VERSION_UNSUPPORTED'));
   assert.equal(await fs.readFile(f.file, 'utf8'), f.text);
+});
+
+test('pi discovers, indexes and reads the explicit native session directory', async (t) => {
+  const f = await fixture(t);
+  const sessionDir = path.join(f.sourceHome, 'custom transcript dir');
+  await fs.mkdir(sessionDir);
+  const customFile = path.join(sessionDir, 'custom.jsonl');
+  await fs.copyFile(f.file, customFile);
+  const other = await fixture(t, branchedRows(), { id: 'not-in-custom-directory' });
+  await fs.copyFile(other.file, path.join(path.dirname(f.file), 'default-only.jsonl'));
+  const variable = 'PI_CODING_AGENT_SESSION_DIR';
+  const previous = process.env[variable];
+  t.after(() => { if (previous === undefined) delete process.env[variable]; else process.env[variable] = previous; });
+  process.env[variable] = pathToFileURL(sessionDir).href;
+  const projects = await discoverPiProjects({ sourceHome: f.sourceHome });
+  assert.deepEqual(projects.map((project) => project.repoRoot), [f.repoRoot]);
+  const index = await indexed(t, f);
+  assert.equal(index.sourceRoot, sessionDir);
+  assert.equal(index.totals.fileCount, 1);
+  assert.equal(index.totals.sessionCount, 2);
+  assert.equal(index.sessions[0].sourceFile, 'custom.jsonl');
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  const raw = await readIndexedRawRecord(index, session, session.rawEvents[0].rawId);
+  assert.equal(raw.raw, f.text.split('\n')[0]);
+  const service = await history(t, f);
+  const { coverage } = await service.execute('status');
+  assert.equal(coverage.sourceRoot, sessionDir);
+  assert.equal(coverage.sessionCount, 2);
+
+  const server = createServer(index, 0, { source: 'pi', piHome: f.sourceHome, sessionPrewarm: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  for (const endpoint of ['/api/projects', '/api/state']) {
+    const { status, body } = await json(base, endpoint);
+    assert.equal(status, 200);
+    assert.equal(body.sourceHome, f.sourceHome);
+    assert.equal(body.sourceRoot, sessionDir);
+  }
+
+  const { items: [hit] } = await service.execute('search', { query: 'BRANCH_ALPHA_ONLY' });
+  const otherRoot = path.join(f.sourceHome, 'other transcript dir');
+  await fs.mkdir(otherRoot);
+  // Both indexes see the same file identity and bytes at the same relative path.
+  await fs.link(customFile, path.join(otherRoot, 'custom.jsonl'));
+  process.env[variable] = otherRoot;
+  const otherService = await history(t, f);
+  assert.equal((await otherService.execute('status')).coverage.sourceRoot, otherRoot);
+  await assert.rejects(otherService.execute('read', { refs: [hit.ref], parts: ['message'] }), { code: 'REFERENCE_SCOPE_MISMATCH' });
+});
+
+test('pi exposes assistant response metadata and independent extension usage receipts', async (t) => {
+  const f = await fixture(t, [
+    message('u', null, 'user', 'Inspect recent files', { rawStopReason: 'user_metadata' }),
+    message('a', 'u', 'assistant', [{ type: 'text', text: 'Files inspected.' }], {
+      provider: 'openrouter', model: 'free-model', responseModel: 'resolved-model', responseId: 'synthetic-response',
+      stopReason: 'stop', rawStopReason: 'stop.END_TURN', thinkingLevel: 'low', providerThinkingLevel: 'minimal', durationMs: 120,
+      usage: { output: 12, imageOutput: 4, totalTokens: 15, cost: { total: 0, totalFromProvider: true } },
+    }),
+    entry('usage', 'a', 'usage', { kind: 'synthetic-audit', note: 'AUDIT_USAGE_NOTE', provider: 'local', model: 'second-model',
+      usage: { input: 23, totalTokens: 23, cost: { total: 0.01 } }, futureField: 'residual evidence' }),
+  ]);
+  const index = await indexed(t, f);
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  const detailOf = (event) => buildEventDetailForSession(index, session, event.id, event.layer);
+  const context = (detail) => Object.fromEntries(detail.inspectorSections.flatMap((section) => section.type === 'kv'
+    ? section.entries.map(({ key, value }) => [key, value]) : []));
+  const assistant = await detailOf(session.logicalEvents.find((event) => event.kind === 'assistant_message'));
+  assert.equal(context(assistant)['Stop reason'], 'stop');
+  assert.equal(context(assistant)['Raw stop reason'], 'stop.END_TURN');
+  assert.equal(context(assistant)['Provider response ID'], 'synthetic-response');
+  assert.equal(context(assistant)['Requested thinking level'], 'low');
+  assert.equal(context(assistant)['Provider thinking level'], 'minimal');
+  assert.equal(context(assistant)['Response duration (ms)'], '120');
+  assert.equal(context(assistant)['Last assistant response model'], 'resolved-model');
+  const user = await detailOf(session.logicalEvents.find((event) => event.kind === 'user_message'));
+  assert.equal(context(user)['Raw stop reason'], undefined);
+  assert.match(JSON.stringify(user), /user_metadata/);
+  const timeline = piAdapter.query.getTimeline(index, session, { layer: 'protocol' });
+  const [response, operation] = timeline.events.filter((event) => event.subtype === 'pi_usage');
+  assert.equal(response.label, 'Recorded usage');
+  assert.equal(operation.label, 'Recorded usage');
+  const billing = await detailOf(response);
+  assert.equal(context(billing)['Usage category'], 'Assistant responses');
+  assert.equal(context(billing)['Total cost basis'], 'Provider-reported billed cost');
+  assert.equal(context(billing)['Image tokens (output subset)'], '4');
+  assert.equal(context(billing)['Total tokens'], '15');
+  const audit = await detailOf(operation);
+  assert.equal(context(audit)['Usage category'], 'Standalone usage records');
+  assert.equal(context(audit)['Usage note'], 'AUDIT_USAGE_NOTE');
+  assert.equal(context(audit)['Recorded usage kind'], 'synthetic-audit');
+  assert.equal(context(audit)['Usage record provider'], 'local');
+  assert.equal(context(audit)['Usage record model'], 'second-model');
+  assert.equal(context(audit)['Total cost basis'], 'Catalog estimate');
+  assert.equal(context(audit)['Total tokens'], '23');
+  assert.match(JSON.stringify(audit), /residual evidence/);
+  const service = await history(t, f);
+  const found = await service.execute('search', { layer: 'protocol', query: 'AUDIT_USAGE_NOTE' });
+  assert.ok(found.items.some((item) => item.eventId === operation.id));
+});
+
+test('pi keeps a Bash output save failure distinct from the recorded exit status', async (t) => {
+  const shell = (id, parentId, fields) => message(id, parentId, 'bashExecution', undefined, {
+    command: 'report', output: 'retained tail', exitCode: 0, truncated: true, ...fields,
+  });
+  const f = await fixture(t, [
+    shell('lost', null, { fullOutputError: 'ENOENT: synthetic spill file' }),
+    shell('saved', 'lost', { fullOutputPath: '/reference/only.log' }),
+  ]);
+  const index = await indexed(t, f);
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  const [lost, saved] = session.logicalEvents.filter((event) => event.kind === 'command');
+  assert.equal(lost.status, 'success');
+  assert.equal(session.counts.failedCommands, 0);
+  const detail = await buildEventDetailForSession(index, session, lost.id, 'main');
+  assert.match(detail.timelineSections.find((section) => section.type === 'notice').text, /could not save the full output/);
+  assert.equal(detail.timelineSections.find((section) => section.type === 'terminal').text, 'retained tail');
+  assert.match(JSON.stringify(detail.inspectorSections), /ENOENT: synthetic spill file/);
+  const raw = await readIndexedRawRecord(index, session, lost.rawRefs[0].rawId);
+  assert.equal(raw.raw, f.text.split('\n')[1]);
+  const savedDetail = await buildEventDetailForSession(index, session, saved.id, 'main');
+  assert.ok(!savedDetail.timelineSections.some((section) => section.type === 'notice'));
+  assert.match(JSON.stringify(savedDetail.inspectorSections), /reference\/only.log/);
+});
+
+test('pi localizes timelines while preserving exact unknown Raw filter keys', async (t) => {
+  const f = await fixture(t, [
+    message('u', null, 'user', 'Hello'),
+    entry('future', 'u', 'constructor'),
+    entry('ordinary', 'future', 'future_type'),
+    entry('spaced', 'ordinary', 'future_type '),
+  ]);
+  const index = await indexed(t, f);
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  const timeline = piAdapter.query.getTimeline(index, session, { layer: 'main', locale: 'zh-CN' });
+  assert.equal(timeline.events[0].label, '用户消息');
+  assert.ok(timeline.eventKinds.raw.some((option) => option.value === 'constructor' && option.label === 'constructor'));
+  for (const value of ['future_type', 'future_type ']) {
+    const option = timeline.eventKinds.raw.find((item) => item.value === value);
+    assert.equal(option?.label, value);
+    assert.equal(option.count, 1);
+    const filtered = piAdapter.query.getTimeline(index, session, { layer: 'raw', kind: option.value, locale: 'zh-CN' });
+    assert.deepEqual(filtered.events.map((event) => event.payloadType), [value]);
+  }
+  const raw = session.rawEvents.find((event) => event.payloadType === 'constructor');
+  const detail = await buildEventDetailForSession(index, session, raw.rawId, 'raw', { locale: 'zh-CN' });
+  assert.equal(detail.title, 'constructor');
 });
 
 async function json(base, endpoint, options = {}) {

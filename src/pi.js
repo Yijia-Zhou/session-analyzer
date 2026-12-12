@@ -5,6 +5,7 @@ const os = require('node:os');
 const { fileURLToPath } = require('node:url');
 const fsp = require('node:fs/promises');
 const { isDeepStrictEqual } = require('node:util');
+const i18n = require('./shared/i18n');
 const { isPathInsideOrSame } = require('./shared/fs-path');
 const { projectPathContains } = require('./shared/project-path');
 const { createProjectPathContext, projectPathFor, projectSelection, projectContextIndexFields } = require('./project-path-context');
@@ -18,11 +19,8 @@ const { buildPiEventDetail } = require('./pi-detail');
 const { readPiImagePreview, sanitizePiImageRecord } = require('./pi-images');
 
 const SOURCE_KIND = 'pi';
-function defaultPiHome() {
-  let value = process.env.PI_CODING_AGENT_DIR;
-  if (!value) return path.join(os.homedir(), '.pi', 'agent');
-  // Match pi 1.4.0 config.getAgentDir()/utils/paths.normalizePath without
-  // importing its runtime or changing other sources' path semantics.
+function normalizePiPath(value) {
+  // Follow Pi's environment path forms without importing its runtime.
   if (process.platform === 'win32' && value.startsWith('/') && !value.startsWith('//') && !value.includes('\\')) {
     const drive = value.match(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i);
     if (drive) value = `${drive[1].toUpperCase()}:\\${(drive[2] || '').replaceAll('/', '\\')}`;
@@ -39,7 +37,14 @@ function defaultPiHome() {
   }
   return value;
 }
-function rootFor(sourceHome) { return path.resolve(sourceHome, 'sessions'); }
+function defaultPiHome() {
+  const value = process.env.PI_CODING_AGENT_DIR;
+  return value ? normalizePiPath(value) : path.join(os.homedir(), '.pi', 'agent');
+}
+function rootFor(sourceHome) {
+  const sessionDir = process.env.PI_CODING_AGENT_SESSION_DIR;
+  return sessionDir ? path.resolve(normalizePiPath(sessionDir)) : path.resolve(sourceHome, 'sessions');
+}
 function report(error, filePath, callback, signal) {
   storage.abort(signal);
   if (error.name === 'AbortError') throw error;
@@ -50,7 +55,7 @@ function projectCarried(session) {
   const { rawEvents, logicalEvents, analysis, presentationIndexes, ...carried } = session;
   return structuredClone(carried);
 }
-function catalog(sessions) {
+function catalog(sessions, { locale } = {}) {
   const maps = { main: new Map(), protocol: new Map(), raw: new Map() };
   for (const session of sessions) {
     for (const event of session.logicalEvents) {
@@ -59,8 +64,11 @@ function catalog(sessions) {
     }
     for (const raw of session.rawEvents) maps.raw.set(raw.payloadType, (maps.raw.get(raw.payloadType) || 0) + 1);
   }
-  return Object.fromEntries(Object.entries(maps).map(([layer, map]) => [layer,
-    [...map].sort((a, b) => a[0].localeCompare(b[0])).map(([value, count]) => ({ value, label: value, count }))]));
+  return Object.fromEntries(Object.entries(maps).map(([layer, map]) => {
+    const labelFor = layer === 'raw' ? i18n.rawRecordLabel : i18n.eventKindLabel;
+    const options = [...map].map(([value, count]) => ({ value, label: labelFor(value, locale) || value, count }));
+    return [layer, options.sort((a, b) => i18n.compareEventKindOptions(a, b, locale))];
+  }));
 }
 const piQuery = createSessionQuery({ schemaVersion: CANONICAL_SCHEMA_VERSION, rawRef: logical.piRawRef, eventKindCatalog: catalog });
 
@@ -253,6 +261,7 @@ const piAdapter = {
   kind: SOURCE_KIND, label: 'pi', homeOption: 'piHome', homeLabel: 'pi agent directory',
   sessionLifecycle: 'indexed-materialized-v1',
   defaultHome: defaultPiHome,
+  sourceRootForHome: rootFor,
   query: piQuery, discoverConfiguredProjects: async () => [], discoverProjects: discoverPiProjects,
   buildIndex: buildPiIndex, materializeSession: materializePiSession, buildEventDetail: buildPiEventDetail,
   readRawRecord: readPiRawRecord, readImagePreview: readPiImagePreview, validateMaterializationDescriptor: validatePiMaterializationDescriptor,

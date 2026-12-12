@@ -311,12 +311,12 @@ function pruneEventRefItem(session, id, fallbackLabel, fallbackStatus) {
   };
 }
 
-function logicalEventRefItem(session, id, fallbackLabel = '', fallbackStatus = '') {
+function logicalEventRefItem(session, id, fallbackLabel = '', fallbackStatus = '', locale = i18n.DEFAULT_LOCALE) {
   const target = (session.logicalEvents || []).find(candidate => candidate.id === id);
   if (!target) return null;
   return {
     id: target.id,
-    label: logicalTitle(target, i18n.DEFAULT_LOCALE) || fallbackLabel || target.id,
+    label: logicalTitle(target, locale) || fallbackLabel || target.id,
     kind: target.kind || 'protocol',
     status: target.status || fallbackStatus || '',
     layer: target.layer,
@@ -735,7 +735,7 @@ function workflowMemberRefsSection(event, session, parsedByOrdinal, runId, local
     : null;
 }
 
-function workflowOwnerRefsSection(raw, session, parsedByOrdinal) {
+function workflowOwnerRefsSection(raw, session, parsedByOrdinal, locale) {
   const memberRows = parsedEventsWithRawIds(session, parsedByOrdinal, [raw.rawId])
     .filter((entry) => WORKFLOW_EVENT_TYPES.has(entry.event?.type));
   if (!memberRows.length) return null;
@@ -757,14 +757,14 @@ function workflowOwnerRefsSection(raw, session, parsedByOrdinal) {
     if (matches) owners.push(candidate);
   }
   if (owners.length !== 1) return null;
-  const item = logicalEventRefItem(session, owners[0].id, 'Owning workflow run', owners[0].status || '');
+  const item = logicalEventRefItem(session, owners[0].id, 'Owning workflow run', owners[0].status || '', locale);
   return item
     ? { purpose: 'traceability', type: 'event_refs', title: 'Owning workflow run', items: [item] }
     : null;
 }
 
 function detailForWorkflowRun(event, session, parsedByOrdinal, locale) {
-  const detail = commonDetail(event, i18n.DEFAULT_LOCALE);
+  const detail = commonDetail(event, locale);
   const recordEntries = workflowRawRecordsForEvent(event, session, parsedByOrdinal);
   const records = recordEntries.map((entry) => entry.event);
   const start = recordEntries.find((candidate) => candidate.event.type === 'tool-workflow/run-start');
@@ -1579,7 +1579,7 @@ function rawDetailFor(raw, parsed, session, parsedByOrdinal, locale) {
       }],
     inspectorSections: [],
   };
-  const owner = workflowOwnerRefsSection(raw, session, parsedByOrdinal);
+  const owner = workflowOwnerRefsSection(raw, session, parsedByOrdinal, locale);
   if (owner) detail.inspectorSections.push(owner);
   return detail;
 }

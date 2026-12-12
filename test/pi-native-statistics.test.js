@@ -82,7 +82,7 @@ test('native physical counts distinguish messages, request blocks, shell records
 
 test('native category partial sums preserve zero, absent and malformed receipts, invalid fields and overflow', () => {
   const entries = [
-    message('a', null, 'assistant', { usage: { input: 0, output: '0', reasoning: 2, cacheWrite: 8, cacheWrite1h: 3 } }),
+    message('a', null, 'assistant', { usage: { input: 0, output: '0', reasoning: 2, imageOutput: 1, cacheWrite: 8, cacheWrite1h: 3 } }),
     message('b', 'a', 'assistant'),
     message('c', 'b', 'assistant', { usage: null }),
     message('d', 'c', 'toolResult', { usage: { input: 4, cost: { total: 5 } } }),
@@ -102,6 +102,7 @@ test('native category partial sums preserve zero, absent and malformed receipts,
     cacheWrite: { recordedSum: 8, recordedCount: 1, missingCount: 1, invalidCount: 0 },
     cacheWrite1h: { recordedSum: 3, recordedCount: 1, missingCount: 1, invalidCount: 0 },
     reasoning: { recordedSum: 2, recordedCount: 1, missingCount: 1, invalidCount: 0 },
+    imageOutput: { recordedSum: 1, recordedCount: 1, missingCount: 1, invalidCount: 0 },
     totalTokens: { recordedSum: null, recordedCount: 0, missingCount: 2, invalidCount: 0 },
   } });
   assert.deepEqual(categories.compaction, { eligibleRecords: 1, missingUsageRecords: 1, receipts: 0, fields: {} });

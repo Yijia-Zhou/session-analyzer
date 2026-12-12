@@ -8,6 +8,7 @@ const SOURCE_ADAPTER_DESCRIPTOR_KEYS = Object.freeze([
   'sessionLifecycle',
   'legacyRawLookup',
   'defaultHome',
+  'sourceRootForHome',
   'query',
   'discoverConfiguredProjects',
   'discoverProjects',
@@ -63,6 +64,7 @@ const REQUIRED_ADAPTER_OPERATIONS = Object.freeze([
 ]);
 
 const OPTIONAL_ADAPTER_OPERATIONS = Object.freeze([
+  'sourceRootForHome',
   'readImagePreview',
   'resolveLegacyRaw',
   'readLegacyRaw',
@@ -310,6 +312,7 @@ function defineSourceAdapter(descriptor) {
     sessionLifecycle,
     legacyRawLookup,
     defaultHome: descriptor.defaultHome,
+    sourceRootForHome: descriptor.sourceRootForHome,
     query: descriptor.query,
     discoverConfiguredProjects: descriptor.discoverConfiguredProjects,
     discoverProjects: descriptor.discoverProjects,

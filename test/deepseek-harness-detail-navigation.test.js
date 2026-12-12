@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const test = require('node:test');
 
-const { buildDeepSeekIndex } = require('../src/deepseek-harness');
+const { buildDeepSeekIndex, deepSeekAdapter } = require('../src/deepseek-harness');
 const {
   buildEventDetailForSession,
   materializeSessionForIndex,
@@ -70,6 +70,9 @@ test('DeepSeek workflow detail exposes lifecycle Raw members and exact grouped-r
   const members = detail.inspectorSections.find((section) => section.title === 'Workflow member evidence');
   assert.deepEqual(members.items.map((item) => item.layer), ['raw', 'raw']);
   const localized = await buildEventDetailForSession(index, materialized, workflow.id, 'protocol', { locale: 'zh-CN' });
+  assert.equal(localized.title, '工作流运行');
+  const { eventKinds } = deepSeekAdapter.query.getTimeline(index, materialized, { layer: 'protocol', locale: 'zh-CN' });
+  assert.equal(eventKinds.protocol.find((item) => item.value === workflow.subtype)?.label, localized.title);
   const localizedMembers = localized.inspectorSections.find((section) => section.title === '工作流成员证据');
   assert.match(localizedMembers.items[0].label, /^代理 1：.*（开始）$/);
   assert.deepEqual(localizedMembers.items.map(({ id, layer, kind, status }) => ({ id, layer, kind, status })),
@@ -85,5 +88,9 @@ test('DeepSeek workflow detail exposes lifecycle Raw members and exact grouped-r
     assert.deepEqual(owner.items.map((ownerItem) => ({ id: ownerItem.id, layer: ownerItem.layer })), [
       { id: workflow.id, layer: 'protocol' },
     ]);
+    const localizedRaw = await buildEventDetailForSession(index, materialized, item.id, 'raw', { locale: 'zh-CN' });
+    const localizedOwner = localizedRaw.inspectorSections.find((section) => section.title === '所属工作流运行');
+    assert.equal(localizedOwner.items[0].label, localized.title);
+    assert.equal(localizedOwner.items[0].id, workflow.id);
   }
 });
