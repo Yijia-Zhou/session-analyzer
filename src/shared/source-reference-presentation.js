@@ -9,7 +9,8 @@ function sourceReferenceLabel(ref) {
   if (locator?.type === 'sqlite_row') {
     const id = locator.messageID || locator.sessionID;
     if (typeof locator.table === 'string' && typeof id === 'string' && id) {
-      return locator.table + ':' + id + (locator.pointer ? ' ' + locator.pointer : '');
+      const ordinal = Number.isSafeInteger(locator.ordinal) ? ':' + locator.ordinal : '';
+      return locator.table + ':' + id + ordinal + (locator.pointer ? ' ' + locator.pointer : '');
     }
   }
   const file = source.file || locator?.file || '';

@@ -168,7 +168,7 @@ function validateOpenCodeMaterializationDescriptor({ materializationContext, ind
       || entry.lineCount !== 0 || indexedSession.lineCount !== 0 || entry.acceptedBytes !== indexedSession.bytes
       || !/^[a-f0-9]{64}$/.test(entry.digest) || entry.directoryEntries.length !== 0
       || typeof entry.evidence.databaseIdentity !== 'string' || !entry.evidence.databaseIdentity
-      || entry.evidence.schemaProfile !== 'opencode-2.1.4'
+      || !storage.isOpenCodeSchemaProfile(entry.evidence.schemaProfile)
       || entry.evidence.mapperVersion !== logical.MAPPER_VERSION
       || entry.evidence.storageSnapshotId !== payload.storageSnapshotId
       || dependencySet.id !== dependencyId(dependencySet.entries)
@@ -182,7 +182,8 @@ async function materializeOpenCodeSession({ materializationContext, indexedSessi
   const snapshot = await storage.readOpenCodeSnapshot(materializationContext.snapshotRoot,
     metadataFromDescriptor(descriptor, dependencySet), { signal });
   if (snapshot.source.databasePath !== materializationContext.sourceDatabase
-      || snapshot.source.identity !== dependencySet.entries[0].evidence.databaseIdentity) throw stale();
+      || snapshot.source.identity !== dependencySet.entries[0].evidence.databaseIdentity
+      || snapshot.source.schemaProfile !== dependencySet.entries[0].evidence.schemaProfile) throw stale();
   const session = logical.sessionFromOpenCodeSnapshot(snapshot, {
     sourceFile: indexedSession.sourceFile, snapshotId: descriptor.sourceSnapshotId, bytes: indexedSession.bytes,
   });
@@ -201,12 +202,20 @@ async function readOpenCodeRawRecord(index, session, raw, options = {}) {
   if (!session.rawEvents.some((candidate) => candidate === raw)) return null;
   const snapshot = await snapshotForSession(index, session, options.signal);
   const locator = raw.sourceLocator;
-  if (locator.snapshotId !== session.materializationSnapshotId || locator.sessionID !== snapshot.session.id) throw stale();
-  const row = locator.table === 'session_v2' ? snapshot.session
-    : locator.table === 'session_message' ? snapshot.messages.find((item) => item.id === locator.messageID) : null;
-  if (!row) throw stale();
+  const row = openCodeRawRow(snapshot, session, locator);
   return { raw: JSON.stringify(row), parsed: logical.sanitizeOpenCodeValue(row),
     rawId: raw.rawId, sourceKind: SOURCE_KIND, sourceLocator: locator };
+}
+function openCodeRawRow(snapshot, session, locator) {
+  if (locator.snapshotId !== session.materializationSnapshotId || locator.sessionID !== snapshot.session.id
+      || locator.databaseId !== snapshot.source.identity) throw stale();
+  let row;
+  if (locator.table === 'session_v2') row = snapshot.session;
+  if (locator.table === 'session_message') row = snapshot.messages.find((item) => item.id === locator.messageID);
+  if (locator.table === 'session_part') row = snapshot.parts?.find((item) =>
+    item.message_id === locator.messageID && item.ordinal === locator.ordinal);
+  if (!row) throw stale();
+  return row;
 }
 const opencodeAdapter = {
   kind: SOURCE_KIND, label: 'OpenCode', homeOption: 'opencodeHome', homeLabel: 'OpenCode data directory or SQLite database',
@@ -220,5 +229,5 @@ const opencodeAdapter = {
 };
 module.exports = { opencodeAdapter, buildOpenCodeIndex,
   discoverOpenCodeProjects: storage.discoverOpenCodeProjects,
-  materializeOpenCodeSession, snapshotForSession, readOpenCodeRawRecord,
+  materializeOpenCodeSession, snapshotForSession, readOpenCodeRawRecord, openCodeRawRow,
   validateOpenCodeMaterializationDescriptor, buildOpenCodeEventDetail };

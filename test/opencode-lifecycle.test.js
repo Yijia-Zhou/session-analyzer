@@ -11,7 +11,7 @@ const { buildOpenCodeIndex } = require('../src/opencode');
 const storage = require('../src/opencode-storage');
 const { materializeSessionForIndex } = require('../src/source-adapters');
 const { disposeIndexResources } = require('../src/index-resources');
-const { createOpenCodeFixture } = require('./helpers/opencode-fixture');
+const { createOpenCodeFixture, enableOpenCodePartSchema, insertPart } = require('./helpers/opencode-fixture');
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 function deferred() {
@@ -78,6 +78,127 @@ async function waitRemoved(directory) {
   }
   assert.fail('Retired snapshot directory was not removed');
 }
+
+test('split content is searchable in upstream order and Detail links to the exact part row', async (t) => {
+  const f = await fixture(t);
+  enableOpenCodePartSchema(f.db);
+  insertPart(f.db, { type: 'text', text: 'SPLIT_PART_RESULT' }, { ordinal: 4 });
+  insertPart(f.db, { type: 'reasoning', text: 'Split reasoning' }, { ordinal: 2 });
+  const index = await f.build();
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  assert.deepEqual(session.logicalEvents.filter(event => event.role === 'assistant' && event.layer === 'main')
+    .map(event => [event.preview, event.sourceLocator.table, event.sourceLocator.ordinal]), [
+    ['Split reasoning', 'session_part', 2],
+    ['SPLIT_PART_RESULT', 'session_part', 4],
+    ['Synthetic OpenCode answer', 'session_message', undefined],
+  ]);
+  const service = await f.service();
+  const search = await service.execute('search', { query: 'SPLIT_PART_RESULT' });
+  assert.equal(search.items.length, 1);
+  const read = await service.execute('read', { refs: [search.items[0].ref], parts: ['projection', 'raw'] });
+  assert.match(JSON.stringify(read.items), /SPLIT_PART_RESULT/);
+  const rawEvent = session.rawEvents.find(raw => raw.sourceLocator.ordinal === 4);
+  const viewer = service.createViewerServer(); f.servers.push(viewer);
+  const base = await listen(viewer);
+  const target = `/api/sessions/${encodeURIComponent(session.id)}/events/${encodeURIComponent(rawEvent.rawId)}/detail?layer=raw`;
+  const detail = await request(base, target);
+  assert.equal(detail.status, 200);
+  assert.deepEqual(detail.body.sourceLocator, rawEvent.sourceLocator);
+  const expected = f.db.prepare('SELECT * FROM session_part WHERE ordinal=4').get();
+  assert.deepEqual(detail.body.timelineSections[0].value, { ...expected });
+});
+
+test('OpenCode History result-only reads include applied diffs and exclude submitted patches', async (t) => {
+  const f = await fixture(t);
+  enableOpenCodePartSchema(f.db);
+  const appliedDiff = '@@ -1 +1 @@\n-old\n+formatted';
+  const submittedPatch = '*** Begin Patch\n*** Update File: notes.txt\n@@\n-old\n+submitted\n*** End Patch';
+  for (const [ordinal, name, input, receipt] of [
+    [0, 'edit', { path: 'notes.txt', oldString: 'old', newString: 'submitted' }, 'EDIT_RESULT_RECEIPT'],
+    [1, 'patch', { patchText: submittedPatch }, 'PATCH_RESULT_RECEIPT'],
+  ]) {
+    insertPart(f.db, { type: 'tool', id: `call_${name}`, name,
+      state: { status: 'completed', input, content: [{ type: 'text', text: receipt }],
+        metadata: { files: [{ file: 'notes.txt', patch: appliedDiff }] } },
+    }, { ordinal });
+  }
+
+  const service = await f.service();
+  for (const receipt of ['EDIT_RESULT_RECEIPT', 'PATCH_RESULT_RECEIPT']) {
+    const search = await service.execute('search', { query: receipt });
+    assert.equal(search.items.length, 1);
+    const refs = [search.items[0].ref];
+    const result = await service.execute('read', { refs, parts: ['result'] });
+    const sections = JSON.parse(result.items[0].parts[0].text);
+    assert.ok(sections.some(section => section.type === 'terminal' && section.text === receipt));
+    assert.ok(sections.some(section => section.language === 'diff' && section.code === appliedDiff));
+    assert.doesNotMatch(JSON.stringify(sections), /\+submitted/);
+
+    const textResult = await service.execute('read', { refs, parts: ['result'], textFormat: 'text' });
+    assert.match(textResult.items[0].parts[0].text, /\+formatted/);
+    const requestResult = await service.execute('read', { refs, parts: ['request'], textFormat: 'text' });
+    assert.match(requestResult.items[0].parts[0].text, /submitted/);
+    assert.doesNotMatch(requestResult.items[0].parts[0].text, /\+formatted/);
+  }
+});
+
+test('OpenCode file activity retains different recorded path keys and counts equivalent paths once', async (t) => {
+  const f = await fixture(t);
+  enableOpenCodePartSchema(f.db);
+  for (const [ordinal, input, file, receipt] of [
+    [0, 'src/../notes.txt', 'notes.txt', 'TRAVERSAL_EDIT_RECEIPT'],
+    [1, path.join(f.repoRoot, 'other.txt'), 'other.txt', 'EQUIVALENT_EDIT_RECEIPT'],
+  ]) {
+    insertPart(f.db, { type: 'tool', id: `call_edit_${ordinal}`, name: 'edit',
+      state: { status: 'completed', input: { path: input }, content: [{ type: 'text', text: receipt }],
+        metadata: { files: [{ file }] } },
+    }, { ordinal });
+  }
+
+  const service = await f.service();
+  const viewer = service.createViewerServer(); f.servers.push(viewer);
+  const base = await listen(viewer);
+  for (const [receipt, spellings] of [
+    ['TRAVERSAL_EDIT_RECEIPT', ['src/../notes.txt', 'notes.txt']],
+    ['EQUIVALENT_EDIT_RECEIPT', [path.join(f.repoRoot, 'other.txt'), 'other.txt']],
+  ]) {
+    const { items } = await service.execute('search', { query: receipt });
+    assert.equal(items.length, 1);
+    const { target } = await service.resolveEvidence({ refs: [items[0].ref] });
+    for (const spelling of spellings) {
+      const url = `/api/sessions/${encodeURIComponent(target.sessionId)}/file-activity?file=${encodeURIComponent(spelling)}`;
+      const { status, body } = await request(base, url);
+      assert.equal(status, 200);
+      assert.equal(body.total, 1, spelling);
+      assert.deepEqual(body.events.map(event => event.id), [target.eventId], spelling);
+    }
+  }
+});
+
+test('OpenCode History rejects earlier mapper references even for unchanged 2.1.4 rows', async (t) => {
+  const f = await fixture(t);
+  const query = 'CAPTURED_LIFECYCLE_EVIDENCE';
+  const read = (service, ref) => service.execute('read', { refs: [ref], parts: ['message'] });
+  // Isolate the mapper identity change without embedding an old reader or database.
+  const logical = require('../src/opencode-logical');
+  const currentVersion = logical.MAPPER_VERSION;
+  let previous;
+  try {
+    logical.MAPPER_VERSION = '1';
+    const before = await f.service();
+    [previous] = (await before.execute('search', { query })).items;
+    assert.match(JSON.stringify(await read(before, previous.ref)), /CAPTURED_LIFECYCLE_EVIDENCE/);
+  } finally {
+    logical.MAPPER_VERSION = currentVersion;
+  }
+
+  const after = await f.service();
+  await assert.rejects(read(after, previous.ref), { code: 'STALE_REFERENCE' });
+  const [current] = (await after.execute('search', { query })).items;
+  assert.equal(current.eventId, previous.eventId);
+  assert.notEqual(current.ref, previous.ref);
+  assert.match(JSON.stringify(await read(await f.service(), current.ref)), /CAPTURED_LIFECYCLE_EVIDENCE/);
+});
 
 for (const firstClose of ['service', 'viewer']) test(`actual OpenCode history/viewer ownership survives closing ${firstClose} first`, async (t) => {
   const f = await fixture(t);

@@ -31,6 +31,33 @@ function insert(db, table, row) {
 }
 function insertSession(db, row) { insert(db, 'session_v2', sessionRow(row)); }
 function insertMessage(db, row) { insert(db, 'session_message', messageRow(row)); }
+function enableOpenCodePartSchema(db) {
+  db.exec(`
+    DROP TABLE session_pending;
+    ALTER TABLE session_v2 ADD COLUMN time_busy INTEGER;
+    CREATE TABLE blob (
+      hash TEXT PRIMARY KEY, mime TEXT, bytes INTEGER, width INTEGER, height INTEGER, data BLOB, time_created INTEGER
+    );
+    CREATE TABLE blob_ref (
+      session_id TEXT, message_id TEXT, hash TEXT, seq INTEGER, PRIMARY KEY(session_id, message_id, hash)
+    );
+    CREATE TABLE session_part (
+      message_id TEXT NOT NULL REFERENCES session_message(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL REFERENCES session_v2(id) ON DELETE CASCADE,
+      ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT,
+      time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY(message_id, ordinal)
+    );
+    CREATE INDEX session_part_session_message_idx ON session_part(session_id, message_id, ordinal);
+  `);
+}
+function insertPart(db, block, options = {}) {
+  insert(db, 'session_part', {
+    message_id: 'msg_fixture_assistant', session_id: 'ses_fixture', ordinal: 0,
+    type: block.type, call_id: block.type === 'tool' ? block.id : null,
+    time_created: TIME, time_updated: TIME, data: JSON.stringify(block), ...options,
+  });
+}
 function createOpenCodeFixture({ dbPath, repoRoot, sessionId = 'ses_fixture', userText = 'OpenCode fixture question', journalMode = 'WAL', sessions, messages } = {}) {
   if (!dbPath || !repoRoot) throw new Error('dbPath and repoRoot are required');
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -56,4 +83,5 @@ function createOpenCodeFixture({ dbPath, repoRoot, sessionId = 'ses_fixture', us
   let closed = false;
   return { db, dbPath, repoRoot, sessionId, messageId: 'msg_fixture_user', close() { if (!closed) { closed = true; db.close(); } } };
 }
-module.exports = { SCHEMA_SQL, TIME, sessionRow, messageRow, insertSession, insertMessage, createOpenCodeFixture };
+module.exports = { SCHEMA_SQL, TIME, sessionRow, messageRow, insertSession, insertMessage,
+  enableOpenCodePartSchema, insertPart, createOpenCodeFixture };

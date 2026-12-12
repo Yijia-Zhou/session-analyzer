@@ -1,6 +1,6 @@
 'use strict';
 
-// Minimal synthetic rows matching schema 2.1.4; no runtime, model or export needed.
+// Minimal synthetic rows reflecting the pinned SQLite profiles and native message shapes.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { sessionFromOpenCodeSnapshot, sessionIdFor } = require('../src/opencode-logical');
@@ -116,6 +116,74 @@ test('OpenCode maps the native patch tool and recorded changed files', async (t)
   assert.ok(detail.timelineSections.some(section => section.purpose === 'request' && section.code === patchText));
   assert.ok(detail.timelineSections.some(section => section.purpose === 'result' && section.text.includes('Success. Updated')));
   assert.ok(detail.inspectorSections.some(section => section.purpose === 'request' && section.value.patchText === patchText));
+});
+
+test('OpenCode Code Mode uses the outer error flag and presents nested attempts under their recorded script', async (t) => {
+  // OpenCode 2.5.1 core/codemode/tool.ts and the local free-model writer runs.
+  const script = 'try { await tools.read({path: "absent.txt"}); } catch (_) {}';
+  const calls = [{ tool: 'read', status: 'error', input: { path: 'absent.txt' } },
+    { tool: 'edit', status: 'completed', input: { path: 'notes.txt' } }];
+  const patch = '@@ -1 +1 @@\n-old\n+new';
+  const output = [{ type: 'text', text: '{"changed":"notes.txt"}' }];
+  const execute = (id, status, state) => tool('execute', status, { id, input: { code: script }, ...state });
+  const native = snapshot([row('msg_scripts', 'assistant', 1, { content: [
+    execute('recovered', 'completed', { content: output, metadata: { toolCalls: calls, files: [{ file: 'notes.txt', patch }] } }),
+    execute('failed', 'completed', { content: [{ type: 'text', text: 'File not found' }], metadata: { error: true,
+      toolCalls: [{ tool: 'read', status: 'interrupted' }, calls[0]] } }),
+    execute('running', 'running', { metadata: { toolCalls: [{ tool: 'read', status: 'running' }] } }),
+    tool('other', 'completed', { metadata: { error: true } }),
+  ] })]);
+  const session = mapped(native);
+  const [recovered, failed, running, ordinary] = session.logicalEvents.filter(event => event.layer === 'main');
+  assert.deepEqual([recovered, failed, running, ordinary].map(event => event.status), ['success', 'failed', 'incomplete', 'success']);
+  assert.equal(recovered.subtype, 'opencode_code_mode');
+  assert.equal(failed.opencode.toolStatus, 'completed');
+  assert.equal(failed.severity, 'error');
+  assert.equal(session.counts.toolCalls, 4);
+  assert.equal(session.rawEventCount, 2);
+  assert.deepEqual(recovered.touchedFiles, ['notes.txt']);
+  assert.match(recovered.searchText, /absent\.txt/);
+  t.mock.method(require('../src/opencode'), 'snapshotForSession', async () => native);
+  const detail = await buildOpenCodeEventDetail({}, session, recovered.id);
+  validateStructuredLogicalDetailDto(detail);
+  validateLogicalDetailEnvelope(detail, recovered);
+  assert.deepEqual(detail.timelineSections.map(section => section.title), [
+    'Code Mode script', 'Nested tool calls', 'Script output', 'Recorded file changes',
+  ]);
+  assert.deepEqual(detail.timelineSections[1].entries, [
+    { key: '1. read', value: 'error' }, { key: '2. edit', value: 'completed' },
+  ]);
+  assert.equal(detail.timelineSections[2].text, output[0].text);
+  assert.equal(detail.timelineSections[3].code, patch);
+  assert.equal(detail.inspectorSections[0].value[0].input.path, 'absent.txt');
+  assert.equal(detail.rawRefs.length, 1);
+});
+
+test('OpenCode links a Code Mode background launch and its synthetic result by recorded job ID', async (t) => {
+  const jobID = 'cm_test';
+  const text = '<background-result kind="codemode" id="cm_test" state="completed">\nBACKGROUND_VALUE\n</background-result>';
+  const native = snapshot([
+    row('msg_spoof', 'synthetic', 1, { text, description: 'Other source' }),
+    row('msg_launch', 'assistant', 2, { content: [tool('execute', 'completed', {
+      input: { code: 'return 1', background: true }, metadata: { jobID }, content: [{ type: 'text', text: 'Script started' }],
+    })] }),
+    row('msg_delivered', 'synthetic', 3, { text, metadata: { source: 'codemode', jobID, state: 'completed' } }),
+  ]);
+  const session = mapped(native);
+  const [launch, result] = session.logicalEvents.filter(event => event.layer === 'main');
+  assert.deepEqual([launch.status, result.status], ['incomplete', 'success']);
+  assert.equal(session.counts.toolCalls, 1);
+  assert.equal(session.logicalEvents.some(event => event.subtype === 'opencode_synthetic'), true);
+  assert.equal(result.preview, 'BACKGROUND_VALUE');
+  assert.equal(result.sourceLocator.messageID, 'msg_delivered');
+  t.mock.method(require('../src/opencode'), 'snapshotForSession', async () => native);
+  for (const [event, other] of [[launch, result], [result, launch]]) {
+    const detail = await buildOpenCodeEventDetail({}, session, event.id);
+    validateStructuredLogicalDetailDto(detail);
+    validateLogicalDetailEnvelope(detail, event);
+    assert.equal(detail.inspectorSections.find(section => section.type === 'event_refs').items[0].id, other.id);
+    assert.equal(detail.rawRefs.length, 1);
+  }
 });
 
 test('OpenCode keeps a completed tool with a termination signal distinct from a successful process', async (t) => {

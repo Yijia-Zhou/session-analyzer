@@ -147,7 +147,7 @@ Select **WorkBuddy / CodeBuddy** in the project chooser to configure the same so
 
 ## Native OpenCode sessions in this checkout
 
-The source checkout also reads OpenCode **2.1.4** native SQLite history; the published `session-analyzer@0.2.1` command does **not** include it. After [source setup and build](docs/development.md), run:
+OpenCode native SQLite history is available in the source checkout, with layouts verified against **2.1.4**, **2.2.0**, and **2.5.1**. Use the development checkout to run the command below. [Source setup and build](docs/development.md)
 
 ```sh
 npm run dev -- --source opencode --repo /path/to/project --opencode-home /path/to/opencode.db

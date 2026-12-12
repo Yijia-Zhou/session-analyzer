@@ -10,7 +10,9 @@ const assert = require('node:assert/strict');
 const BASELINE = Object.freeze({ version: '2.1.4', commit: '68bc26b7da1990ce10ffecfbc1e09eb13aa5d824' });
 const SOURCE_FILES = Object.freeze([
   'packages/core/src/session/sql.ts', 'packages/core/src/session/projector.ts',
-  'packages/core/src/session/transfer.ts', 'packages/core/src/project/sql.ts',
+  'packages/core/src/session/transfer.ts', 'packages/core/src/session/history.ts',
+  'packages/core/src/session/stored.ts', 'packages/core/src/session/blob.ts',
+  'packages/core/src/project/sql.ts',
   'packages/schema/src/session-message.ts', 'packages/schema/src/session.ts',
   'packages/schema/src/session-event.ts', 'packages/protocol/src/groups/session.ts',
   'packages/protocol/src/groups/message.ts', 'packages/cli/src/server-process.ts',
@@ -98,12 +100,21 @@ function inspectDatabase(dbPath, sessionID) {
     const session = sessionID ? db.prepare('SELECT * FROM session_v2 WHERE id=?').get(sessionID) : null;
     const rows = sessionID ? db.prepare('SELECT * FROM session_message WHERE session_id=? ORDER BY seq LIMIT 101').all(sessionID) : [];
     assert.ok(rows.length <= 100, 'probe message limit');
-    return { schema, session, rows };
+    const parts = sessionID && tables.some(t => t.name === 'session_part')
+      ? db.prepare('SELECT * FROM session_part WHERE session_id=? ORDER BY message_id, ordinal LIMIT 301').all(sessionID) : [];
+    assert.ok(parts.length <= 300, 'probe part limit');
+    return { schema, session, rows, parts };
   } finally { db.close(); }
 }
-function compareApiRows(api, rows) {
+function compareApiRows(api, rows, parts = []) {
   assert.ok(Array.isArray(api) && Array.isArray(rows));
-  assert.deepEqual(api, rows.map(row => ({ ...JSON.parse(row.data), id: row.id, type: row.type })), 'API/SQL message order and content');
+  const expected = rows.map(row => {
+    const data = JSON.parse(row.data);
+    const content = parts.filter(part => part.message_id === row.id).map(part => JSON.parse(part.data));
+    if (content.length) data.content = content.concat(Array.isArray(data.content) ? data.content : []);
+    return { ...data, id: row.id, type: row.type };
+  });
+  assert.deepEqual(api, expected, 'API/SQL message order and content');
 }
 async function readApiMessages(request, sessionID) {
   const messages = []; const seen = new Set(); let cursor;

@@ -2,20 +2,25 @@
 
 ## Contract and ownership / 契约与职责
 
-This maintenance tool feeds the common [schema update runbook](schema-update-runbook.md). It does not change adapter admission, install OpenCode during ordinary PR tests, or automatically accept a candidate. The supported native profile remains **2.1.4**, commit **68bc26b7da1990ce10ffecfbc1e09eb13aa5d824**; see [native reader design](opencode-native-sessions.md). / 本维护工具向共用 schema 更新手册提供依据，不改变 adapter 准入、不在普通 PR 测试中安装 OpenCode、不自动接纳候选。原生支持 profile 仍为所列 **2.1.4** 与固定提交，详见原生阅读器设计。
+This maintenance tool feeds the common [schema update runbook](schema-update-runbook.md). Version **2.1.4** remains the probe's fixed baseline. The runtime reader recognizes the three layouts below after review. Ordinary PR tests use local fixtures. / 本维护工具向共用 schema 更新手册提供依据。探针的固定基线仍为 **2.1.4**。经过审查，运行时读取器识别下表中的三种布局。普通 PR 测试使用本地 fixture。
 
 The executable reports its version; source evidence is read from the matching `vX.Y.Z` Git tag's commit, never from uncommitted checkout files. The accepted 2.1.4 tag must still resolve to the recorded SHA. Reports record the executable hash and source hashes separately: matching version labels are not reproducible-build authentication. / 可执行程序报告版本；源码依据来自对应 Git tag 的提交，不读取 checkout 中未提交的修改。已接纳 2.1.4 tag 必须仍指向记录的 SHA。报告分别记录二进制与源码摘要，版本标签一致不等于可复现构建认证。
 
 ## Evidence matrix / 证据矩阵
 
-Local producer evidence collected on 2026-10-28 / 2026-10-28 本地 producer 实测：
+Local producer evidence on Linux x64 and Node 24.19.0 / Linux x64、Node 24.19.0 本地 producer 实测：
 
 | Version / 版本 | Source commit / 源码提交 | Observed result / 实测结果 | Support / 支持 |
 | --- | --- | --- | --- |
 | 2.1.4 | `68bc26b7da1990ce10ffecfbc1e09eb13aa5d824` | Ten named checks passed; independent repeat produced equal source/schema/shape fingerprints / 十项具名检查通过，独立复跑源码／schema／形态摘要一致 | Existing accepted native profile / 既有已接纳原生 profile |
-| 2.2.0 | `1097e2668b1e08ad63bdf0b1c4860b9bc01e420c` | Session creation and shell writer worked; adapter capture rejected with `OPENCODE_SCHEMA_UNSUPPORTED`; subsequent checks unrun. Real DB adds `blob` and `blob_ref` tables / 会话创建与 shell writer 可用，adapter 捕获拒绝，后续未运行；实际库新增两个 blob 表 | Candidate requires storage adaptation review; not accepted / 候选需要存储适配评审，未接纳 |
+| 2.2.0 | `1097e2668b1e08ad63bdf0b1c4860b9bc01e420c` | Ten checks passed after admitting the inline message layout with `blob`/`blob_ref` and without `session_pending` / 适配含 `blob`／`blob_ref`、已移除 `session_pending` 的内联消息布局后，十项检查通过 | Blob-backed references / blob 附件引用 |
+| 2.5.1 | `d98c6c183c72d0f9aa66108721b2a27c04936df2` | Ten checks passed. Separate free-model runs verified split reasoning, tool calls/results and reply text, plus a PNG stored by reference / 十项检查通过。独立免费模型实测验证分表 reasoning、工具调用／结果、回复文本及按引用存储的 PNG | Split assistant parts and inline fallback / 分表助手片段及仍在原处的内联片段 |
 
-These are local executions, not a claim that the new manual GitHub workflow has already run. The candidate's incomplete message-shape inventory is reported as uncomparable (`null`), not as evidence that unrun message families changed. / 这些是本地执行，不声称新手动 GitHub workflow 已运行。候选不完整的消息形态集合标记为不可比较（null），不能据此推断未运行消息族发生变化。
+The 2.2.0 probe previously stopped with `OPENCODE_SCHEMA_UNSUPPORTED`. In the new comparison, both candidates reported `review-required` for source and schema drift with all behavior checks passed. The GitHub workflow has a separate result. An incomplete shape inventory remains uncomparable (`null`). / 2.2.0 探针此前在 `OPENCODE_SCHEMA_UNSUPPORTED` 停止。新对照中两版的行为检查全部通过，因源码和 schema 漂移仍报告 `review-required`。GitHub workflow 另计结果。未完整采集的形态集合仍标记为不可比较（`null`）。
+
+The dev commit `c9b55845035db9bf6ce6bd8dafafb86107c7c9f2` adds `blob_ref_v2` against `blob_v2`, retains the previous blob tables, and keeps message references in the same `media:<hash>` form. Static review puts the change in media hydration. The dev writer was outside the execution matrix. / dev 提交新增引用 `blob_v2` 的 `blob_ref_v2`，保留旧 blob 表；消息引用仍为 `media:<hash>`。从源码判断，这次变化属于媒体内容加载。本轮实测矩阵未包含 dev writer。
+
+A separate OpenCode 2.5.1 OpenRouter free-model run recorded four sessions, six outer `execute` calls and twelve foreground nested rows. It covered successful edits and reads, interrupted nested calls, a propagated error, a caught error, and an actual background completion. All seven corresponding script and completion Detail/Raw pairs were checked against SQLite. / 单独使用 OpenCode 2.5.1 和 OpenRouter 免费模型生成四个会话、六个外层 `execute` 及十二条前台嵌套记录，覆盖成功编辑和读取、嵌套中断、未捕获错误、已捕获错误及真实后台完成。脚本与完成通知对应的七组 Detail／Raw 均已对照 SQLite 核验。
 
 | Area / 范围 | Evidence / 依据 | Boundary / 边界 |
 | --- | --- | --- |
