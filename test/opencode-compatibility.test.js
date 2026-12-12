@@ -10,6 +10,8 @@ const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const evidence = require('../scripts/lib/opencode-compatibility');
 const { parseArgs, markdown, safeCode, stop, waitForServer } = require('../scripts/opencode-compatibility');
+const { parseChain, checkReplyStorage } = require('../scripts/opencode-upgrade');
+const { inspectRelease, REVIEWED } = require('../scripts/check-opencode-release');
 const { createOpenCodeFixture } = require('./helpers/opencode-fixture');
 
 async function temporary(t) {
@@ -32,6 +34,49 @@ test('compatibility versions reject mutable aliases, ranges and shell/ref inject
   assert.throws(() => parseArgs(['--version', '2.1.5', '--binary', '/binary', '--source-checkout', '/source', '--output', '/report']), /baseline-report/);
   assert.throws(() => parseArgs(['--output', '/report', '--output', '/second']), /node scripts/);
   assert.deepEqual(parseArgs(['--help']), { help: true });
+});
+
+test('release discovery compares stable versions numerically and verifies the peeled reviewed tag', () => {
+  const tag = (v, sha = 'a'.repeat(40)) => `${sha}\trefs/tags/v${v}`;
+  const refs = [tag('2.0.1'), tag(REVIEWED.version), tag(REVIEWED.version + '^{}', REVIEWED.commit),
+    tag('90.0.0-rc.1'), tag('91.0.0+build')].join('\n');
+  assert.deepEqual(inspectRelease(REVIEWED.version, refs).reasons, []);
+  assert.equal(inspectRelease([REVIEWED.version], refs).latestCommit, REVIEWED.commit);
+  assert.deepEqual(inspectRelease(REVIEWED.version, tag(REVIEWED.version)).reasons, ['reviewed-tag-missing-or-moved']);
+  assert.ok(inspectRelease(REVIEWED.version, tag('2.0.0')).reasons.includes('reviewed-tag-missing-or-moved'));
+  const next = [refs, tag('99.10.0'), tag('99.9.0')].join('\n');
+  assert.deepEqual(inspectRelease('99.10.0', next).reasons, ['npm-version-changed']);
+  assert.deepEqual(inspectRelease(REVIEWED.version, next).reasons, ['npm-and-git-disagree']);
+  assert.deepEqual(inspectRelease('99.10.0', refs).reasons, ['npm-and-git-disagree', 'npm-version-changed']);
+  for (const input of [[], ['2.5.1', '2.5.2'], 'latest', '3.0.0-beta.1']) assert.throws(() => inspectRelease(input, refs));
+  assert.throws(() => inspectRelease(REVIEWED.version, 'no tags'), /No stable/);
+});
+
+test('upgrade runs require an ordered sequence of explicit producers and a readable final version', () => {
+  const chain = parseChain(['2.0.26', 'old', '2.0.27', 'new', '2.10.0', 'newer']);
+  assert.deepEqual(chain.map(entry => entry.version), ['2.0.26', '2.0.27', '2.10.0']);
+  assert.equal(chain[0].binary, path.resolve('old'));
+  for (const invalid of [['2.1.4', 'only'], ['2.1.4', 'one', '2.2.2'], ['latest', 'one', '2.5.1', 'two'],
+    ['2.2.0', 'one', '2.2.0', 'two'], ['2.5.1', 'one', '2.4.6', 'two'], ['2.0.25', 'one', '2.0.26', 'two']]) {
+    assert.throws(() => parseChain(invalid));
+  }
+});
+
+test('upgrade replay binds inline and split answer text to the original assistant message', () => {
+  const reply = { answer: 'marker', messageID: 'assistant', writer: '2.2.2' };
+  const part = { type: 'text', text: 'marker' };
+  const row = { id: reply.messageID, type: 'assistant', data: JSON.stringify({ content: [part] }) };
+  const split = { message_id: reply.messageID, data: JSON.stringify(part) };
+  const sql = { rows: [row], parts: [{ ...split, message_id: 'another' }] };
+  checkReplyStorage(sql, reply);
+  assert.throws(() => checkReplyStorage(sql, { ...reply, writer: '2.4.6' }));
+  sql.parts.push(split);
+  assert.throws(() => checkReplyStorage(sql, reply));
+  row.data = '{}';
+  assert.throws(() => checkReplyStorage(sql, reply));
+  checkReplyStorage(sql, { ...reply, writer: '2.5.1' });
+  sql.parts.pop();
+  assert.throws(() => checkReplyStorage(sql, { ...reply, writer: '2.5.1' }));
 });
 
 test('producer environment isolates data/config and drops provider keys and launch hooks while retaining proxy trust', () => {
