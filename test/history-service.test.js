@@ -148,6 +148,40 @@ test('real spilled index preserves search, coordinates, grouped pages and retrie
   }
 });
 
+test('single and grouped History kind filters match Protocol subtypes and respect status', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'history-kind-'));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const repo = path.join(home, 'repo');
+  const dshHome = path.join(home, 'sessions');
+  const directory = path.join(dshHome, 'session');
+  await fs.mkdir(repo);
+  await fs.mkdir(directory, { recursive: true });
+  const rows = [
+    { type: 'session', version: 4, id: 'session', createdAt: 1, cwd: repo, isSeeded: false, delegationDepth: 0 },
+    { type: 'working-directory/change', seq: 0, time: 1000, data: { cwd: '/synthetic/history-kind-marker' } },
+    // An approval outside a turn is incomplete.
+    { type: 'approval/asked', seq: 1, time: 1001, data: { id: 'approval', toolName: 'read', reason: 'history-kind-marker' } },
+  ];
+  await fs.writeFile(path.join(directory, 'session.v4.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  const service = await createHistoryService({ repo, source: 'deepseek-harness', dshHome });
+  t.after(() => service.close());
+  const queries = [
+    {}, { kind: 'protocol' }, { kind: 'working-directory/change' },
+    { kind: 'approval/asked', status: 'incomplete' }, { kind: 'working-directory/change', status: 'incomplete' },
+    { kind: 'protocol', status: 'incomplete' }, { kind: 'working-directory' },
+  ].map(filters => ({ query: 'history-kind-marker', layer: 'protocol', ...filters }));
+  const single = [];
+  for (const query of queries) single.push(await service.execute('search', query));
+  const grouped = await service.execute('search', { groups: queries.map((query, i) => ({ id: 'g' + i, ...query })) });
+  for (const results of [single, grouped.groups]) {
+    assert.deepEqual(results.map(result => result.scan.matchedEvents), [2, 2, 1, 1, 0, 1, 0]);
+    const ids = results.map(result => result.items.map(item => item.eventId).sort());
+    assert.deepEqual(ids[1], ids[0]);
+    assert.deepEqual([...ids[2], ...ids[3]].sort(), ids[0]);
+    assert.deepEqual(ids[5], ids[3]);
+  }
+});
+
 test('grouped queries retain independent counts, pagination and query identities', async (t) => {
   const { service } = await corpus(t);
   const groups = [{ id: 'specific', query: 'queryNeedle', limit: 1 }, { id: 'broad', query: 'the', limit: 2 }, { id: 'empty', query: 'no_such_token' }];

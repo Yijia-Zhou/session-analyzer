@@ -470,7 +470,8 @@ async function createHistoryService(options = {}) {
       let artifacts = 0;
       let scannedEvents = 0;
       const matches = (row) => {
-        if (['kind', 'status'].some((k) => input[k] && row[k] !== input[k])) return false;
+        if (input.kind && row.kind !== input.kind && row.subtype !== input.kind) return false;
+        if (input.status && row.status !== input.status) return false;
         if (input.tool && normalize(row.toolName) !== normalize(input.tool)) return false;
         if (input.file && !row.filterFiles.some((file) => normalize(file.replace(/\\/gu, '/')).includes(normalize(input.file.replace(/\\/gu, '/'))))) return false;
         const timestamp = Date.parse(row.timestamp);
