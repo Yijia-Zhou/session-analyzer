@@ -62,6 +62,7 @@ const allowedZhPhrases = [
   'JS REPL',
 ];
 const allowedZhTermsByPath = new Map([
+  ['section.The completion records arguments as null. The original request exceeds 262144 UTF-8 bytes as compact JSON, consistent with Codex omitting the arguments. The displayed input comes from the request.', new Set(['null'])],
   ['ui.qoderProjectWorkspaces', new Set(['qoder'])],
   ['ui.projectPathLegacyBadge', new Set(['posix'])],
   ['ui.projectPathLegacyNotice', new Set(['posix', 'unc'])],

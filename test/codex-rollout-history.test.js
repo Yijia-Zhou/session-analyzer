@@ -877,6 +877,31 @@ test('command calls and results correlate across accepted physical segments with
   assert.equal(detail.timelineSections.find((section) => section.type === 'terminal').stream, 'output');
 });
 
+test('only verified same-thread history can carry an MCP request into a later rollout', async t => {
+  const f = await historyFixture(t);
+  const call = { ...f.firstRows[1], payload: { type: 'function_call', namespace: 'mcp__notes', name: 'echo',
+    call_id: 'split', arguments: '{}', internal_chat_message_metadata_passthrough: { turn_id: 'turn' } } };
+  const prefix = [f.firstRows[0], call].map(JSON.stringify).join('\n') + '\n';
+  await fs.writeFile(path.join(f.sessionsRoot, file(ROOT)), prefix);
+  for (const thread of [ROOT, OTHER]) {
+    const header = { ...f.secondRows[0], payload: { ...f.secondRows[0].payload, id: thread,
+      history_base: base(ROOT, 2, Buffer.byteLength(prefix)), ...(thread === OTHER ? { forked_from_id: ROOT } : {}) } };
+    const end = { ...f.secondRows[1], type: 'event_msg', payload: { type: 'item_completed', thread_id: thread, turn_id: 'turn',
+      item: { type: 'McpToolCall', id: 'split', server: 'notes', tool: 'echo', arguments: {}, status: 'failed' } } };
+    await fs.writeFile(path.join(f.sessionsRoot, thread === ROOT ? file(ONE) : file(OTHER, OTHER)),
+      [header, end].map(JSON.stringify).join('\n') + '\n');
+  }
+  const index = await codex.buildSourceBackedIndex(f.options);
+  t.after(() => disposeIndexResources(index));
+  for (const thread of [ROOT, OTHER]) {
+    const session = await materializeSessionForIndex(index, index.sessionsById.get(thread));
+    const calls = session.logicalEvents.filter(e => e.kind === 'mcp_call');
+    assert.deepEqual(calls.map(e => e.status), ['failed']);
+    const files = calls[0].rawRefs.map(ref => path.basename(ref.file));
+    assert.deepEqual(files, (thread === ROOT ? [file(ROOT), file(ONE)] : [file(OTHER, OTHER)]).map(p => path.basename(p)));
+  }
+});
+
 test('cross-thread history bases preserve inherited Raw without attributing parent actions to child Main', async (t) => {
   for (const variant of ['plain', 'zstd', 'archive', 'archive-zstd']) await t.test(variant, async (t) => {
   const f = await historyFixture(t);
