@@ -51,7 +51,7 @@ function typedItemRecord(record, sessionId) {
       if (typeof i.server !== 'string' || typeof i.tool !== 'string') return null;
       payload = lifecycle('mcp_tool_call', `mcp__${i.server}__${i.tool}`);
       payload.invocation = { server: i.server, tool: i.tool, arguments: i.arguments };
-      if (i.error || i.result?.isError === true) payload.status = 'failed';
+      if (i.status !== 'declined' && (i.error || i.result?.isError === true)) payload.status = 'failed';
       break;
     case 'DynamicToolCall':
       if (typeof i.tool !== 'string') return null;
@@ -132,21 +132,37 @@ function hasNonPositionalTurn(raw) {
   return isDynamicTransport(raw) || Boolean(raw?.deliveredAssistantMessage);
 }
 
+function isMcpCarrier(raw) {
+  return raw.recordType === 'event_msg' && ((raw.payloadType === 'item_completed'
+    && raw.parsed?.payload?.item?.type === 'McpToolCall')
+    || toolLifecycleDescriptorFor(raw.payloadType)?.family === TOOL_LIFECYCLE_FAMILY.MCP_TOOL);
+}
+
 function turnBoundaryEpochs(rawEvents) {
   const epochs = new Map();
+  const stampedRequests = new Set();
   let epoch = { number: 0, turnId: '' };
   let turnId = '';
   for (const raw of rawEvents) {
-    if (hasNonPositionalTurn(raw)) {
+    // A foreign MCP completion cannot move the current turn's boundary.
+    // Detached semantic views clear callId. Physical identity must still
+    // give the same boundary when computing epochs again after projection.
+    const anchoredMcp = isMcpCarrier(raw) && (epoch.turnId
+      || stampedRequests.has(raw.callId || raw.parsed?.payload?.item?.id || raw.parsed?.payload?.call_id));
+    if (hasNonPositionalTurn(raw) || anchoredMcp) {
       epochs.set(raw.rawId, epoch);
       continue;
     }
-    const boundary = ['task_started', 'task_complete', 'turn_aborted'].includes(raw.canonicalType);
+    const boundary = raw.recordType === 'session_meta' || ['task_started', 'task_complete', 'turn_aborted'].includes(raw.canonicalType);
     const turnScope = raw.canonicalType === 'task_started' || raw.recordType === 'turn_context';
     if (boundary || (turnId && raw.turnId && raw.turnId !== turnId)) {
+      stampedRequests.clear();
       epoch = { number: epoch.number + 1, turnId: turnScope ? raw.turnId : '' };
     } else if (turnScope && raw.turnId && epoch.turnId !== raw.turnId) {
       epoch = { number: epoch.number, turnId: raw.turnId };
+    }
+    if (!epoch.turnId && raw.callId && (raw.turnId || toolTurnStamp(raw)) && scopedRequestToolName(raw)) {
+      stampedRequests.add(raw.callId);
     }
     if (raw.turnId) turnId = raw.turnId;
     epochs.set(raw.rawId, epoch);
@@ -159,16 +175,34 @@ function turnBoundaryEpochs(rawEvents) {
 // sanitized names and collision suffixes need separate registration evidence.
 const scopedToolNamespace = /^(?:mcp__)?([a-f0-9]{12})__([A-Za-z0-9_]+)$/;
 
-function scopedRequestToolName(raw) {
-  if (raw?.recordType !== 'response_item' || !['function_call', 'custom_tool_call'].includes(raw.payloadType)) return '';
+function requestRegistration(raw) {
+  if (raw?.recordType !== 'response_item' || !['function_call', 'custom_tool_call'].includes(raw.payloadType)) return null;
   const call = raw.parsed?.payload;
-  if (typeof call?.namespace !== 'string' || typeof call.name !== 'string'
-      || call.namespace.length + 2 + call.name.length > 128
-      || !scopedToolNamespace.test(call.namespace)
-      || !/^[A-Za-z0-9_]+$/.test(call.name)) return '';
-  return `${call.namespace}__${call.name}`;
+  if (typeof call?.name !== 'string') return null;
+  const scope = typeof call.namespace === 'string' && call.namespace.length + 2 + call.name.length <= 128
+    && scopedToolNamespace.exec(call.namespace);
+  if (scope && /^[A-Za-z0-9_]+$/.test(call.name)) {
+    return { qualifiedName: call.namespace + '__' + call.name, digest: scope[1], server: scope[2], tool: call.name };
+  }
+  const historical = historicalMcpRegistration(raw);
+  if (historical) return historical;
+  // An unsupported MCP spelling cannot prove a registration, but its short
+  // name must still never reach native dispatch.
+  if (raw.payloadType === 'function_call' && typeof call.namespace === 'string' && call.namespace.startsWith('mcp__')) {
+    return { qualifiedName: call.namespace + '__' + call.name };
+  }
+  return null;
 }
 
+function scopedRequestToolName(raw) {
+  return requestRegistration(raw)?.qualifiedName || '';
+}
+
+// rust-v0.177.4 rollout/src/policy.rs, Paginated McpToolCall only.
+// The extra identity budget below and the result/error limits are independent.
+const MCP_ARGUMENT_LIMIT_BYTES = 256 * 1024;
+const MAX_MCP_PROOF_CHARS = 1024 * 1024;
+const possibleMcpOmission = Symbol('possible MCP argument omission');
 const invalidToolArguments = Symbol('invalid tool arguments');
 const unverifiedToolArguments = Symbol('unverified tool arguments');
 const physicalToolArguments = new WeakMap();
@@ -212,7 +246,7 @@ function toolArgumentCarrier(payload) {
   if (!payload) return;
   if (payload.type === 'item_completed' && ['McpToolCall', 'DynamicToolCall'].includes(payload.item?.type)) return payload.item;
   const family = toolLifecycleDescriptorFor(payload.type)?.family;
-  if (family === TOOL_LIFECYCLE_FAMILY.MCP_TOOL) return payload.invocation;
+  if (family === TOOL_LIFECYCLE_FAMILY.MCP_TOOL) return payload.invocation ?? payload;
   if (family === TOOL_LIFECYCLE_FAMILY.DYNAMIC_TOOL || payload.type === 'dynamic_tool_call_request' || payload.type === 'dynamic_tool_call_response') return payload;
 }
 
@@ -276,9 +310,66 @@ function functionRequestArguments(payload) {
 }
 
 function mcpRequestArguments(payload) {
-  if (typeof payload.arguments !== 'string') return undefined;
+  if (typeof payload.arguments !== 'string') return payload.arguments === undefined ? undefined : invalidToolArguments;
   // The MCP handler alone treats Rust str::trim-empty arguments as null.
   return /^\p{White_Space}*$/u.test(payload.arguments) ? { value: null } : functionRequestArguments(payload);
+}
+
+// Count compact serde_json bytes for a bounded subset of already parsed JSON.
+// The original tokens still matter: JS can collapse duplicate keys, round wide
+// integers, and erase float/exponent notation. Never reparse the whole rollout.
+function exceedsMcpArgumentLimit(text, value) {
+  if (typeof text !== 'string' || text.length > MAX_MCP_PROOF_CHARS) return unverifiedToolArguments;
+  if (text.length * 3 <= MCP_ARGUMENT_LIMIT_BYTES) return false;
+  let members = 0, quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') quoted = !quoted;
+    else if (quoted) {
+      if (c === '\\') i++;
+    } else if (c === ':') members++;
+    else if (c === '.' || (c === '-' && text[i + 1] === '0')
+        || ((c === 'e' || c === 'E') && /[0-9]/.test(text[i - 1]))) return unverifiedToolArguments;
+  }
+  let bytes = 0, nodes = 0;
+  function string(s) {
+    if (!s.isWellFormed()) return false;
+    // For well-formed strings the compact encoders escape the same characters.
+    bytes += Buffer.byteLength(JSON.stringify(s));
+    return true;
+  }
+  function count(v, depth) {
+    if (depth > 100 || ++nodes > 65536) return false;
+    if (typeof v === 'string') return string(v);
+    if (v === null || typeof v === 'boolean' || Number.isSafeInteger(v)) {
+      bytes += String(v).length;
+      return true;
+    }
+    if (!v || typeof v !== 'object') return false;
+    const array = Array.isArray(v);
+    const keys = array ? v : Object.keys(v);
+    if (nodes + keys.length > 65536) return false;
+    bytes += 2 + Math.max(0, keys.length - 1);
+    if (!array) {
+      members -= keys.length;
+      bytes += keys.length;
+    }
+    for (const k of keys) {
+      if (!array && !string(k)) return false;
+      if (!count(array ? k : v[k], depth + 1)) return false;
+    }
+    return true;
+  }
+  if (!count(value, 0) || members !== 0) return unverifiedToolArguments;
+  return bytes > MCP_ARGUMENT_LIMIT_BYTES;
+}
+
+function compareToolValues(left, right) {
+  try { return isDeepStrictEqual(left, right); }
+  catch (error) {
+    if (error instanceof RangeError) return unverifiedToolArguments;
+    throw error;
+  }
 }
 
 function toolArgumentsMatch(requested, carrier) {
@@ -292,27 +383,41 @@ function toolArgumentsMatch(requested, carrier) {
     if (requested.image === undefined || stored?.image === undefined) return false;
     if (requested.image === unverifiedToolArguments || stored.image === unverifiedToolArguments) return unverifiedToolArguments;
     if (requested.image !== stored.image) return false;
-  } else if (!isDeepStrictEqual(requested.value, args)) return false;
+  } else {
+    const equal = compareToolValues(requested.value, args);
+    if (equal !== true) return equal;
+  }
   if (requested.exact === undefined) return true;
   if (requested.exact === unverifiedToolArguments || stored?.exact === undefined || stored.exact === unverifiedToolArguments) return unverifiedToolArguments;
-  return isDeepStrictEqual(requested.exact, stored.exact);
+  return compareToolValues(requested.exact, stored.exact);
+}
+
+// Compare two physical carriers when there is no request value to compare
+// against. Preserve pre-redaction image and exact integer evidence on both.
+function recordedArgumentsAgree(left, right) {
+  const args = physicalToolArguments.get(left) ?? (left.arguments === undefined ? undefined : { value: left.arguments });
+  return toolArgumentsMatch(args, right) === true;
 }
 
 // null means identity cannot be checked; false means an explicit mismatch.
-function matchesScopedMcpCall(raw, server, tool, environmentId, carrier) {
-  const call = raw.parsed.payload;
-  if (call.type !== 'function_call'
-      || typeof call.namespace !== 'string' || call.namespace.length + 2 + call.name.length > 128) return null;
-  const registration = scopedToolNamespace.exec(call.namespace);
-  if (!registration) return null;
-  const argsMatch = toolArgumentsMatch(raw.scopedMcpArguments, carrier);
-  if (argsMatch === false) return false;
-  const knownServer = typeof server === 'string' && /^[A-Za-z0-9_]{1,128}$/.test(server);
-  const knownTool = typeof tool === 'string' && /^[A-Za-z0-9_]{1,128}$/.test(tool);
-  if ((knownServer && registration[2] !== server) || (knownTool && call.name !== tool)) return false;
-  if (typeof environmentId !== 'string' || !environmentId || environmentId.length > 4096) return null;
-  const scope = createHash('sha1').update(environmentId).digest('hex').slice(0, 12);
-  if (registration[1] !== scope) return false;
+function matchesMcpCall(registration, requested, server, tool, environmentId, carrier, omissionProof) {
+  if (!registration.server) return false;
+  const token = registration.digest ? /^[A-Za-z0-9_]{1,128}$/ : /^[A-Za-z0-9_-]{1,128}$/;
+  const knownServer = typeof server === 'string' && token.test(server);
+  const knownTool = typeof tool === 'string' && token.test(tool);
+  if ((knownServer && registration.server !== server) || (knownTool && registration.tool !== tool)) return false;
+  if (requested === undefined && carrier?.arguments === null) return false;
+  let argsMatch = requested === unverifiedToolArguments ? requested : toolArgumentsMatch(requested, carrier);
+  if (argsMatch === false) {
+    if (!omissionProof || carrier.arguments !== null || requested === invalidToolArguments) return false;
+    const oversized = omissionProof();
+    if (oversized === false) return false;
+    argsMatch = oversized === true ? possibleMcpOmission : unverifiedToolArguments;
+  }
+  if (registration.digest) {
+    if (typeof environmentId !== 'string' || !environmentId || environmentId.length > 4096) return null;
+    if (registration.digest !== createHash('sha1').update(environmentId).digest('hex').slice(0, 12)) return false;
+  } else if (environmentId != null) return false;
   return knownServer && knownTool ? argsMatch : null;
 }
 
@@ -362,13 +467,6 @@ function matchesDynamicTool(call, row) {
   return registration === true ? args : null;
 }
 
-function scopedLegacyMcpStatus(call, row) {
-  const p = row.parsed?.payload;
-  const invocation = p?.invocation;
-  if (!invocation || matchesScopedMcpCall(call, invocation.server, invocation.tool, invocation.environment_id, invocation) !== true) return '';
-  return legacyMcpStatus(p);
-}
-
 function historicalMcpRegistration(call) {
   if (call.payloadType !== 'function_call') return null;
   const { namespace, name } = call.parsed.payload;
@@ -389,41 +487,42 @@ function historicalMcpRegistration(call) {
     server = namespace.slice(5);
     qualifiedName = namespace + '__' + name;
   }
-  const args = mcpRequestArguments(call.parsed.payload);
-  return { qualifiedName, server, tool, args };
+  return { qualifiedName, server, tool };
 }
 
-function matchesHistoricalMcpCall(registration, server, tool, environmentId, carrier) {
-  if (!registration?.server || environmentId != null) return false;
-  const argsMatch = toolArgumentsMatch(registration.args, carrier);
-  if (argsMatch === false) return false;
-  const knownServer = typeof server === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(server);
-  const knownTool = typeof tool === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(tool);
-  if ((knownServer && registration.server !== server) || (knownTool && registration.tool !== tool)) return false;
-  return knownServer && knownTool ? argsMatch : null;
-}
-
-function historicalMcpPeer(call, row) {
-  const invocation = row.parsed.payload.invocation;
-  const registration = call.historicalMcpRequest || historicalMcpRegistration(call);
-  const carrier = row.typedItemType === 'McpToolCall' ? row.originalRaw.parsed.payload.item : invocation;
-  if (matchesHistoricalMcpCall(registration, invocation?.server, invocation?.tool, invocation?.environment_id, carrier) !== true) return null;
-  // Only an admitted typed item reaches this dispatch as an MCP lifecycle.
-  if (row.typedItemType === 'McpToolCall') return row;
-  const status = legacyMcpStatus(row.parsed.payload);
-  return status ? { ...row, status } : row;
-}
-
-function legacyMcpStatus(p) {
+function legacyMcpStatus(p, imported = false) {
   if (p.type === 'mcp_tool_call_declined') return 'declined';
   if (['mcp_tool_call_begin', 'mcp_tool_call_update', 'mcp_tool_call_delta'].includes(p.type)) return 'incomplete';
   if (p.type !== 'mcp_tool_call_end') return '';
   // McpToolCallEndEvent::is_success (0.172.0) reads the tagged Result.
   const result = p.result;
+  if (imported && result == null && ['failed', 'declined'].includes(p.status)) return p.status;
   if (!result || typeof result !== 'object' || Object.keys(result).length !== 1) return '';
   if (typeof result.Err === 'string') return 'failed';
   if (!Array.isArray(result.Ok?.content) || (result.Ok.isError != null && typeof result.Ok.isError !== 'boolean')) return '';
   return result.Ok.isError === true ? 'failed' : 'success';
+}
+
+function typedMcpStatus(item) {
+  if (item.status === 'declined') return 'declined';
+  if (item.status === 'failed') return 'failed';
+  if (item.status !== 'completed') return;
+  if (item.error || item.result?.isError === true) return 'failed';
+  if (item.error != null || (item.result != null && (typeof item.result !== 'object' || Array.isArray(item.result)))) return;
+  if (item.result?.isError == null || item.result.isError === false) return 'success';
+}
+
+function standaloneLegacyMcpStatus(p) {
+  // Only older standalone imports can supply untagged content. Never use
+  // their fallback for a malformed Result or to confirm a function request.
+  const result = p.result;
+  const tagged = result && (Object.hasOwn(result, 'Err') || Object.hasOwn(result, 'Ok'));
+  if (tagged || p.type !== 'mcp_tool_call_end') return legacyMcpStatus(p);
+  if (p.status === 'failed' || p.status === 'declined') return p.status;
+  if (!['completed', 'success'].includes(p.status)) return '';
+  if (Array.isArray(result?.content)) return legacyMcpStatus({ ...p, result: { Ok: result } });
+  if (Array.isArray(result) && p.tool_name) return 'success';
+  return p.status === 'completed' && (p.tool_name || p.tool) ? 'completed' : '';
 }
 
 function toolTurnStamp(row) {
@@ -450,7 +549,14 @@ function followsToolRequest(call, row, epochs) {
       || (row.turnId && call.turnId && row.turnId !== call.turnId)) return false;
   const callStamp = toolTurnStamp(call);
   const rowStamp = toolTurnStamp(row);
-  if (callStamp == null && rowStamp == null) return true;
+  if (scopedRequestToolName(call)) {
+    if (call.source?.file !== row.source?.file && !(call._historyChainId && call._historyChainId === row._historyChainId)) return false;
+    for (const raw of [call, row]) {
+      const p = raw.parsed.payload;
+      if ((p.thread_id != null && p.thread_id !== call.sessionId) || (p.turn_id != null && typeof p.turn_id !== 'string')
+          || (p.call_id != null && p.call_id !== call.callId) || (p.callId != null && p.callId !== call.callId)) return false;
+    }
+  } else if (callStamp == null && rowStamp == null) return true;
   // Codex preserves a nonempty turn stamp during replay. A copied receipt
   // cannot change the surrounding epoch or compete with a local receipt.
   const turn = epoch?.turnId || rowEpoch?.turnId || call.turnId || row.turnId || callStamp || rowStamp;
@@ -480,8 +586,8 @@ function scopedLifecycleCarrier(call, row, matchMcp, historical, singleRequest) 
     let family, match, status;
     if (matchMcp && item.type === 'McpToolCall') {
       family = TOOL_LIFECYCLE_FAMILY.MCP_TOOL;
-      match = matchMcp(item.server, item.tool, item.environmentId, item);
-      if (['completed', 'failed'].includes(item.status)) status = row.status === 'failed' ? 'failed' : 'success';
+      match = item.environment_id == null ? matchMcp(item.server, item.tool, item.environmentId, item, true) : null;
+      status = typedMcpStatus(item);
     } else if (item.type === 'DynamicToolCall') {
       family = TOOL_LIFECYCLE_FAMILY.DYNAMIC_TOOL;
       match = matchesDynamicTool(call, row);
@@ -493,19 +599,15 @@ function scopedLifecycleCarrier(call, row, matchMcp, historical, singleRequest) 
     // turn checked by followsToolRequest. Cross-channel joins need explicit IDs.
     const explicitIds = p.thread_id === call.sessionId && typeof p.turn_id === 'string' && p.turn_id.length > 0;
     const canJoin = explicitIds || (singleRequest && item.type === 'DynamicToolCall');
-    if (match === true && status == null) match = null;
+    if ((match === true || match === possibleMcpOmission) && status == null) match = null;
     return { row, family, match, status, typed: true, canJoin };
   }
   const descriptor = toolLifecycleDescriptorFor(row.payloadType);
   const terminal = descriptor?.phase === TOOL_LIFECYCLE_PHASE.TERMINAL;
   if (matchMcp && descriptor?.family === TOOL_LIFECYCLE_FAMILY.MCP_TOOL) {
     const i = p.invocation;
-    const match = matchMcp(i?.server, i?.tool, i?.environment_id, i);
-    let status = terminal ? legacyMcpStatus(p) : '';
-    if (historical && terminal && !status) {
-      if (p.status === 'completed' || p.status === 'success') status = 'success';
-      else if (p.status === 'failed' || p.status === 'declined') status = p.status;
-    }
+    const match = i?.environmentId == null ? matchMcp(i?.server, i?.tool, i?.environment_id, i) : null;
+    const status = terminal ? legacyMcpStatus(p, historical) : '';
     return { row, family: descriptor.family, match: match === true && terminal && !status ? null : match, status };
   }
   if (descriptor?.family !== TOOL_LIFECYCLE_FAMILY.DYNAMIC_TOOL) return null;
@@ -1055,46 +1157,52 @@ function resolveNativeTypedTerminal(requests, group, epochs, views, remainingToo
 }
 
 // Compare physical carriers before projecting either format into a logical event.
-function resolveScopedTerminals(group, epochs, views, remainingToolPeer, requestCwds) {
+function resolveScopedTerminals(group, epochs, views, remainingToolPeer, requestCwds, paginated) {
   const requests = group.filter(row => row.recordType === 'response_item' && ['function_call', 'custom_tool_call'].includes(row.payloadType));
   resolveNativeTypedTerminal(requests, group, epochs, views, remainingToolPeer, requestCwds);
   const functions = requests.filter(row => row.payloadType === 'function_call');
   if (functions.length !== 1) return;
   const call = functions[0];
   const customCalls = requests.filter(row => row.payloadType === 'custom_tool_call');
-  const scopedName = scopedRequestToolName(call);
-  // Each group contains a scoped request. If this unique function is historical,
-  // the scoped requests all belong to the independent custom channel.
-  const historical = !scopedName && historicalMcpRegistration(call);
-  if (scopedName) views.set(call, { ...call, toolName: scopedName, scopedRequest: true,
-    scopedMcpArguments: mcpRequestArguments(call.parsed.payload) });
-  const matchMcp = scopedName ? matchesScopedMcpCall.bind(null, views.get(call))
-    : historical && matchesHistoricalMcpCall.bind(null, historical);
+  const registration = requestRegistration(call);
+  const historical = registration && !registration.digest;
+  let requested, omission, largeNullMatch;
+  const omissionProof = () => omission ??= exceedsMcpArgumentLimit(call.parsed.payload.arguments, requested?.value);
+  const matchMcp = registration && ((server, tool, env, carrier, typed) => {
+    const text = call.parsed.payload.arguments;
+    if (typed && carrier.arguments === null && typeof text === 'string' && text.length > MAX_MCP_PROOF_CHARS) {
+      // Avoid a second large allocation, but still accept a real null or the
+      // MCP handler's trim-empty input regardless of surrounding whitespace.
+      largeNullMatch ??= /^\p{White_Space}*$/u.test(text) || /^[ \n\t\r]*null[ \n\t\r]*$/.test(text)
+        ? { value: null } : unverifiedToolArguments;
+      return matchesMcpCall(registration, largeNullMatch, server, tool, env, carrier);
+    }
+    requested ??= mcpRequestArguments(call.parsed.payload);
+    return matchesMcpCall(registration, requested, server, tool, env, carrier, paginated && typed && omissionProof);
+  });
   const peers = group.filter(row => followsToolRequest(call, row, epochs));
   const eligible = new Set(peers);
   const identified = new Set();
   const mcp = [];
-  const unresolvedHistoricalMcp = [];
   const uncertainArguments = new Map();
   const dynamic = [];
   for (const row of group) {
     if (row.recordType !== 'event_msg') continue;
+    // Typed rows start in Protocol. Check eligibility before reading arguments.
+    if (row.payloadType === 'item_completed' && ['McpToolCall', 'DynamicToolCall'].includes(row.parsed.payload.item?.type)) {
+      views.set(row, { ...row, callId: '' });
+    }
+    if (!eligible.has(row)) continue;
     const carrier = scopedLifecycleCarrier(call, row, matchMcp, historical, requests.length === 1);
     if (!carrier) continue;
-    // Typed rows start in Protocol. Only a unique in-scope owner can claim one.
-    if (carrier.typed) views.set(row, { ...row, callId: '' });
-    if (!eligible.has(row)) continue;
     if (carrier.match === unverifiedToolArguments) {
       views.set(row, { ...row, callId: '' });
       uncertainArguments.set(row, carrier);
       continue;
     }
-    if (carrier.match == null) {
-      if (historical && carrier.family === TOOL_LIFECYCLE_FAMILY.MCP_TOOL) unresolvedHistoricalMcp.push(row);
-      continue;
-    }
+    if (carrier.match == null) continue;
     identified.add(row);
-    if (carrier.match) {
+    if (carrier.match === true || carrier.match === possibleMcpOmission) {
       const family = carrier.family === TOOL_LIFECYCLE_FAMILY.MCP_TOOL ? mcp : dynamic;
       family.push(carrier);
     }
@@ -1102,7 +1210,7 @@ function resolveScopedTerminals(group, epochs, views, remainingToolPeer, request
   const uncertainFamilies = new Set([...uncertainArguments.values()].map(carrier => carrier.family));
   // A matching dynamic end can remain in Protocol. Preserve its candidacy
   // until ordered native lifecycle checks (including path waits) finish.
-  if (!scopedName && dynamic.some(carrier => carrier.status)) {
+  if (!registration && dynamic.some(carrier => carrier.status)) {
     for (const row of peers) {
       const descriptor = toolLifecycleDescriptorFor(row.payloadType);
       if (row.recordType === 'event_msg' && descriptor?.phase === TOOL_LIFECYCLE_PHASE.TERMINAL
@@ -1120,43 +1228,61 @@ function resolveScopedTerminals(group, epochs, views, remainingToolPeer, request
     outcomes.delete('completed'); // A neutral receipt does not contradict a specific terminal.
     // Unverified argument evidence stays in Protocol. A different-format row
     // with the same outcome cannot reverse an independently verified terminal.
-    const legacyTerminals = terminals.filter(carrier => !carrier.typed).length;
+    const legacyTerminals = terminals.filter(carrier => !carrier.typed);
     const argumentDispute = [...uncertainArguments.values()].some(candidate => {
       if (candidate.family !== carriers[0]?.family) return false;
       if (!candidate.typed && toolLifecycleDescriptorFor(candidate.row.payloadType).phase !== TOOL_LIFECYCLE_PHASE.TERMINAL) return false;
-      return (candidate.typed ? typedItems.length : legacyTerminals) > 0
+      return (candidate.typed ? typedItems.length : legacyTerminals.length) > 0
         || (candidate.status !== 'completed' && outcomes.size > 0 && !outcomes.has(candidate.status));
     });
-    const disputed = outcomes.size > 1 || typedItems.length > 1
-      || argumentDispute || (carriers === mcp && unresolvedHistoricalMcp.length > 0)
-      || legacyTerminals > 1;
+    // Missing request arguments allow either format individually. They cannot
+    // establish that two different invocations are mirrors of the same call.
+    const conflictingMirrors = carriers === mcp && requested === undefined
+      && typedItems.length === 1 && legacyTerminals.length === 1
+      && !recordedArgumentsAgree(typedItems[0].row.parsed.payload.item, legacyTerminals[0].row.parsed.payload.invocation);
+    const disputed = outcomes.size > 1 || typedItems.length > 1 || legacyTerminals.length > 1
+      || argumentDispute || conflictingMirrors;
     if (competingFamilies || disputed) {
       for (const { row } of competingFamilies ? carriers : terminals) views.set(row, { ...row, callId: '' });
-      if (carriers === mcp) for (const row of unresolvedHistoricalMcp) views.set(row, { ...row, callId: '' });
       continue;
     }
     const typed = typedItems[0];
-    if (!typed?.canJoin) continue;
+    if (!carriers.length || (!registration && !typed?.canJoin)) continue;
     // A request or receipt has its own wire channel. Any remaining unidentified
-    // lifecycle needs an independent owner before a typed terminal can join.
+    // lifecycle needs an independent owner before a terminal can join.
     const unresolved = peers.some(row => {
       if (identified.has(row) || uncertainArguments.has(row)) return false;
       if (row.recordType === 'response_item' && ['custom_tool_call', 'custom_tool_call_output', 'function_call_output'].includes(row.payloadType)) return false;
       if (isDynamicTransport(row)) {
         // A transport mirror stays in Protocol. It can corroborate the identity
         // of a typed dynamic item, but cannot supply an outcome or attest MCP.
-        if (!transportTurnMatches(row, call.turnId || typed.row.turnId)) return false;
+        if (!transportTurnMatches(row, call.turnId || toolTurnStamp(call) || typed?.row.turnId || epochs.get(call.rawId)?.turnId)) return false;
         const match = matchesDynamicTool(call, row);
         return match !== false && !(match === true && carriers === dynamic);
       }
       return !customCalls.some(custom => followsToolRequest(custom, row, epochs) && remainingToolPeer?.(custom, views.get(row) || row));
     });
-    if (!unresolved) views.set(typed.row, semanticRaw(typed.row));
-    else if (historical && carriers === mcp) {
-      for (const { row } of terminals) views.set(row, { ...row, callId: '' });
+    if (unresolved) {
+      // Typed items already start detached. Prevent dynamicToolPeer from
+      // reclaiming a matching Legacy row solely by name and arguments.
+      if (carriers === dynamic && registration) {
+        for (const { row, typed } of carriers) if (!typed) views.set(row, { ...row, callId: '' });
+      }
+      continue;
     }
+    if (carriers === mcp) {
+      for (const { row, status, typed } of carriers) {
+        if (typed) continue;
+        if (row.payloadType === 'mcp_tool_call_begin' && terminals.some(end =>
+          row.line >= end.row.line || (requested === undefined
+            && !recordedArgumentsAgree(row.parsed.payload.invocation, toolArgumentCarrier(end.row.parsed.payload))))) continue;
+        views.set(row, { ...row, status: status || 'incomplete', verifiedMcp: true });
+      }
+    }
+    if (!typed?.canJoin) continue;
+    if (typed.match === possibleMcpOmission && !mergeToolTurn(epochs.get(call.rawId)?.turnId, call)) continue;
+    views.set(typed.row, semanticRaw(typed.row));
   }
-  if (historical) views.set(call, { ...call, toolName: historical.qualifiedName, historicalMcpRequest: historical });
 }
 
 function dynamicOutcome(p) {
@@ -1182,8 +1308,70 @@ function scopedRequestPeer(call, row) {
   const family = toolLifecycleDescriptorFor(row.payloadType)?.family;
   if (family === TOOL_LIFECYCLE_FAMILY.DYNAMIC_TOOL) return dynamicToolPeer(call, row);
   if (family !== TOOL_LIFECYCLE_FAMILY.MCP_TOOL) return null;
-  const status = scopedLegacyMcpStatus(call, row);
-  return status ? { ...row, status } : null;
+  return call.payloadType === 'function_call' && row.verifiedMcp ? row : null;
+}
+
+function standaloneMcpPeer(row, end) {
+  if (row.line >= end.line) return false;
+  const a = row.parsed.payload, b = end.parsed.payload;
+  const start = a.invocation ?? a;
+  const finish = end.payloadType === 'item_completed' ? b.item : b.invocation ?? b;
+  if (start === a && finish === b) {
+    // Older imports identify their begin and end by the same tool_name.
+    if (typeof a.tool_name !== 'string' || !a.tool_name || a.tool_name !== b.tool_name) return false;
+  } else if (start === a || finish === b || typeof start.server !== 'string' || !start.server || start.server !== finish.server
+      || typeof start.tool !== 'string' || !start.tool || start.tool !== finish.tool) return false;
+  if (start.environmentId != null || (start.environment_id ?? null) !== (finish.environmentId ?? finish.environment_id ?? null)) return false;
+  return recordedArgumentsAgree(start, finish);
+}
+
+// An isolated terminal can describe itself. Without a request, a shared ID
+// cannot assign an output channel, resolve competing ends or prove a mirror.
+function resolveStandaloneMcp(group, epochs, views) {
+  // Exclude explicitly foreign lifecycles before counting other owners,
+  // including a Legacy dynamic end sharing the local MCP item's ID.
+  const local = group.filter(row => {
+    const thread = row.recordType === 'event_msg' ? row.parsed?.payload?.thread_id : undefined;
+    if (thread == null || thread === row.sessionId) return true;
+    views.set(row, { ...row, callId: '' });
+    return false;
+  });
+  const mcp = local.filter(isMcpCarrier);
+  const ends = mcp.filter(row => row.payloadType === 'item_completed'
+    || toolLifecycleDescriptorFor(row.payloadType)?.phase === TOOL_LIFECYCLE_PHASE.TERMINAL);
+  const receipts = local.filter(row => row.recordType === 'response_item'
+    && ['function_call_output', 'custom_tool_call_output'].includes(row.payloadType));
+  const otherOwner = local.length !== mcp.length + receipts.length;
+  if (otherOwner && mcp.length) {
+    // Without a request neither family can own the other's evidence or an
+    // unlabeled receipt. Preserve independent calls on their own channels.
+    const dynamic = local.filter(row => row.recordType === 'event_msg'
+      && (row.parsed?.payload?.item?.type === 'DynamicToolCall'
+        || toolLifecycleDescriptorFor(row.payloadType)?.family === TOOL_LIFECYCLE_FAMILY.DYNAMIC_TOOL));
+    if (local.length === mcp.length + dynamic.length + receipts.length) {
+      for (const row of local) views.set(row, { ...row, callId: '' });
+      return;
+    }
+  }
+  if (!otherOwner) for (const row of receipts) views.set(row, { ...row, callId: '' });
+  const first = mcp[0];
+  const end = ends[0];
+  const begins = mcp.filter(row => row.payloadType === 'mcp_tool_call_begin');
+  const begin = begins[0];
+  const disputed = otherOwner || ends.length > 1 || mcp.some(row =>
+    epochs.get(row.rawId)?.number !== epochs.get(first.rawId)?.number
+    || !toolRowMatchesTurn(row, epochs.get(row.rawId)?.turnId || first.turnId || row.turnId));
+  for (const row of mcp) {
+    const typed = row.payloadType === 'item_completed';
+    const p = row.parsed.payload;
+    const status = typed ? typedMcpStatus(p.item) : standaloneLegacyMcpStatus(p);
+    const orphan = row !== end && (begins.length > 1 || (end && !standaloneMcpPeer(row, end))
+      || (!end && row !== begin && (!begin || !standaloneMcpPeer(begin, row))));
+    // Resolve typed owners here too. Generic regrouping would count foreign
+    // completions and detached receipts again.
+    if (disputed || !status || orphan) views.set(row, { ...row, callId: '' });
+    else views.set(row, typed ? semanticRaw(row) : { ...row, status });
+  }
 }
 
 // Ambiguous repeated identities are inspectable Protocol records. Never choose
@@ -1192,6 +1380,7 @@ function semanticRawEvents(rawEvents, remainingToolPeer, requestCwds = new Map()
   const typedCounts = new Map();
   const byCall = new Map();
   const scopedCallIds = new Set();
+  const mcpIds = new Set();
   const ungroupedTyped = [];
   const epochs = turnBoundaryEpochs(rawEvents);
   let sessionCwd = '', contextSession = '', turnCwd = '', contextEpoch;
@@ -1212,7 +1401,11 @@ function semanticRawEvents(rawEvents, remainingToolPeer, requestCwds = new Map()
     if (raw.callId) {
       if (!byCall.has(raw.callId)) byCall.set(raw.callId, []);
       byCall.get(raw.callId).push(raw);
-      if (scopedRequestToolName(raw)) scopedCallIds.add(raw.callId);
+      if (raw.recordType === 'response_item' && ['function_call', 'custom_tool_call'].includes(raw.payloadType)) {
+        if (scopedRequestToolName(raw)) scopedCallIds.add(raw.callId);
+      } else if (isMcpCarrier(raw)) {
+        mcpIds.add(raw.callId);
+      }
     }
     const item = raw.parsed?.payload?.item;
     if (raw.payloadType !== 'item_completed' || typeof item?.id !== 'string') continue;
@@ -1225,16 +1418,24 @@ function semanticRawEvents(rawEvents, remainingToolPeer, requestCwds = new Map()
   // An incomplete item may have no semantic callId yet still compete for its
   // physical item.id. Keep it visible to scope and uniqueness checks.
   for (const raw of ungroupedTyped) {
-    const id = raw.parsed.payload.item.id;
-    if (scopedCallIds.has(id)) byCall.get(id).push(raw);
+    const { item, thread_id } = raw.parsed.payload;
+    if (scopedCallIds.has(item.id) || (mcpIds.has(item.id) && (thread_id == null || thread_id === raw.sessionId))) {
+      byCall.get(item.id).push(raw);
+    }
   }
-  for (const id of scopedCallIds) resolveScopedTerminals(byCall.get(id), epochs, scopedViews, remainingToolPeer, requestCwds);
+  for (const id of mcpIds) {
+    if (!scopedCallIds.has(id)) resolveStandaloneMcp(byCall.get(id), epochs, scopedViews);
+  }
+  const header = rawEvents[0];
+  const paginated = header?.recordType === 'session_meta' && header.parsed?.payload?.history_mode === 'paginated'
+    && header.parsed.payload.id === header.sessionId;
+  for (const id of scopedCallIds) resolveScopedTerminals(byCall.get(id), epochs, scopedViews, remainingToolPeer, requestCwds, paginated);
   return rawEvents.map((raw) => {
     if (scopedViews.has(raw)) return scopedViews.get(raw);
     // The recorded namespace distinguishes the request from a native namesake
     // even without a terminal. Only the separate join below can verify MCP status.
-    const scopedName = scopedRequestToolName(raw);
-    if (scopedName) return { ...raw, toolName: scopedName, scopedRequest: true };
+    const registration = requestRegistration(raw);
+    if (registration) return { ...raw, toolName: registration.qualifiedName, scopedRequest: true, historicalMcpRequest: !registration.digest };
     const view = semanticRaw(raw);
     if (view === raw) return raw;
     const key = JSON.stringify([raw.sessionId, raw.parsed.payload.item.id]);
@@ -1323,4 +1524,4 @@ function additionalToolsSummary(payload) {
   return { valid: payload?.type === 'additional_tools' && payload.role === 'developer' && Array.isArray(payload.tools), entries: tools.length, count, names, unsupported, incomplete, shortened: incomplete || names.length >= 24 };
 }
 
-module.exports = { captureToolArgumentEvidence, collaborationThreadId, typedItemRecord, semanticRaw, semanticRawEvents, hasNonPositionalTurn, turnBoundaryEpochs, resolvedSubAgentStartup, additionalToolsSummary, hasGeneratedImageFile, scopedRequestToolName, scopedRequestPeer, followsToolRequest, toolRowMatchesTurn, mergeToolTurn, toolPeersInTurn, legacyMcpStatus, historicalMcpPeer, matchesToolOutput, dynamicToolPeer, legacyCommandOrPatchMatches };
+module.exports = { captureToolArgumentEvidence, collaborationThreadId, typedItemRecord, semanticRaw, semanticRawEvents, hasNonPositionalTurn, turnBoundaryEpochs, resolvedSubAgentStartup, additionalToolsSummary, hasGeneratedImageFile, scopedRequestToolName, scopedRequestPeer, followsToolRequest, toolRowMatchesTurn, mergeToolTurn, toolPeersInTurn, legacyMcpStatus, matchesToolOutput, dynamicToolPeer, legacyCommandOrPatchMatches };

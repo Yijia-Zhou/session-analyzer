@@ -11,7 +11,6 @@ function createCodexLogicalBuilder(deps) {
     toolPeersInTurn,
     collaborationThreadId,
     legacyCommandOrPatchMatches,
-    historicalMcpPeer,
     matchesToolOutput,
     dynamicToolPeer,
     resolvedSubAgentStartup = () => null,
@@ -559,7 +558,7 @@ function createCodexLogicalBuilder(deps) {
       .filter(Boolean)
       .join(' · ');
 
-    if (GOAL_TOOL_NAMES.has(toolName)) {
+    if (!mcpRows.length && GOAL_TOOL_NAMES.has(toolName)) {
       return buildGoalLogicalEvent(callId, group, toolName, functionCall, functionOutput);
     }
 
@@ -570,7 +569,7 @@ function createCodexLogicalBuilder(deps) {
     let severity = 'normal';
     let touchedFiles = [];
     const outputStats = {};
-    const requireLifecycleOutcome = scopedRequest || functionCall?.historicalMcpRequest;
+    const requireLifecycleOutcome = scopedRequest;
     const parts = requireLifecycleOutcome ? [toolName] : [];
 
     // A scoped request can carry its own status. Only an admitted lifecycle
@@ -613,7 +612,18 @@ function createCodexLogicalBuilder(deps) {
       .filter((key) => startup[key]).map((key) => [key, startup[key]]))));
     if (attachmentPreview) parts.push(attachmentPreview);
 
-    if (isCommandTool) {
+    // Standalone MCP imports can carry a native short name in tool_name.
+    // The lifecycle family is stronger evidence than that display spelling.
+    if (mcpRows.length || (functionCall?.historicalMcpRequest && !dynamicRows.length)
+        || (!scopedRequest && toolName.startsWith('mcp__'))) {
+      kind = 'mcp_call';
+      label = 'MCP tool';
+      preview = truncate(mcpEnd?.preview || group.find((raw) => raw.preview)?.preview || toolName);
+      const verified = mcpEnd?.typedItemType === 'McpToolCall' || mcpEnd?.status === 'success';
+      status = declined ? 'declined' : failed ? 'failed' : verified ? 'success' : completed ? 'completed' : 'incomplete';
+      severity = status === 'failed' ? 'error' : status === 'declined' || status === 'incomplete' ? 'warning' : 'normal';
+      outputStats.durationMs = mcpEnd?.durationMs || 0;
+    } else if (isCommandTool) {
       kind = 'command';
       const args = nativeArgs || commandArgsFromRaw(functionCall);
       const exitCode = numericExitCode(execEnd?.exitCode, functionOutputInfo?.exitCode, customOutputObj?.metadata?.exit_code);
@@ -664,15 +674,6 @@ function createCodexLogicalBuilder(deps) {
       preview = truncate(codexSearchValue(customCall?.output) || codexSearchValue(customOutputObj?.output) || 'js_repl');
       outputStats.exitCode = exitCode;
       outputStats.durationMs = execEnd?.durationMs || Math.round(Number(customOutputObj?.metadata?.duration_seconds || 0) * 1000);
-    } else if (mcpRows.length || (!scopedRequest && toolName.startsWith('mcp__')
-        && (!functionCall?.historicalMcpRequest || !dynamicRows.length))) {
-      kind = 'mcp_call';
-      label = 'MCP tool';
-      preview = truncate(mcpEnd?.preview || group.find((raw) => raw.preview)?.preview || toolName);
-      status = declined ? 'declined' : failed ? 'failed' : explicitIncomplete ? 'incomplete' : 'success';
-      if (requireLifecycleOutcome && !mcpEnd && !declined && !failed) status = completed ? 'completed' : 'incomplete';
-      severity = status === 'failed' ? 'error' : status === 'declined' || status === 'incomplete' ? 'warning' : 'normal';
-      outputStats.durationMs = mcpEnd?.durationMs || 0;
     } else if (hookRows.length) {
       return buildHookLogicalEvent(`call:${callId}`, hookRows);
     } else if (collabRows.length || isAgentCoordinationTool(toolName)) {
@@ -1521,9 +1522,6 @@ function createCodexLogicalBuilder(deps) {
         return imageRequest && row.parsed.payload.id === call.callId ? row : null;
       }
       if (row.recordType !== 'event_msg') return null;
-      if (fn && isToolLifecycleFamily(row.payloadType, TOOL_LIFECYCLE_FAMILY.MCP_TOOL)) {
-        return historicalMcpPeer(call, row);
-      }
       if (fn && (native || ['collaboration', 'agents', 'multi_agent_v1'].includes(namespace))
           && isToolLifecycleFamily(row.payloadType, TOOL_LIFECYCLE_FAMILY.COLLABORATION)) {
         const sender = row.parsed.payload.sender_thread_id;

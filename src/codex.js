@@ -3867,6 +3867,15 @@ function extractMcpSections(raws, event, locale = 'en') {
   const toolInspectorSections = extractToolSections(raws, event, locale);
   const { requestValue, responseValue } = toolDetailValues(raws);
   const timelineSections = [];
+  // The resolver admits a typed null with a non-null request only after
+  // proving omission. Inspect that pair, never infer this from a lone Raw.
+  const input = raws.find(raw => raw.recordType === 'response_item' && raw.payloadType === 'function_call')?.parsed.payload.arguments;
+  if (typeof input === 'string' && raws.some(raw => raw.typedItemType === 'McpToolCall'
+      && raw.originalRaw.parsed.payload.item.arguments === null) && !/^\p{White_Space}*(?:null\p{White_Space}*)?$/u.test(input)) {
+    const note = makeNoticeSection('MCP completion arguments', 'The completion records arguments as null. The original request exceeds 262144 UTF-8 bytes as compact JSON, consistent with Codex omitting the arguments. The displayed input comes from the request.', 'info', 'request');
+    timelineSections.push(note);
+    toolInspectorSections.unshift(note);
+  }
   pushMcpRequestSummary(timelineSections, event, requestValue);
   pushMcpResponseSummary(timelineSections, responseValue);
   timelineSections.push(...recordedTruncationSections(raws));

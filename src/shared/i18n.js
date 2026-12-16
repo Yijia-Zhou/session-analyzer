@@ -2605,6 +2605,8 @@
         'Startup settings evidence': '启动设置证据',
         'Recorded subagent activity': '已记录的子代理活动',
         'Recorded started activity supplies startup settings only; later settings and token attribution are not inferred.': '已记录的启动活动仅提供启动设置；不推断后续设置或 token 归属。',
+        'MCP completion arguments': 'MCP 完成项参数',
+        'The completion records arguments as null. The original request exceeds 262144 UTF-8 bytes as compact JSON, consistent with Codex omitting the arguments. The displayed input comes from the request.': '完成项的参数记录为 JSON 空值（null）。原请求参数转为紧凑 JSON 后超过 262144 个 UTF-8 字节，符合 Codex 省略参数的条件。此处显示的输入来自原请求。',
         'Recorded output truncation': '已记录的输出截断',
         'Recorded aggregated output contains the Codex persistence truncation marker. Original output length is unknown; Analyzer display shortening is separate.': '已记录的合并输出包含 Codex 持久化截断标记。原始输出长度未知；本工具的显示缩短是独立行为。',
         'Recorded MCP result text contains a truncation marker or preview. The truncation stage and original result length are unknown; Analyzer display shortening is separate.': '已记录的 MCP 结果文本包含截断标记或预览。截断阶段与原始结果长度未知；本工具的显示缩短是独立行为。',
