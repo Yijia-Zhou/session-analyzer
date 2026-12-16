@@ -19,6 +19,7 @@ function createCodexLogicalBuilder(deps) {
     realtimeIdentity = () => '',
     externalToolInputFromRaw,
     externalToolInputMirrorsMatch,
+    attachAutomationMirrors,
     asyncAgentMessageFromRaw,
     asyncMessageMetadata,
     asyncMessageIdentityMatches,
@@ -1267,7 +1268,11 @@ function createCodexLogicalBuilder(deps) {
     rawEvents = semanticRawEvents(rawEvents, remainingToolPeer, requestCwds);
     const responseById = new Map();
     const epochs = turnBoundaryEpochs(rawEvents);
+    let hasAutomationCompletion = false;
     for (const raw of rawEvents) {
+      if (raw.typedItemType === 'FunctionCallOutput' && raw.parsed.payload.name === 'automation_run') {
+        hasAutomationCompletion = true;
+      }
       const id = raw.parsed?.payload?.id;
       if (!raw.typedItemType && raw.recordType === 'response_item' && typeof id === 'string' && id) {
         if (!responseById.has(id)) responseById.set(id, []);
@@ -1311,6 +1316,10 @@ function createCodexLogicalBuilder(deps) {
       if (raw.typedItemType === 'FunctionCallOutput' && !externalToolInputMirrorsMatch(owner, raw)) continue;
       typedMirrors.set(owner.rawId, raw);
       omittedTyped.add(raw.rawId);
+    }
+    // A same-ID match always takes precedence, even if it was written later.
+    if (hasAutomationCompletion) {
+      attachAutomationMirrors(rawEvents, epochs, responseById, typedMirrors, omittedTyped);
     }
     rawEvents = rawEvents.filter((raw) => !omittedTyped.has(raw.rawId));
     const logicalEvents = [];
@@ -1669,12 +1678,16 @@ function createCodexLogicalBuilder(deps) {
 
       const externalToolInput = externalToolInputFromRaw(raw);
       if (externalToolInput) {
+        // Only the verified scheduled delivery has a distinct completion ID.
+        // Keep the existing turn attribution for unpaired and same-ID inputs.
+        const mirror = typedMirrors.get(raw.rawId);
+        const scheduledMirror = mirror && mirror.parsed.payload.id !== raw.parsed.payload.id;
         const attachmentSummary = attachmentSummaryForRaw(raw);
         const attachmentPreview = attachmentSummary?.previewText || '';
         logicalEvents.push(createLogicalEvent({
           id: `${raw.sessionId}:logical:external:${raw.line}`,
           timestamp: raw.timestamp,
-          turnId: raw.turnId,
+          turnId: scheduledMirror ? mirror.turnId : raw.turnId,
           kind: 'external_tool_input',
           subtype: 'external_tool_input',
           layer: 'main',
