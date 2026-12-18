@@ -144,6 +144,8 @@
     "src/deepseek-subagents.js",
     "src/codex-source.js",
     "src/codex-turn-items.js",
+    "src/codex-tool-identity.js",
+    "src/codex-stop-agent.js",
     "src/codex-tool-lifecycle-contract.js",
     "src/folding.js",
     "src/source-adapters.js",

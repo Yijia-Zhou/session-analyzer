@@ -1237,13 +1237,19 @@ async function buildEventDetailForSessionOwned(index, session, eventId, layer, o
     return indexKind === SOURCE_KIND.CODEX && requestedLayer === 'main' && selectedLogicalEvent?.kind === 'code_mode_operation'
       ? codex.buildFoldedCodeModePresentation(index, session, selectedLogicalEvent, rawById, options) : null;
   }
-  const detail = await adapter.buildEventDetail(index, session, eventId, layer, options);
+  // Keep navigation evidence out of the public Detail and independent of
+  // translated fields, shortened display labels and untrusted tool output.
+  let stopActivity;
+  const stop = indexKind === SOURCE_KIND.CODEX && selectedLogicalEvent?.kind === 'agent_coordination'
+    && selectedLogicalEvent.toolName === 'stop_agent';
+  const detail = await adapter.buildEventDetail(index, session, eventId, layer, stop
+    ? { ...options, onStopActivity(activity) { stopActivity = activity; } } : options);
   if (requestedLayer === 'raw') return detailNavigation(session, detail, options.locale, frozen);
 
   const attempts = indexKind === SOURCE_KIND.CODEX && detail ? deferToolAttemptSections(detail) : null;
   const conformed = conformStructuredLogicalDetail(attempts?.body || detail, selectedLogicalEvent);
   const navigable = collaborationNavigation(
-    index, session, conformed, options.indexRevision,
+    index, session, conformed, options.indexRevision, stopActivity,
   );
   // Links and the Inspector directory can exceed the DTO budget before evidence reads.
   if (navigable !== conformed) validateStructuredLogicalDetailDto(navigable);

@@ -291,18 +291,31 @@ function attachInheritedContext(candidate) {
 function materializedForkInheritedContext(parent, matchedParentRawCount) {
   const inheritedParentRawEvents = (parent.rawEvents || []).slice(0, matchedParentRawCount);
   const inheritedRawIds = new Set(inheritedParentRawEvents.map((raw) => raw.rawId));
-  const inheritedEvents = logicalEventsWithinRawIds(parent._logicalEvents || parent.logicalEvents, inheritedRawIds);
+  // A fork starts with its own header, followed by the inherited range.
+  // Only a complete copy of that range can reuse its verified counts and
+  // bounded preview. A partial copy must never include the uncopied tail.
+  const count = parent.forkEvidence?.matchedParentRawCount;
+  const prior = parent.forkStorageMode === MATERIALIZED_FORK_STORAGE_MODE
+    && parent.inheritedContext?.sourceSessionId === parent.forkedFromSessionId
+    && parent.inheritedContext?.rawRecordCount === count && matchedParentRawCount > count
+    ? parent.inheritedContext : null;
+  const events = prior ? parent.logicalEvents : parent._logicalEvents || parent.logicalEvents;
+  const inheritedEvents = logicalEventsWithinRawIds(events, inheritedRawIds);
   const mainEvents = inheritedEvents.filter((event) => event.layer !== 'protocol');
   const protocolEvents = inheritedEvents.filter((event) => event.layer === 'protocol');
-  const previewEvents = mainEvents.slice(-INHERITED_PREVIEW_LIMIT).map(inheritedEventPreview);
+  const mainEventCount = (prior?.mainEventCount || 0) + mainEvents.length;
+  const previewEvents = [
+    ...(prior?.previewEvents || []).map(event => ({ ...event })),
+    ...mainEvents.slice(-INHERITED_PREVIEW_LIMIT).map(inheritedEventPreview),
+  ].slice(-INHERITED_PREVIEW_LIMIT);
   const forkPointRaw = inheritedParentRawEvents.at(-1) || null;
   return {
     sourceSessionId: parent.id,
     rawRecordCount: inheritedParentRawEvents.length,
-    mainEventCount: mainEvents.length,
-    protocolEventCount: protocolEvents.length,
+    mainEventCount,
+    protocolEventCount: (prior?.protocolEventCount || 0) + protocolEvents.length,
     previewEventCount: previewEvents.length,
-    omittedPreviewEventCount: Math.max(0, mainEvents.length - previewEvents.length),
+    omittedPreviewEventCount: Math.max(0, mainEventCount - previewEvents.length),
     startedAt: String(inheritedParentRawEvents[0]?.timestamp || ''),
     updatedAt: String(forkPointRaw?.timestamp || ''),
     forkPointRawId: String(forkPointRaw?.rawId || ''),

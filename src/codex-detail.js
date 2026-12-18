@@ -322,7 +322,7 @@ function createCodexDetailBuilder(deps) {
         return extractCodeModeOperationSections(event, raws, session, { ...options, locale });
       case 'agent_coordination':
       case 'other_tool_call':
-        if (event.toolName === 'update_plan') return extractUpdatePlanSections(raws, event, locale);
+        if (event.subtype === 'update_plan' && event.toolName === 'update_plan') return extractUpdatePlanSections(raws, event, locale);
         return extractToolOperationSections(raws, event, locale);
       case 'web_search':
         return extractWebSearchSections(raws, event);
@@ -868,8 +868,9 @@ function createCodexDetailBuilder(deps) {
     return [...source.slice(0, firstResult), attemptSection, ...source.slice(firstResult)];
   }
 
-  function projectCodeModePresentation(execSource, session, outputFragments = [], hasOutput = false) {
-    const declared = projectDeclaredCodeModeCalls(execSource, { outputFragments });
+  function projectCodeModePresentation(event, execSource, session, outputFragments = [], hasOutput = false) {
+    const declared = event.subtype === 'unresolved_declaration'
+      ? { supported: false } : projectDeclaredCodeModeCalls(execSource, { outputFragments });
     const projections = declared.supported ? declared.calls.map((call) => codeModeToolProjectionSection(call, session)) : [];
     const hasUnassociatedOutput = hasOutput && !declared.hasCompleteOutputAssociation;
     let presentation;
@@ -906,7 +907,7 @@ function createCodexDetailBuilder(deps) {
   function buildFoldedCodeModePresentation(event, raws, session, locale) {
     const rawById = new Map(raws.map((raw) => [raw.rawId, semanticRaw(raw)]));
     const source = codeModeExecSource(event, rawById);
-    const { presentation, projections } = projectCodeModePresentation(source, session);
+    const { presentation, projections } = projectCodeModePresentation(event, source, session);
     const { variant, label, toolName, declaredToolCount, collapsedPreview } =
       localizeCodeModePresentation(sanitizeCodeModePresentation(presentation), locale);
     return {
@@ -948,7 +949,7 @@ function createCodexDetailBuilder(deps) {
       ? codeModeAssociableOutputFragments(finalObservedOutput.raw)
       : [];
     const { presentation, projections, hasUnassociatedOutput } =
-      projectCodeModePresentation(execSource, session, associableFragments, Boolean(finalObservedOutput));
+      projectCodeModePresentation(event, execSource, session, associableFragments, Boolean(finalObservedOutput));
     const singleProjection = projections.length === 1 ? projections[0] : null;
 
     if (singleProjection) {

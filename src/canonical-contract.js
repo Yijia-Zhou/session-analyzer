@@ -73,6 +73,8 @@ const INDEXED_SESSION_RELATIONSHIP_STRING_FIELDS = Object.freeze([
 ]);
 const INDEXED_SESSION_OPTIONAL_FIELDS = Object.freeze([
   'attachedThread',
+  'codexAgentPath',
+  'codexRootSessionId',
   'derivedRelationship',
   'subagentToolUseId',
   'spawnDepth',
@@ -532,6 +534,14 @@ function validateCanonicalIndexedSessionShape(
     throw contractError(owner, 'queryProjectionDigest', 'must be a SHA-256 base64url digest');
   }
 
+  if (Object.hasOwn(session, 'codexAgentPath') && (sourceKind !== 'codex'
+      || typeof session.codexAgentPath !== 'string' || session.codexAgentPath.length > 1000)) {
+    throw contractError(owner, 'codexAgentPath', 'must be a bounded Codex worker path');
+  }
+  if (Object.hasOwn(session, 'codexRootSessionId') && (sourceKind !== 'codex' || !session.codexAgentPath
+      || typeof session.codexRootSessionId !== 'string' || !/^[a-f0-9]{32}$/u.test(session.codexRootSessionId))) {
+    throw contractError(owner, 'codexRootSessionId', 'must be a normalized Codex root UUID');
+  }
   if (Object.hasOwn(session, 'attachedThread')) {
     const attachment = session.attachedThread;
     requirePlainObject(attachment, `${owner}.attachedThread`);

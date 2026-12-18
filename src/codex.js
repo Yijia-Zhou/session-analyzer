@@ -35,6 +35,8 @@ const {
   withMarkdownSource,
 } = require('./shared/logical-detail-sanitizer');
 const agentCoordination = require('./shared/agent-coordination');
+const { genericToolEvent } = require('./codex-tool-identity');
+const { STOP_AGENT, recordedAgentPath, stopTarget } = require('./codex-stop-agent');
 const codeModeTools = require('./shared/code-mode-tools');
 const codeModePresentationContract = require('./shared/code-mode-presentation-contract');
 const planFacet = require('./shared/plan-facet');
@@ -48,6 +50,7 @@ const { readCurrentRolloutPaths } = require('./codex-current-rollout');
 const { historyFacts, validHistoryFacts, validHistoryTarget, resolveHistoryReference, historyOwner } = require('./codex-persisted-history');
 const codexMessageEvidence = {
   ...require('./codex-turn-items'),
+  ...require('./codex-stop-agent'),
   ...require('./codex-persisted-history'),
   ...require('./codex-audio-detail'),
   ...require('./codex-async-message'),
@@ -3907,6 +3910,7 @@ function sanitizeToolInspectorSections(sections, imagePreview = null) {
 }
 
 function extractToolOperationSections(raws, event, locale = 'en') {
+  const nativeName = genericToolEvent(event) ? '' : event.toolName;
   const toolInspectorSections = extractToolSections(raws, event, locale);
   const { requestValue, responseValue } = toolDetailValues(raws);
   const timelineSections = [];
@@ -3918,21 +3922,35 @@ function extractToolOperationSections(raws, event, locale = 'en') {
       ...sanitizeUnmodeledToolTimelineSections(backgroundTerminalResultSections(responseValue)),
     ]));
   }
-  const userInput = event.toolName === 'request_user_input' ? requestUserInputSection(requestValue, responseValue) : null;
+  const userInput = nativeName === 'request_user_input' ? requestUserInputSection(requestValue, responseValue) : null;
   if (userInput) timelineSections.push(userInput);
-  const collaboration = collaborationToolSection(event.toolName, requestValue, responseValue, raws);
+  const stop = event.kind === 'agent_coordination' && nativeName === 'stop_agent';
+  const target = stop && stopTarget(raws[0]);
+  const collaboration = stop ? {
+    type: 'collaboration', purpose: 'content', ...STOP_AGENT,
+    targets: target ? [conciseToolValue(target, 1000)] : [], fields: [], statuses: [],
+  } : event.kind === 'agent_coordination' ? collaborationToolSection(nativeName, requestValue, responseValue, raws) : null;
   if (collaboration) timelineSections.push(collaboration);
   if (collaboration && resolvedSubAgentStartup(raws)) timelineSections.push(makeNoticeSection('Startup settings evidence', 'Recorded started activity supplies startup settings only; later settings and token attribution are not inferred.', 'info', 'context'));
-  if (collaboration && hasMeaningfulToolValue(responseValue) && !collaborationResponseCaptured(responseValue)) {
+  if (stop) {
+    const receipt = raws.find(raw => raw.payloadType === 'function_call_output');
+    if (receipt?.output === '') {
+      const empty = hideSectionTitle(makeNoticeSection('Response', 'Empty stop receipt', 'info', 'result'));
+      timelineSections.push(empty);
+      toolInspectorSections.push(empty);
+    } else if (receipt) {
+      maybePushToolSummaryCodeSection(timelineSections, 'Response summary', receipt.output, 'result');
+    }
+  } else if (collaboration && hasMeaningfulToolValue(responseValue) && !collaborationResponseCaptured(responseValue)) {
     maybePushToolSummaryCodeSection(timelineSections, 'Response summary', responseValue, 'result');
   }
-  const markdown = event.toolName === 'view_image' ? viewImageMarkdown(requestValue, responseValue) : '';
+  const markdown = nativeName === 'view_image' ? viewImageMarkdown(requestValue, responseValue) : '';
   maybePushMarkdownSection(timelineSections, 'Other tool call', markdown, 'content');
-  const imageGeneration = event.toolName === 'image_generation' ? imageGenerationMarkdown(raws, responseValue) : '';
+  const imageGeneration = nativeName === 'image_generation' ? imageGenerationMarkdown(raws, responseValue) : '';
   maybePushMarkdownSection(timelineSections, 'Image generation', imageGeneration, 'content');
   if (timelineSections.length
       && !collaboration
-      && event.toolName !== 'update_plan'
+      && nativeName !== 'update_plan'
       && !terminal && typeof responseValue !== 'object'
       && hasMeaningfulToolValue(responseValue)) {
     maybePushToolSummaryCodeSection(timelineSections, 'Response summary', responseValue, 'result');
@@ -3944,7 +3962,7 @@ function extractToolOperationSections(raws, event, locale = 'en') {
   if (!timelineSections.length) {
     timelineSections.push(hideSectionTitle(makeNoticeSection(event.label, event.preview || event.label, event.severity === 'error' ? 'error' : event.severity === 'warning' ? 'warning' : 'info', 'result')));
   }
-  const imagePreview = ['view_image', 'image_generation'].includes(event.toolName) ? imagePreviewSection(raws, event, requestValue) : null;
+  const imagePreview = ['view_image', 'image_generation'].includes(nativeName) ? imagePreviewSection(raws, event, requestValue) : null;
   const inspectorSections = sanitizeToolInspectorSections(toolInspectorSections, imagePreview);
   const activityRows = raws.filter((raw) => raw.recordType === 'event_msg' && raw.payloadType === 'sub_agent_activity');
   for (const raw of activityRows) inspectorSections.push({ purpose: 'context', type: 'json', title: 'Recorded subagent activity', value: raw.parsed.payload });
@@ -4611,7 +4629,8 @@ function rawToolSections(raw, relatedEvent, session = {}, locale = 'en') {
   sections.push(...recordedTruncationSections([raw]));
   sections.push(...executedToolCallInventorySections([raw]));
   const namespace = raw.parsed?.payload?.namespace;
-  const nativeToolName = namespace == null || namespace === '' || namespace === 'functions'
+  const generic = genericToolEvent(relatedEvent);
+  const nativeToolName = !generic && (namespace == null || namespace === '' || namespace === 'functions')
     ? raw.toolName || relatedEvent?.toolName || relatedEvent?.subtype || '' : '';
 
   if (raw.recordType === 'response_item' && raw.payloadType === 'function_call' && nativeToolName === 'shell_command') {
@@ -5580,6 +5599,7 @@ async function readCodexRolloutPrefix(filePath, relFile, repoRoot, signal, optio
   const lines = codexRolloutStorage.readLogicalLines(stream, { signal });
   let lineNumber = 0;
   let terminalSourceGap = false;
+  let hasStopRequest = false;
   const observeSourcePhases = hasMaterializationObserver();
   const sourceStreamStartedAt = observeSourcePhases ? performance.now() : 0;
   let sourceRecordParseMs = 0;
@@ -5609,6 +5629,7 @@ async function readCodexRolloutPrefix(filePath, relFile, repoRoot, signal, optio
         continue;
       }
       const { payload, recordType } = codexSourceEnvelope(record);
+      if (recordType === 'response_item' && payload.name === 'stop_agent') hasStopRequest = true;
       primarySessionMetaSeen = applyCodexSessionRelationshipMetadata(
         session,
         recordType,
@@ -5710,6 +5731,19 @@ async function readCodexRolloutPrefix(filePath, relFile, repoRoot, signal, optio
   session.sourceFingerprint = sourceFingerprint;
   const attachment = ownedAttachedThread(session.rawEvents[0], session.id);
   if (attachment) session.attachedThread = attachment;
+  if (hasStopRequest || session.parentSessionId || options.requireCompleteHistoryRows) {
+    const header = session.rawEvents[0];
+    const agentPath = recordedAgentPath(header);
+    const cwd = header?.parsed?.payload?.cwd;
+    if (agentPath && agentPath.length <= 1000 && typeof cwd === 'string'
+        && projectPathMatches(cwd, repoRoot, filePath, options.projectPathContext)) {
+      session.codexAgentPath = agentPath;
+      // The writer can synthesize an identity for legacy rollouts. Compare
+      // only explicit root UUIDs from the same owned headers as the paths.
+      const root = codexMessageEvidence.collaborationThreadId(header.parsed.payload.session_id);
+      if (root) session.codexRootSessionId = root;
+    }
+  }
   session._parsedAncestry = {
     forkedFromSessionId: String(session.forkedFromSessionId || '').trim(),
   };
@@ -5723,13 +5757,42 @@ async function readCodexRolloutPrefix(filePath, relFile, repoRoot, signal, optio
   return session;
 }
 
+// A copied session_meta masks the current thread's tool registry and V3
+// context. Only the relationship pass can establish where the copy ends.
+// Match by raw ordinal, never by physical line or the next apparent turn.
+function forkToolPrefix(session, relationship) {
+  if (session._historyPlan || relationship?.forkStorageMode !== 'materialized') return 0;
+  const n = relationship.forkEvidence?.matchedParentRawCount;
+  if (!Number.isSafeInteger(n) || n < 1 || n >= session.rawEvents.length) return 0;
+  return session.rawEvents.some((raw, i) => i > n && raw.recordType === 'response_item'
+    && ['function_call', 'custom_tool_call'].includes(raw.payloadType)) ? n : 0;
+}
+
+function sessionLogicalEvents(session, prefix) {
+  const rows = session.rawEvents;
+  const replay = prefix ? [rows[0], ...rows.slice(prefix + 1)] : rows;
+  return codexLogicalBuilder.buildLogicalEvents(replay.filter(raw => raw.subagentInherited !== true));
+}
+
+// A partial copy cannot use the summary of the entire inherited range.
+// Keep the original grouping for that range, plus the replayed owner.
+function completeForkProjection(session, prefix, originalEvents) {
+  const copied = new Set(session.rawEvents.slice(1, prefix + 1).map(raw => raw.rawId));
+  const inherited = originalEvents.filter(event => event.rawRefs.every(ref => copied.has(ref.rawId)));
+  return inherited.concat(session.logicalEvents);
+}
+
 async function parseSessionFile(filePath, relFile, repoRoot, signal, options = {}) {
   const session = await readCodexRolloutPrefix(filePath, relFile, repoRoot, signal, options);
   throwIfAborted(signal);
   return observeMaterializationPhase('adapter_source_canonical_construction', () => {
-    session._logicalEvents = codexLogicalBuilder.buildLogicalEvents(session.rawEvents.filter((raw) => raw.subagentInherited !== true));
+    const prefix = forkToolPrefix(session, options.verifiedRelationship);
+    session._logicalEvents = sessionLogicalEvents(session, prefix);
     session.shell = recordedSessionShell(session);
     session.logicalEvents = session._logicalEvents;
+    if (prefix && options.hasPartialForkCopy) {
+      session._logicalEvents = completeForkProjection(session, prefix, sessionLogicalEvents(session, 0));
+    }
     if (options.canonicalRawDigests === true) {
       session._canonicalRawDigests = session.rawEvents.map((raw) => raw._canonicalRawDigest);
     }
@@ -5819,6 +5882,13 @@ function assembleCodexHistorySession(plan, parts, snapshots, options) {
   if (session.attachedThread && parts.some(part => part.id === session.id
       && !isDeepStrictEqual(part.attachedThread, session.attachedThread))) delete session.attachedThread;
   let initialOwnedHeader = null;
+  const historyHeaders = new Map();
+  if (parts.some(part => part.id === session.id && part.codexAgentPath !== session.codexAgentPath)) delete session.codexAgentPath;
+  const roots = new Set(parts.filter(part => part.id === session.id && part.codexRootSessionId)
+    .map(part => part.codexRootSessionId));
+  if (roots.size > 1) delete session.codexAgentPath;
+  if (!session.codexAgentPath) delete session.codexRootSessionId;
+  else if (roots.size === 1) session.codexRootSessionId = roots.values().next().value;
   for (const [index, part] of parts.entries()) {
     const segment = snapshots[index];
     session.bytes += part.bytes;
@@ -5839,6 +5909,12 @@ function assembleCodexHistorySession(plan, parts, snapshots, options) {
       raw._canonicalRawDigest = original._canonicalRawDigest;
       raw._historyChainId = plan.sessionId;
       if (original.subagentInherited === true || segment.sessionId !== plan.sessionId) raw.subagentInherited = true;
+      // The replay below omits physical headers. Preserve the first copied
+      // boundary for stop ownership without changing other replay consumers.
+      if (!raw.subagentInherited && raw.recordType === 'session_meta') {
+        if (physicalLine === 1) historyHeaders.set(raw.source.file, { header: raw });
+        else if (historyHeaders.has(raw.source.file)) historyHeaders.get(raw.source.file).copiedHeader ??= physicalLine;
+      }
       updateTimeRangeFromNormalizedTimestamp(session, raw.timestamp);
       session.rawEvents.push(raw);
     }
@@ -5853,7 +5929,7 @@ function assembleCodexHistorySession(plan, parts, snapshots, options) {
   // Head metadata is authoritative for replay, while Raw retains all headers.
   const replay = [canonicalMetadata, ...session.rawEvents.filter((raw) => raw.recordType !== 'session_meta'
     && raw.subagentInherited !== true)].filter(Boolean);
-  session._logicalEvents = codexLogicalBuilder.buildLogicalEvents(replay, initialOwnedHeader);
+  session._logicalEvents = codexLogicalBuilder.buildLogicalEvents(replay, initialOwnedHeader, historyHeaders);
   session.shell = recordedSessionShell(session);
   const historyEventIds = new Map(session._logicalEvents.map((event) => {
     const suffix = event.rawRefs[0]?.rawId?.split(':rollout:')[1];
@@ -6633,7 +6709,7 @@ function projectCodexCarriedSession(session, summary) {
     inheritedContext: session.inheritedContext === null ? null : structuredClone(session.inheritedContext),
     summary: structuredClone(summary),
   };
-  for (const field of ['derivedRelationship', 'subagentToolUseId', 'spawnDepth', 'attachedThread']) {
+  for (const field of ['derivedRelationship', 'subagentToolUseId', 'spawnDepth', 'attachedThread', 'codexAgentPath', 'codexRootSessionId']) {
     if (Object.hasOwn(session, field)) {
       projected[field] = session[field] === null || typeof session[field] !== 'object'
         ? session[field]
@@ -7284,6 +7360,37 @@ async function buildIndex({
 
   throwIfAborted(signal);
   inferCodexMaterializedForks(sessions);
+  // The resident reader learns the prefix after compaction. Re-open only
+  // affected, snapshot-bound rollouts. Leave _logicalEvents intact so losing
+  // the parent on a warm refresh also withdraws the previous fork evidence.
+  for (const session of sessions) {
+    const prefix = forkToolPrefix(session, session);
+    const previous = previousSessionsBySource.get(session.sourceFile);
+    const reused = previous && previous._logicalEvents === session._logicalEvents;
+    const previousPrefix = reused ? forkToolPrefix(session, previous) : 0;
+    if (!prefix && !previousPrefix) continue;
+    if (prefix === previousPrefix) {
+      session.logicalEvents = previous.logicalEvents;
+      continue;
+    }
+    const original = session.rawEvents[0].parsed ? session : await readCodexRolloutPrefix(
+      session.sourceAbsFile, session.sourceFile, resolvedRepo, signal, {
+        projectPathContext: context.serialized,
+        acceptedSourceSnapshot: { acceptedBytes: session.bytes, digest: session.sourceFingerprint,
+          fileIdentity: session._sourceIdentity, compression: session._sourceCompression },
+      });
+    if (prefix) session.logicalEvents = sessionLogicalEvents(original, prefix);
+    session.shell = recordedSessionShell({ rawEvents: original.rawEvents, _logicalEvents: session.logicalEvents });
+  }
+  // A descendant needs the parent's final preview even if an intermediate
+  // session has only messages. The original grouping remains available for
+  // copies ending inside a parent's inherited range.
+  const forks = sessions.filter(session => session.forkStorageMode === 'materialized');
+  for (const session of orderCodexEvidenceParentsFirst(forks)) {
+    const parent = sessionsById.get(session.forkedFromSessionId);
+    if (parent?.forkStorageMode !== 'materialized') continue;
+    session.inheritedContext = materializedForkInheritedContext(parent, session.forkEvidence.matchedParentRawCount);
+  }
   const lineageBuilder = createTurnLineageBuilder();
   const configurationBuilder = createConfigurationBuilder();
   for (const session of sessions) {
@@ -7776,6 +7883,9 @@ async function buildSourceBackedIndex({
         : parseSessionFile;
       session = await parse(filePath, evidence.sourceFile, resolvedRepo, signal, {
         projectPathContext: context.serialized,
+        verifiedRelationship: evidence,
+        hasPartialForkCopy: materializedChildrenByParentId.get(evidence.id)?.some(child =>
+          child.forkEvidence.matchedParentRawCount <= evidence.forkEvidence?.matchedParentRawCount),
         sourceDescriptor: descriptor,
         acceptedSourceSnapshot: {
           acceptedBytes: evidence.bytes,
@@ -8034,6 +8144,7 @@ async function materializeCodexSessionInternal(
     signal,
     {
       projectPathContext: index.projectPathContext,
+      verifiedRelationship: indexedSession,
       acceptedSourceSnapshot: {
         acceptedBytes: entry.acceptedBytes,
         digest: entry.digest,
@@ -8763,6 +8874,11 @@ async function buildHydratedEventDetail(index, session, eventId, layer = 'main',
       [CODEX_HYDRATION_SLOT_OWNED]: true,
     });
     throwIfAborted(options.signal);
+    if (options.onStopActivity) {
+      const activities = hydratedRaws.map(codexMessageEvidence.semanticRaw)
+        .filter(raw => raw.recordType === 'event_msg' && raw.payloadType === 'sub_agent_activity');
+      if (activities.length === 1) options.onStopActivity(activities[0].parsed.payload);
+    }
     const historyReference = resolveHistoryReference(session, frozen ? frozen.logicalById.get(eventId)
       : session.logicalEvents.find((event) => event.id === eventId));
     return buildEventDetail({ ...session, rawEvents: hydratedRaws }, eventId, layer, { ...options, referenceSession: session,

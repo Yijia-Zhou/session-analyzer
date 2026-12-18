@@ -1,5 +1,6 @@
 'use strict';
 
+const { ambiguousScript, catalogCursor, displayName, nativeNamesake, qualifiedNativeFunction, requiresGenericCall } = require('./codex-tool-identity');
 const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { fileURLToPath } = require('node:url');
@@ -128,8 +129,12 @@ function transportTurnMatches(row, turnId) {
 
 // Transport rows and confirmed deliveries name their originating turn, even
 // when persistence places them among another turn's records.
+function isRetainedAnswer(raw) {
+  return raw?.recordType === 'retained_context' && raw.payloadType === 'verified_answer';
+}
+
 function hasNonPositionalTurn(raw) {
-  return isDynamicTransport(raw) || Boolean(raw?.deliveredAssistantMessage);
+  return isDynamicTransport(raw) || Boolean(raw?.deliveredAssistantMessage) || isRetainedAnswer(raw);
 }
 
 function isMcpCarrier(raw) {
@@ -195,6 +200,7 @@ function requestRegistration(raw) {
 }
 
 function scopedRequestToolName(raw) {
+  if (raw?.genericRequest) return raw.toolName;
   return requestRegistration(raw)?.qualifiedName || '';
 }
 
@@ -549,7 +555,7 @@ function followsToolRequest(call, row, epochs) {
       || (row.turnId && call.turnId && row.turnId !== call.turnId)) return false;
   const callStamp = toolTurnStamp(call);
   const rowStamp = toolTurnStamp(row);
-  if (scopedRequestToolName(call)) {
+  if (call.qualifiedNative || scopedRequestToolName(call)) {
     if (call.source?.file !== row.source?.file && !(call._historyChainId && call._historyChainId === row._historyChainId)) return false;
     for (const raw of [call, row]) {
       const p = raw.parsed.payload;
@@ -591,6 +597,10 @@ function scopedLifecycleCarrier(call, row, matchMcp, historical, singleRequest) 
     } else if (item.type === 'DynamicToolCall') {
       family = TOOL_LIFECYCLE_FAMILY.DYNAMIC_TOOL;
       match = matchesDynamicTool(call, row);
+      // Typed dynamic calls carry arguments. A malformed item can dispute
+      // an outcome, but a missing value cannot prove this request's result.
+      if (call.genericRequest && match === true && (item.arguments === undefined
+          || typeof call.parsed.payload.arguments !== 'string')) match = null;
       if (['completed', 'failed', 'declined', 'interrupted'].includes(item.status)) status = dynamicOutcome(item);
       if (item.status === 'in_progress') status = '';
     } else return null;
@@ -1247,7 +1257,7 @@ function resolveScopedTerminals(group, epochs, views, remainingToolPeer, request
       continue;
     }
     const typed = typedItems[0];
-    if (!carriers.length || (!registration && !typed?.canJoin)) continue;
+    if (!carriers.length || (!registration && !call.genericRequest && !typed?.canJoin)) continue;
     // A request or receipt has its own wire channel. Any remaining unidentified
     // lifecycle needs an independent owner before a terminal can join.
     const unresolved = peers.some(row => {
@@ -1265,7 +1275,7 @@ function resolveScopedTerminals(group, epochs, views, remainingToolPeer, request
     if (unresolved) {
       // Typed items already start detached. Prevent dynamicToolPeer from
       // reclaiming a matching Legacy row solely by name and arguments.
-      if (carriers === dynamic && registration) {
+      if (carriers === dynamic && (registration || call.genericRequest)) {
         for (const { row, typed } of carriers) if (!typed) views.set(row, { ...row, callId: '' });
       }
       continue;
@@ -1374,15 +1384,141 @@ function resolveStandaloneMcp(group, epochs, views) {
   }
 }
 
+// rust-v0.177.4 core/src/session/retained_context.rs records an accepted
+// answer independently of function output. An echo of the answer JSON in
+// a dynamic tool's output is insufficient. Do not assign reused IDs by order.
+function questionStampsAgree(row, id, turn, thread) {
+  const record = row.parsed;
+  const p = record.payload;
+  const fields = [record, record.metadata, p, p.metadata, p.internal_chat_message_metadata_passthrough,
+    record.turn_attribution, record.metadata?.turn_attribution, p.turn_attribution];
+  return p.call_id === id && fields.every(stamp => stamp == null || (
+    typeof stamp === 'object' && !Array.isArray(stamp)
+    && !stamp.inherited_user_message && !stamp.retained_source
+    && (stamp.thread_id == null || stamp.thread_id === thread) && (stamp.threadId == null || stamp.threadId === thread)
+    && (stamp.turn_id == null || stamp.turn_id === turn) && (stamp.turnId == null || stamp.turnId === turn)
+    && (stamp.call_id == null || stamp.call_id === id) && (stamp.callId == null || stamp.callId === id)));
+}
+
+function verifiedQuestionnaires(rows, epochs, answers) {
+  const verified = new Map();
+  if (!answers.size) return verified;
+  let thread, segment = 0;
+  for (const row of rows) {
+    if (row.recordType === 'session_meta') thread = row.parsed?.payload?.id;
+    if (row.recordType === 'event_msg' && ['thread_rolled_back', 'session_configured'].includes(row.canonicalType)) segment++;
+    const group = answers.get(row.callId);
+    if (!group) continue;
+    group.segment ??= segment;
+    if (!thread || thread !== row.sessionId || group.segment !== segment) group.invalid = true;
+    if (row.recordType !== 'response_item') continue;
+    if (['function_call', 'custom_tool_call'].includes(row.payloadType)) {
+      if (group.call) group.invalid = true;
+      group.call = row;
+    } else if (['function_call_output', 'custom_tool_call_output'].includes(row.payloadType)) {
+      if (group.output) group.invalid = true;
+      group.output = row;
+    }
+  }
+  for (const [id, { call, answer, output, invalid }] of answers) {
+    if (invalid || !id || call?.payloadType !== 'function_call') continue;
+    const request = call.parsed.payload;
+    const p = answer.parsed.payload;
+    const turn = epochs.get(call.rawId)?.turnId || call.turnId || toolTurnStamp(call);
+    if (request.name !== 'request_user_input' || ![undefined, null, '', 'functions', 'message_user'].includes(request.namespace)
+        || typeof turn !== 'string' || !turn || p.turn_id !== turn
+        || !Array.isArray(p.questions) || !p.questions.length
+        || !p.questions.every(q => typeof q?.question === 'string' && q.question.trim()
+          && typeof q.answer === 'string' && q.answer.trim())
+        || !followsToolRequest(call, answer, epochs)
+        || (output && (answer.line >= output.line || !matchesToolOutput(call, output)
+          || !followsToolRequest(call, output, epochs)))) continue;
+    const peers = output ? [call, answer, output] : [call, answer];
+    if (!peers.every(row => row.source.file === call.source.file && toolRowMatchesTurn(row, turn)
+        && questionStampsAgree(row, id, turn, call.sessionId))) continue;
+    verified.set(call, answer);
+  }
+  return verified;
+}
+
+// Identify requests needing ownership checks even without an MCP registration.
+// The catalog is evidence against native short-name fallback, never a receipt.
+// A typed candidate must still pass scoped argument, turn and uniqueness checks.
+function scopedToolRequests(rows, epochs) {
+  const key = (row, id = row.callId) => epochs.get(row.rawId)?.number + ':' + id;
+  const candidates = new Map();
+  const scopedCustom = new Set();
+  const duplicateFunctions = new Set();
+  const functions = new Set();
+  const answers = new Map();
+  for (const row of rows) {
+    if (isRetainedAnswer(row) && row.callId) {
+      answers.set(row.callId, { answer: row, invalid: answers.has(row.callId) });
+    }
+    if (row.recordType === 'response_item' && row.payloadType === 'function_call' && row.callId) {
+      const identity = key(row);
+      if (functions.has(identity)) duplicateFunctions.add(identity);
+      functions.add(identity);
+    }
+    if (row.payloadType === 'custom_tool_call' && requestRegistration(row)) scopedCustom.add(key(row));
+    if (row.recordType !== 'event_msg') continue;
+    const p = row.parsed?.payload;
+    const typed = row.payloadType === 'item_completed' && p?.item?.type === 'DynamicToolCall';
+    if (!typed && !isDynamicTransport(row)
+        && toolLifecycleDescriptorFor(row.payloadType)?.family !== TOOL_LIFECYCLE_FAMILY.DYNAMIC_TOOL) continue;
+    const id = typed ? p.item.id : row.callId;
+    if (!id || (p?.thread_id != null && p.thread_id !== row.sessionId)) continue;
+    const identity = key(row, id);
+    if (!candidates.has(identity)) candidates.set(identity, []);
+    candidates.get(identity).push(row);
+  }
+  const catalogAt = catalogCursor();
+  const verified = verifiedQuestionnaires(rows, epochs, answers);
+  const ownedAnswers = new Set();
+  return rows.map(raw => {
+    const catalog = catalogAt(raw);
+    if (isRetainedAnswer(raw) && raw.callId && !ownedAnswers.has(raw)) return { ...raw, callId: '' };
+    if (raw.recordType !== 'response_item' || !['function_call', 'custom_tool_call'].includes(raw.payloadType)
+        || requestRegistration(raw)) return raw;
+    const p = raw.parsed.payload;
+    if (ambiguousScript(raw, catalog)) return { ...raw, ambiguousScript: true };
+    // Reused identities with a candidate cannot pick a winner. Avoid a
+    // quadratic scan when a malformed import repeats the same call ID.
+    const identity = key(raw);
+    const possible = candidates.get(identity);
+    const dynamic = possible && raw.payloadType === 'function_call' && nativeNamesake(raw.toolName)
+      && (duplicateFunctions.has(identity) || possible.some(row => {
+        if (!followsToolRequest(raw, row, epochs)) return false;
+        const payload = row.parsed.payload;
+        if (isDynamicTransport(row) && !transportTurnMatches(row,
+          raw.turnId || toolTurnStamp(raw) || epochs.get(raw.rawId)?.turnId)) return false;
+        if (row.payloadType === 'item_completed' || isDynamicTransport(row)) {
+          const source = row.payloadType === 'item_completed' ? payload.item : payload;
+          return matchesDynamicIdentity(raw, source.tool, source.namespace) === true;
+        }
+        // Beside an independently scoped custom call, the existing ordered
+        // resolver checks historical begins and terminal competition first.
+        return !scopedCustom.has(identity) && matchesLegacyDynamicName(raw, row) === true;
+      }));
+    const answer = verified.get(raw);
+    if (!requiresGenericCall(raw, catalog, dynamic, Boolean(answer) && p.namespace === 'message_user')) {
+      if (answer) ownedAnswers.add(answer);
+      return qualifiedNativeFunction(raw) ? { ...raw, qualifiedNative: true } : raw;
+    }
+    return { ...raw, genericRequest: true, scopedRequest: true, toolName: displayName(p.namespace, raw.toolName) };
+  });
+}
+
 // Ambiguous repeated identities are inspectable Protocol records. Never choose
 // one call owner from duplicate items, conflicting turns or copied histories.
 function semanticRawEvents(rawEvents, remainingToolPeer, requestCwds = new Map()) {
+  const epochs = turnBoundaryEpochs(rawEvents);
+  rawEvents = scopedToolRequests(rawEvents, epochs);
   const typedCounts = new Map();
   const byCall = new Map();
   const scopedCallIds = new Set();
   const mcpIds = new Set();
   const ungroupedTyped = [];
-  const epochs = turnBoundaryEpochs(rawEvents);
   let sessionCwd = '', contextSession = '', turnCwd = '', contextEpoch;
   for (const raw of rawEvents) {
     const p = raw.parsed?.payload;
@@ -1448,6 +1584,10 @@ function semanticRawEvents(rawEvents, remainingToolPeer, requestCwds = new Map()
           || (peer.turnId && view.turnId && peer.turnId !== view.turnId))) return { ...raw, callId: '' };
       const callName = calls[0]?.toolName;
       const item = raw.parsed.payload.item;
+      if (item.type === 'DynamicToolCall' && nativeNamesake(callName)
+          && (calls[0].payloadType !== 'function_call' || matchesDynamicTool(calls[0], raw) !== true)) {
+        return { ...raw, callId: '' };
+      }
       if (hasGeneratedImageFile(item) && peers.some((peer) => !imageFilePeer(peer))) return { ...raw, callId: '' };
       if (item.type === 'McpToolCall' && item.environmentId != null && calls[0]?.parsed?.payload?.namespace != null) return { ...raw, callId: '' };
       if (scopedRequestToolName(calls[0]) && !(item.type === 'DynamicToolCall'
@@ -1462,6 +1602,10 @@ function semanticRawEvents(rawEvents, remainingToolPeer, requestCwds = new Map()
         || (item.type === 'Extension' && ((item.kind === 'clock.sleep' && callName === 'sleep') || (item.kind === 'web.search' && callName === 'run') || (item.kind === 'image_gen.generation' && ['imagegen', 'image_gen'].includes(callName))))
         || (item.type === 'DynamicToolCall' && callName === item.tool && (!calls[0].parsed?.payload?.namespace || calls[0].parsed.payload.namespace === item.namespace));
       if (!compatible) return { ...raw, callId: '' };
+    }
+    // A standalone typed dynamic end has its own identity, even without a request.
+    if (view.typedItemType === 'DynamicToolCall' && nativeNamesake(view.toolName)) {
+      return { ...view, toolName: displayName(view.parsed.payload.namespace, view.toolName) };
     }
     return view;
   });
@@ -1524,4 +1668,4 @@ function additionalToolsSummary(payload) {
   return { valid: payload?.type === 'additional_tools' && payload.role === 'developer' && Array.isArray(payload.tools), entries: tools.length, count, names, unsupported, incomplete, shortened: incomplete || names.length >= 24 };
 }
 
-module.exports = { captureToolArgumentEvidence, collaborationThreadId, typedItemRecord, semanticRaw, semanticRawEvents, hasNonPositionalTurn, turnBoundaryEpochs, resolvedSubAgentStartup, additionalToolsSummary, hasGeneratedImageFile, scopedRequestToolName, scopedRequestPeer, followsToolRequest, toolRowMatchesTurn, mergeToolTurn, toolPeersInTurn, legacyMcpStatus, matchesToolOutput, dynamicToolPeer, legacyCommandOrPatchMatches };
+module.exports = { captureToolArgumentEvidence, collaborationThreadId, typedItemRecord, semanticRaw, semanticRawEvents, hasNonPositionalTurn, turnBoundaryEpochs, resolvedSubAgentStartup, additionalToolsSummary, hasGeneratedImageFile, scopedRequestToolName, scopedRequestPeer, followsToolRequest, toolRowMatchesTurn, mergeToolTurn, toolPeersInTurn, legacyMcpStatus, matchesToolOutput, matchesDynamicTool, dynamicToolPeer, legacyCommandOrPatchMatches };
