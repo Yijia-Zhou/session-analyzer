@@ -13,6 +13,8 @@ function createCodexLogicalBuilder(deps) {
     legacyCommandOrPatchMatches,
     matchesToolOutput,
     dynamicToolPeer,
+    STOP_AGENT,
+    stopAgentGroups,
     resolvedSubAgentStartup = () => null,
     turnBoundaryEpochs = () => new Map(),
     historyFacts = () => null,
@@ -526,7 +528,7 @@ function createCodexLogicalBuilder(deps) {
     return searchParts.join('\n');
   }
 
-  function buildToolLogicalEvent(callId, group, traceabilityRows = [], sourceEpochs = null) {
+  function buildToolLogicalEvent(callId, group, traceabilityRows = [], sourceEpochs = null, stopAgent = false) {
     const rawRefs = [...group.map(rawRef), ...traceabilityRows.map(rawRef)];
     const channels = [...new Set([...group, ...traceabilityRows].map((raw) => raw.recordType))];
     const first = group[0];
@@ -552,6 +554,7 @@ function createCodexLogicalBuilder(deps) {
     const protocolToolName = group.find((raw) => raw.toolName)?.toolName || '';
     const toolName = customCall?.toolName || functionCall?.toolName || protocolToolName || '';
     const scopedRequest = (customCall || functionCall)?.scopedRequest;
+    const genericRequest = (customCall || functionCall)?.genericRequest;
     const functionOutputInfo = parseFormattedCommandOutput(functionOutput?.output);
     const customOutputObj = parseOutputEnvelope(customOutput?.output);
     const attachmentSummaries = attachmentSummaryForRawList(group);
@@ -559,7 +562,7 @@ function createCodexLogicalBuilder(deps) {
       .filter(Boolean)
       .join(' · ');
 
-    if (!mcpRows.length && GOAL_TOOL_NAMES.has(toolName)) {
+    if (!genericRequest && !mcpRows.length && !dynamicRows.length && GOAL_TOOL_NAMES.has(toolName)) {
       return buildGoalLogicalEvent(callId, group, toolName, functionCall, functionOutput);
     }
 
@@ -584,7 +587,7 @@ function createCodexLogicalBuilder(deps) {
     const completed = outcomeRows.some((raw) => /_end$/.test(raw.payloadType)) || imageCallCompleted || Boolean(functionOutput || customOutput);
     const explicitIncomplete = !completed && !failed && !declined;
 
-    const nativeArgs = !customCall && !customOutput
+    const nativeArgs = !genericRequest && !customCall && !customOutput
       && group.filter(raw => raw.recordType === 'response_item' && raw.payloadType === 'function_call').length === 1
       && group.filter(raw => raw.recordType === 'response_item' && raw.payloadType === 'function_call_output').length <= 1
       && (!functionOutput || (functionOutput.line > functionCall.line
@@ -624,6 +627,12 @@ function createCodexLogicalBuilder(deps) {
       status = declined ? 'declined' : failed ? 'failed' : verified ? 'success' : completed ? 'completed' : 'incomplete';
       severity = status === 'failed' ? 'error' : status === 'declined' || status === 'incomplete' ? 'warning' : 'normal';
       outputStats.durationMs = mcpEnd?.durationMs || 0;
+    } else if (genericRequest) {
+      // Only an owned dynamic terminal below can establish an outcome. The
+      // request, its arguments, and arbitrary output text are never success.
+      status = functionOutput || customOutput ? 'completed' : 'incomplete';
+      severity = status === 'completed' ? 'normal' : 'warning';
+      preview = truncate([toolName, codexSearchValue((customCall || functionCall).output)].join(' '));
     } else if (isCommandTool) {
       kind = 'command';
       const args = nativeArgs || commandArgsFromRaw(functionCall);
@@ -677,7 +686,13 @@ function createCodexLogicalBuilder(deps) {
       outputStats.durationMs = execEnd?.durationMs || Math.round(Number(customOutputObj?.metadata?.duration_seconds || 0) * 1000);
     } else if (hookRows.length) {
       return buildHookLogicalEvent(`call:${callId}`, hookRows);
-    } else if (collabRows.length || isAgentCoordinationTool(toolName)) {
+    } else if (stopAgent) {
+      kind = AGENT_COORDINATION_KIND;
+      label = STOP_AGENT.title;
+      preview = first.preview;
+      status = functionOutput ? 'completed' : 'incomplete';
+      severity = functionOutput ? 'normal' : 'warning';
+    } else if ((collabRows.length && toolName !== 'stop_agent') || isAgentCoordinationTool(toolName)) {
       kind = AGENT_COORDINATION_KIND;
       const representativeRow = representativeToolLifecycleRow(collabRows);
       label = representativeRow ? groupedToolLifecycleLabel(representativeRow, toolName) : toolName;
@@ -696,6 +711,11 @@ function createCodexLogicalBuilder(deps) {
       label = toolName;
       preview = truncate(codexSearchValue(functionCall?.output) || codexSearchValue(functionOutput?.output) || toolName);
       status = 'success';
+      if (functionCall?.qualifiedNative) {
+        const accepted = group.some(raw => raw.recordType === 'retained_context' && raw.payloadType === 'verified_answer');
+        status = !functionOutput ? 'incomplete' : accepted ? 'success' : 'completed';
+        if (!functionOutput) severity = 'warning';
+      }
     } else {
       preview = truncate(first.preview || toolName || 'Other tool call');
       if (scopedRequest && explicitIncomplete) {
@@ -727,7 +747,7 @@ function createCodexLogicalBuilder(deps) {
       timestamp: first.timestamp,
       turnId: first.turnId || '',
       kind,
-      subtype: toolName || kind,
+      subtype: genericRequest ? (dynamicRows.length ? 'dynamic_tool_call' : 'unresolved_tool_call') : toolName || kind,
       layer: 'main',
       role: 'assistant',
       label,
@@ -755,6 +775,7 @@ function createCodexLogicalBuilder(deps) {
       timestamp: first?.timestamp || '',
       turnId: operation.turnId || first?.turnId || '',
       kind: 'code_mode_operation',
+      subtype: execCall?.ambiguousScript ? 'unresolved_declaration' : '',
       layer: 'main',
       role: 'assistant',
       label: 'Code Mode operation',
@@ -1256,7 +1277,7 @@ function createCodexLogicalBuilder(deps) {
     return new Map([...candidates.values()].map(({ owner, mirror }) => [owner.rawId, mirror]));
   }
 
-  function buildLogicalEvents(rawEvents, initialOwnedHeader = rawEvents[0]) {
+  function buildLogicalEvents(rawEvents, initialOwnedHeader = rawEvents[0], historyHeaders) {
     const sideBoundary = sideChatBoundary(rawEvents, initialOwnedHeader);
     // A verified completion mirrors the retained delivery's owner, including
     // when both are written during a later turn. Remove the mirror before
@@ -1383,6 +1404,7 @@ function createCodexLogicalBuilder(deps) {
     }
 
     const scopedCallIds = new Set();
+    const possibleStops = new Set();
     const disputedFunctionIds = new Set();
     for (const rawId of codeModeProjection.isolatedRawIds || []) {
       const raw = rawById.get(rawId);
@@ -1391,7 +1413,7 @@ function createCodexLogicalBuilder(deps) {
     for (const raw of rawEvents) {
       // Code Mode can claim or isolate every scoped request on one channel.
       // The other channel still needs the scoped ID's ownership checks.
-      if (raw.scopedRequest) scopedCallIds.add(raw.callId);
+      if (raw.scopedRequest || raw.qualifiedNative) scopedCallIds.add(raw.callId);
       const disputedMcp = raw.recordType === 'event_msg' && disputedFunctionIds.has(raw.callId)
         && isToolLifecycleFamily(raw.payloadType, TOOL_LIFECYCLE_FAMILY.MCP_TOOL);
       if (codeModeProjection.isolatedRawIds?.has(raw.rawId) || disputedMcp || raw.detachedNativeTerminal) {
@@ -1402,6 +1424,8 @@ function createCodexLogicalBuilder(deps) {
       if (raw.callId) {
         if (!byCallId.has(raw.callId)) byCallId.set(raw.callId, []);
         byCallId.get(raw.callId).push(raw);
+        if (raw.toolName === 'stop_agent' && raw.payloadType === 'function_call'
+            && raw.parsed?.payload?.namespace === 'collaboration') possibleStops.add(raw.callId);
       }
       const activityEventId = subAgentActivityEventId(raw);
       if (activityEventId) {
@@ -1524,6 +1548,10 @@ function createCodexLogicalBuilder(deps) {
     function remainingToolPeer(call, row, pathWait) {
       const { name, namespace } = call.parsed.payload;
       if (typeof name !== 'string' || (namespace != null && typeof namespace !== 'string')) return null;
+      // The semantic pass already detached unowned retained answers. Receipts
+      // are matched separately by toolPeersInTurn, including namespace and channel.
+      if (call.qualifiedNative) return name === 'request_user_input'
+        && row.recordType === 'retained_context' && row.payloadType === 'verified_answer' ? row : null;
       const native = namespace == null || namespace === '' || namespace === 'functions';
       const fn = call.payloadType === 'function_call';
       const imageRequest = fn && (native || namespace === 'image_gen') && name === 'imagegen';
@@ -1608,8 +1636,32 @@ function createCodexLogicalBuilder(deps) {
       return remainingPeers;
     }
 
+    const { stops, remainingPeers } = possibleStops.size
+      ? stopAgentGroups(rawEvents, historyHeaders, consumed, possibleStops) : {};
+
     for (const [callId, callGroup] of byCallId.entries()) {
+      const nativeStops = stops?.get(callId);
+      if (nativeStops) {
+        const reused = callGroup.filter(raw => raw.recordType === 'response_item'
+          && ['function_call', 'custom_tool_call'].includes(raw.payloadType)).length > 1;
+        for (const { semantic, trace } of nativeStops) {
+          const [call] = semantic;
+          const event = buildToolLogicalEvent(callId, semantic, trace, epochs, true);
+          if (reused) event.id = `${call.sessionId}:logical:stop:${call.line}`;
+          logicalEvents.push(event);
+          for (const row of [...semantic, ...trace]) consumed.add(row.rawId);
+        }
+      }
       let group = callGroup.filter((raw) => !consumed.has(raw.rawId)).sort((a, b) => a.line - b.line);
+      if (nativeStops) {
+        group = group.filter(raw => {
+          if (remainingPeers.has(raw.rawId) || (raw.recordType === 'response_item'
+              && ['function_call', 'custom_tool_call'].includes(raw.payloadType))) return true;
+          keepUnpaired(raw);
+          return false;
+        });
+        if (!group.length) continue;
+      }
       if (scopedCallIds.has(callId)) {
         group = consumeScopedRequests(callId, group);
       }
@@ -1625,6 +1677,7 @@ function createCodexLogicalBuilder(deps) {
       const traceabilityRows = hasAgentCoordinationOwner && ownerCalls.length === 1
         ? (subAgentActivityByEventId.get(callId) || [])
           .filter((raw) => !consumed.has(raw.rawId) && !groupRawIds.has(raw.rawId)
+            && (!nativeStops || remainingPeers.has(raw.rawId))
             && raw.sessionId === ownerCalls[0].sessionId
             && (raw.parsed?.payload?.thread_id == null || raw.parsed.payload.thread_id === raw.sessionId)
             && epochs.get(raw.rawId)?.number === epochs.get(ownerCalls[0].rawId)?.number

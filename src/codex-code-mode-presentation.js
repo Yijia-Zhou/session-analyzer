@@ -63,6 +63,7 @@ function uniqueToolNames(calls) {
 }
 
 function codeModeDeclaredRequestFact(event, rawById, options = {}) {
+  if (event.subtype === 'unresolved_declaration') return null;
   const source = codeModeExecSource(event, rawById);
   if (!source) return null;
   const projector = options.projector || projectDeclaredCodeModeCalls;

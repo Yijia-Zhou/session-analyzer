@@ -1095,7 +1095,7 @@ test('scoped lifecycle evidence respects terminal agreement, tool family and tur
       main: [['other_tool_call', 'completed', [3, 8]], ['patch', 'failed', [4, 5, 7]]], detached: [6],
       markers: [[5, 'typed_patch_marker'], [6, 'foreign_patch_marker']] },
     ...[
-      ['a foreign namespace', { ...shell.payload, namespace: 'fixture' }, typed(commandItem), 'command'],
+      ['a foreign namespace', { ...shell.payload, namespace: 'fixture' }, typed(commandItem), 'other_tool_call'],
       ['a missing typed turn', shell.payload, event({ type: 'item_completed', thread_id: ID, item: commandItem }), 'command'],
       ['a foreign thread', shell.payload, typed(commandItem, { thread_id: child }), 'command'],
       ['a duplicate argument', { ...shell.payload, arguments: '{"command":"other","command":"echo fail"}' }, typed(commandItem), 'command'],

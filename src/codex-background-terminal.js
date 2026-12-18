@@ -1,5 +1,7 @@
 'use strict';
 
+const { genericToolEvent } = require('./codex-tool-identity');
+
 // Request evidence only. No process lifecycle or originating command is inferred.
 function backgroundTerminalRequestValue(args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
@@ -19,7 +21,7 @@ function backgroundTerminalRequest(argumentsText) {
 }
 
 function backgroundTerminalCall(raws, event) {
-  if (event?.sourceKind !== 'codex' || event?.toolName !== 'write_stdin') return null;
+  if (event?.sourceKind !== 'codex' || event?.toolName !== 'write_stdin' || genericToolEvent(event)) return null;
   const calls = raws.filter((raw) => raw.recordType === 'response_item'
     && ['function_call', 'custom_tool_call'].includes(raw.payloadType));
   if (calls.length !== 1 || calls[0].payloadType !== 'function_call'
