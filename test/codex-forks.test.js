@@ -20,6 +20,7 @@ const {
 const {
   canonicalRawRecord,
   canonicalRawRecordDigest,
+  legacyCutoffEvidence,
   inferCodexMaterializedForks,
   inferEarlierBranches,
 } = require('../src/codex-forks');
@@ -562,6 +563,222 @@ test('materialized fork inference fails closed for interrupted prefixes and cros
   }];
   assert.equal(inferCodexMaterializedForks([parent, crossing]), 0);
   assert.equal(crossing.logicalEvents.length, 1, 'fail-closed keeps the complete projection public');
+});
+
+test('Legacy cutoff requires a matching context and completion for every copied turn', () => {
+  const { canonicalEventType } = require('../src/codex-source');
+  const row = (recordType, payload) => ({
+    recordType, payloadType: payload.type, canonicalType: canonicalEventType(payload.type), parsed: { payload },
+  });
+  const header = (id, extra) => row('session_meta', {
+    id, session_id: id, source: 'vscode', history_mode: 'legacy', multi_agent_version: 'v1', ...extra,
+  });
+  const turn = turn_id => [
+    row('event_msg', { type: 'task_started', turn_id }),
+    row('turn_context', { turn_id, multi_agent_version: 'v1' }),
+    row('event_msg', { type: 'task_complete', turn_id }),
+  ];
+  const proof = records => legacyCutoffEvidence({
+    id: 'child',
+    rawEvents: [
+      header('child', { forked_from_id: 'root' }), header('root'), ...records,
+      row('event_msg', { type: 'thread_settings_applied', thread_id: 'child' }),
+    ],
+  }, 'digest');
+  const a = turn('first'), b = turn('second');
+  assert.equal(proof([...a, ...b]).count, 7);
+  assert.equal(proof([a[0], a[1], ...b]), null);
+  assert.equal(proof([a[0], a[1], b[2], ...b]), null);
+  assert.equal(proof([...a, a[2]]), null);
+  assert.equal(proof([a[0], a[2], ...b]), null);
+});
+
+async function legacyCutoffFixture(t) {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'sa-cutoff-'));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const sessions = path.join(dir, 'sessions');
+  await fsp.mkdir(sessions);
+  const id = n => '019b89aa-aaaa-7aaa-8aaa-' + String(n).padStart(12, '0');
+  const header = n => ({ type: 'session_meta', payload: {
+    id: id(n), session_id: id(n), history_mode: 'legacy', source: 'vscode', cwd: dir,
+  } });
+  const event = (type, data) => ({ type: 'event_msg', payload: { type, ...data } });
+  const turn = (n, message) => [
+    event('task_started', { turn_id: id(n) }),
+    { type: 'turn_context', payload: { turn_id: id(n), multi_agent_version: 'v1' } },
+    event('user_message', { message }),
+    event('task_complete', { turn_id: id(n) }),
+  ];
+  const write = (n, records) => fsp.writeFile(
+    path.join(sessions, 'rollout-2026-12-11T12-00-00-' + id(n) + '.jsonl'),
+    records.map((row, i) => typeof row === 'string' ? row : JSON.stringify({
+      timestamp: new Date(1797000000000 + n * 60000 + i * 1000).toISOString(), ...row,
+    })).join('\n') + '\n',
+  );
+  return { dir, sessions, id, header, event, turn, write };
+}
+
+async function checkLegacyCutoffs(t, cases) {
+  const { dir, header, id, event, turn, write } = await legacyCutoffFixture(t);
+  const children = [];
+  for (const [i, variant] of cases.entries()) {
+    const { name, change, inherited } = variant;
+    const parentId = 2 * i + 1, childId = parentId + 1;
+    const first = turn(101, 'first'), second = turn(102, 'second');
+    change?.(first, second);
+    const prefix = [header(parentId), ...first, ...second];
+    const source = [...prefix, ...turn(103, 'later')];
+    const head = header(childId);
+    head.payload.forked_from_id = id(parentId);
+    head.payload.multi_agent_version = 'v1';
+    const child = [head, ...structuredClone(prefix),
+      event('thread_settings_applied', { thread_id: id(childId) }), ...turn(104, 'own')];
+    if (!variant.sameHeader) child[1].payload.multi_agent_version = 'v1';
+    if (variant.childOnlyAlias) child[2].payload.type = 'turn_started';
+    const gap = variant.gap ?? '{"incomplete":';
+    if (variant.parentGap != null) source.splice(variant.parentGap, 0, gap);
+    if (variant.childGap != null) child.splice(variant.childGap, 0, gap);
+    await write(parentId, source);
+    await write(childId, child);
+    const raw = child.flatMap((row, pos) => typeof row === 'string' ? [] : [[pos + 1, row.payload.type || '']]);
+    children.push({ name, id: id(childId), inherited, raw, count: prefix.length });
+  }
+
+  const { disposeIndexResources } = require('../src/index-resources');
+  for (const build of [buildIndex, require('../src/codex').__testOnly.buildUncompactedIndexForDetailTests,
+    buildSourceBackedIndex]) {
+    let previousIndex;
+    for (const phase of ['cold', 'warm']) {
+      const index = await build({ codexHome: dir, repoRoot: dir, previousIndex });
+      t.after(() => disposeIndexResources(index));
+      for (const child of children) {
+        const label = [build.name, phase, child.name].join(' / ');
+        const entry = index.sessionsById.get(child.id);
+        const session = entry.logicalEvents ? entry : await materializeSessionForIndex(index, entry);
+        assert.equal(entry.forkStorageMode, child.inherited ? 'materialized' : '', label);
+        assert.equal(session.inheritedContext?.rawRecordCount, child.inherited ? child.count : undefined, label);
+        assert.deepEqual(session.logicalEvents.filter(e => e.kind === 'user_message').map(e => e.preview),
+          child.inherited ? ['own'] : ['first', 'second', 'own'], label);
+        assert.deepEqual(session.rawEvents.map(raw => [raw.source.line, raw.payloadType]), child.raw, label);
+      }
+      previousIndex = index;
+    }
+  }
+}
+
+test('Legacy cutoff rejects incomplete or conflicting turns even with marker aliases', async t => {
+  await checkLegacyCutoffs(t, [
+    { name: 'missing context before a complete turn', change(first) {
+      first[0].payload.type = 'turn_started';
+      first[3].payload.type = 'turn_complete';
+      first.splice(1, 1);
+    } },
+    { name: 'duplicate alias completion', change(first) {
+      first.push({ type: 'event_msg', payload: { ...first[3].payload, type: 'turn_complete' } });
+    } },
+    { name: 'nested alias start', change(first, second) {
+      first.splice(2, 0, { type: 'event_msg', payload: { ...second[0].payload, type: 'turn_started' } });
+    } },
+    { name: 'mismatched alias completion', change(first, second) {
+      first[3].payload = { ...second[3].payload, type: 'turn_complete' };
+    } },
+    { name: 'equivalent spelling only in child still changes the digest', childOnlyAlias: true },
+  ]);
+});
+
+test('Legacy cutoff accepts complete alias and mixed turns without rewriting Raw', async t => {
+  await checkLegacyCutoffs(t, [
+    { name: 'alias turns including final boundary', inherited: true, change(...turns) {
+      for (const turn of turns) {
+        turn[0].payload.type = 'turn_started';
+        turn[3].payload.type = 'turn_complete';
+      }
+    } },
+    { name: 'mixed spellings within turns', inherited: true, change(first, second) {
+      first[0].payload.type = 'turn_started';
+      second[3].payload.type = 'turn_complete';
+    } },
+  ]);
+});
+
+// Gaps count preceding records. The parent contributes 9 rows and child settings is row 11.
+test('Legacy cutoff rejects skipped nonblank rows inside the version backfill evidence', async t => {
+  await checkLegacyCutoffs(t, [
+    { name: 'inside parent prefix', parentGap: 3 },
+    { name: 'before last copied parent row', parentGap: 8 },
+    { name: 'between child headers', childGap: 1 },
+    { name: 'inside child copy', childGap: 5 },
+    { name: 'before child settings', childGap: 10 },
+  ]);
+});
+
+test('Legacy cutoff ignores whitespace and damage outside the proof and preserves equal-header matching', async t => {
+  await checkLegacyCutoffs(t, [
+    { name: 'immediately after parent cutoff', inherited: true, parentGap: 9 },
+    { name: 'after child settings', inherited: true, childGap: 11 },
+    { name: 'blank lines', inherited: true, parentGap: 3, childGap: 10, gap: '' },
+    { name: 'whitespace only', inherited: true, parentGap: 3, childGap: 10, gap: ' \t' },
+    { name: 'same header digest', inherited: true, sameHeader: true, parentGap: 3, childGap: 10 },
+  ]);
+});
+
+test('Legacy fork at a completed turn can carry a verified agent version in the copied header only', async t => {
+  const { dir, sessions, id, header, event, turn, write } = await legacyCutoffFixture(t);
+  const rows = [header(1), ...turn(11, 'original'), ...turn(12, 'later')];
+  const child = n => {
+    const head = header(n), copy = structuredClone(rows.slice(0, 5));
+    head.payload.forked_from_id = id(1);
+    head.payload.multi_agent_version = copy[0].payload.multi_agent_version = 'v1';
+    return [head, ...copy, event('thread_settings_applied', { thread_id: id(n) }), ...turn(20 + n, 'own')];
+  };
+  await write(1, rows);
+  await write(2, child(2));
+  const invalid = [
+    c => { c[1].payload.multi_agent_version = 'v3'; },
+    c => { c[1].payload.originator = 'changed'; },
+    c => { c[4].payload.message = 'different'; },
+    c => { c[6].payload.thread_id = id(1); },
+    c => { c[0].payload.multi_agent_version = 'v3'; },
+    c => { c[0].payload.history_mode = 'paginated'; },
+    c => { c[0].payload.multi_agent_version = c[1].payload.multi_agent_version = 'v2'; },
+    c => { c.splice(5, 1); },
+    c => { c[1].payload.dynamic_tools = []; },
+    c => { c[1].payload.session_id = id(19); },
+  ];
+  for (const [i, change] of invalid.entries()) {
+    const c = child(i + 3);
+    change(c);
+    await write(i + 3, c);
+  }
+  const { disposeIndexResources } = require('../src/index-resources');
+  for (const build of [buildIndex, require('../src/codex').__testOnly.buildUncompactedIndexForDetailTests,
+    buildSourceBackedIndex]) {
+    let previousIndex;
+    for (const variant of ['original', 'warm', 'damaged', 'repaired', 'conflict', 'other-header', 'changed', 'missing', 'restored']) {
+      const parent = structuredClone(rows);
+      if (variant === 'damaged') parent.splice(4, 0, '{"incomplete":');
+      if (variant === 'conflict') parent[6].payload.multi_agent_version = 'v2';
+      if (variant === 'other-header') parent[0].payload.multi_agent_version = 'disabled';
+      if (variant === 'changed') parent[3].payload.message = 'changed';
+      if (variant === 'missing') {
+        await fsp.unlink(path.join(sessions, 'rollout-2026-12-11T12-00-00-' + id(1) + '.jsonl'));
+      } else if (variant !== 'warm') await write(1, parent);
+      const index = await build({ codexHome: dir, repoRoot: dir, previousIndex });
+      t.after(() => disposeIndexResources(index));
+      const entry = index.sessionsById.get(id(2));
+      const s = entry.logicalEvents ? entry : await materializeSessionForIndex(index, entry);
+      const verified = ['original', 'warm', 'repaired', 'restored'].includes(variant);
+      assert.equal(s.forkStorageMode, verified ? 'materialized' : '', variant);
+      assert.equal(s.logicalEvents.filter(e => e.kind === 'user_message').length, verified ? 1 : 2);
+      assert.equal(s.rawEvents.length, 11);
+      if (verified) {
+        assert.equal(s.forkEvidence.matchedParentRawCount, 5);
+        assert.deepEqual(s.inheritedContext.previewEvents.map(e => e.preview), ['original']);
+      }
+      for (const i of invalid.keys()) assert.equal(index.sessionsById.get(id(i + 3)).forkStorageMode, '', 'case ' + i);
+      previousIndex = index;
+    }
+  }
 });
 
 test('materialized fork accepts a structurally distinct continuation after an earlier fork point', () => {

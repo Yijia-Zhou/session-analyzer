@@ -8,6 +8,12 @@
 - Track creation declarations, same-thread [updates and compaction snapshots](https://github.com/openai/codex/blob/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs/history/src/lib.rs#L905-L928), including empty lists. Bind the decision to the request to preserve [in-flight calls](https://github.com/openai/codex/blob/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs/core/src/codex_thread.rs#L1113-L1128). / 跟踪创建声明、本线程更新与压缩快照，包括显式空列表。按请求所在位置判断，避免后续更新改写在途调用。
 - Test direct requests, observations, disputed results, target links, plans, goal snapshots and [Code Mode names](https://github.com/openai/codex/blob/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs/tools/src/code_mode.rs#L310-L321) in `test/codex-tool-identity.test.js`. Historical short names without conflicts keep their prior behavior. Custom collaboration scopes without independent proof fall back to generic tools. / 测试覆盖直接请求、观察、争议终态、目标跳转、计划、目标快照与 Code Mode 工具名。没有冲突的历史短名延用既有行为。缺乏独立依据的自定义协作命名空间回退到通用展示。
 
+## Legacy forks at a turn boundary / 在回合边界分叉的 Legacy 会话
+
+[Codex 0.177.4](https://github.com/openai/codex/blob/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs/app-server/src/request_processors/thread_processor.rs#L5837-L5923) can carry the selected agent version from the untrimmed source into copied source metadata for `lastTurnId` and `beforeTurnId`. Isolated Legacy captures on 0.172.0-alpha.2 and 0.177.4 show a missing source value and a copied `v1` for both requests. Verify the version, turn and full prefix independently. / 指定 `lastTurnId` 或 `beforeTurnId` 时，Codex 0.177.4 可将截断前源会话的代理版本写入复制头。0.172.0-alpha.2 和 0.177.4 的两种隔离 Legacy 实写均出现源会话头缺少该值、复制头带 `v1` 的情况。分别核验版本、回合和完整复制前缀。
+
+The captures use `task_started` and `task_complete`. Synthetic cases in `test/codex-forks.test.js` also cover the accepted aliases `turn_started` and `turn_complete`, mixed spellings, missing context, duplicate ends and damaged JSONL. Alias equivalence applies to turn validation only. The copied records must retain the source spelling. / 实写样本使用 `task_started` 和 `task_complete`。同一测试文件中的合成用例还覆盖已支持的别名 `turn_started` 和 `turn_complete`、混用标记、缺失上下文、重复结束及损坏 JSONL。仅在校验回合时将别名视为等价，复制记录仍须与源记录拼写一致。
+
 <a id="codex-stop-agent"></a>
 
 ## Direct V3 stop requests / V3 直接停止请求
