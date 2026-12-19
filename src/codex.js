@@ -128,6 +128,8 @@ const {
   inferCodexMaterializedForks,
   inferEarlierBranches,
   isOwnedCodexHistoryMetadata,
+  legacyCutoffEvidence,
+  matchedForkPrefixLength,
   materializedForkInheritedContext,
   rawForkSegment,
   restoreCodexSubagentRawSegments,
@@ -5583,6 +5585,8 @@ async function readCodexRolloutPrefix(filePath, relFile, repoRoot, signal, optio
     ? createCodexLeadingSessionFacts()
     : null;
   const includeCanonicalRawDigests = options.canonicalRawDigests === true;
+  let copiedHeaderDigest;
+  let intactRawCount;
   const sourceHash = crypto.createHash('sha256');
   let sourceBytesRead = 0;
   let lastHistoryByte = -1;
@@ -5624,6 +5628,9 @@ async function readCodexRolloutPrefix(filePath, relFile, repoRoot, signal, optio
       }
       if (!record) {
         if (options.requireCompleteHistoryRows) throw Object.assign(new Error('Codex history contains an invalid JSONL row'), { code: 'CODEX_HISTORY_BOUNDARY_INVALID' });
+        // Blank lines were skipped above. Only the first rejected nonblank row
+        // limits the prefix available to the Legacy header backfill check.
+        if (includeCanonicalRawDigests) intactRawCount ??= session.rawEvents.length;
         terminalSourceGap = true;
         if (observeSourcePhases) sourceRecordParseMs += performance.now() - recordStartedAt;
         continue;
@@ -5653,6 +5660,11 @@ async function readCodexRolloutPrefix(filePath, relFile, repoRoot, signal, optio
       }
       const embeddedImages = [];
       const canonicalDigest = includeCanonicalRawDigests ? canonicalRawRecordDigest(record) : '';
+      if (includeCanonicalRawDigests && !options.requireCompleteHistoryRows
+          && session.rawEvents.length === 1 && recordType === 'session_meta'
+          && ['v1', 'v2', 'v3'].includes(payload.multi_agent_version) && payload.history_mode === 'legacy') {
+        copiedHeaderDigest = canonicalRawRecordDigest({ ...record, payload: { ...payload, multi_agent_version: null } });
+      }
       codexMessageEvidence.captureToolArgumentEvidence(record, line);
       const attachmentSummary = codexMessageEvidence.summarizeCodexAttachments(
         codexMessageEvidence.typedItemRecord(record, session.id)?.payload || record.payload,
@@ -5747,6 +5759,10 @@ async function readCodexRolloutPrefix(filePath, relFile, repoRoot, signal, optio
   session._parsedAncestry = {
     forkedFromSessionId: String(session.forkedFromSessionId || '').trim(),
   };
+  if (includeCanonicalRawDigests && !options.requireCompleteHistoryRows) {
+    const cutoff = legacyCutoffEvidence(session, copiedHeaderDigest, intactRawCount);
+    if (cutoff) session._legacyCutoff = cutoff;
+  }
   const subagentBoundary = codexSubagentHistoryBoundary(session.rawEvents);
   if (subagentBoundary) {
     for (let index = 1; index <= subagentBoundary.inheritedRawCount; index += 1) {
@@ -6042,6 +6058,7 @@ function buildCodexRelationshipEvidence(session, retainForkEvidence) {
     _reviewMarkers: retainForkEvidence
       ? null
       : structuredClone(sessionReviewMarkers(session)),
+    ...(retainForkEvidence && session._legacyCutoff ? { _legacyCutoff: session._legacyCutoff } : {}),
     _canonicalRawDigests: retainForkEvidence
       ? [...(session._canonicalRawDigests || [])]
       : [],
@@ -6355,16 +6372,9 @@ function inferCodexIndexedMaterializedForks(evidenceList) {
         || !codexForkRawFactIsSessionMeta(child._forkRawFacts[1], parent.id)
         || parent._canonicalRawDigests.length !== parent.rawEventCount
         || child._canonicalRawDigests.length !== child.rawEventCount) continue;
-    let matchedParentRawCount = 0;
-    const comparableCount = Math.min(
-      parent._canonicalRawDigests.length,
-      Math.max(0, child._canonicalRawDigests.length - 1),
+    const matchedParentRawCount = matchedForkPrefixLength(
+      parent, child, parent._canonicalRawDigests, child._canonicalRawDigests,
     );
-    while (matchedParentRawCount < comparableCount
-        && child._canonicalRawDigests[matchedParentRawCount + 1]
-          === parent._canonicalRawDigests[matchedParentRawCount]) {
-      matchedParentRawCount += 1;
-    }
     if (!matchedParentRawCount) continue;
     const forkedAt = child._forkRawFacts[0]?.[CODEX_FORK_RAW_FACT.TIMESTAMP] || '';
     if (matchedParentRawCount < parent._canonicalRawDigests.length

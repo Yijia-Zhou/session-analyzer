@@ -172,6 +172,74 @@ function prefixCanEndAt(parent, child, matchedParentRawCount, forkedAt) {
   return rawRecordShape(parentBoundary) !== rawRecordShape(childBoundary);
 }
 
+// Codex thread_processor.rs (50c90d2, 5837-5923) can fill the source's
+// selected multi_agent_version into its copied header at a turn cutoff.
+// Keep this evidence separate from every physical record's normal digest.
+function legacyCutoffEvidence(session, copiedHeaderDigest, intactRawCount = session.rawEvents.length) {
+  const rows = session.rawEvents;
+  const meta = rows[0]?.parsed?.payload;
+  if (rows[0]?.recordType !== 'session_meta' || meta?.id !== session.id
+      || meta.history_mode !== 'legacy' || meta.session_id !== session.id
+      || meta.parent_thread_id || typeof meta.source !== 'string' || meta.thread_source === 'subagent'
+      || (meta.thread_id != null && meta.thread_id !== session.id)) return null;
+  if (!meta.forked_from_id && meta.multi_agent_version == null) {
+    let version;
+    for (let i = 1; i < rows.length; i++) {
+      const raw = rows[i];
+      if (raw.recordType === 'session_meta' || raw.recordType === 'compacted') return null;
+      if (raw.recordType !== 'turn_context') continue;
+      const selected = raw.parsed?.payload?.multi_agent_version;
+      if (!['v1', 'v2', 'v3'].includes(selected) || (version && version !== selected)) return null;
+      version = selected;
+    }
+    // Each child may copy a different prefix of this root.
+    return version ? { sourceVersion: version, intactRawCount } : null;
+  }
+  const copy = rows[1]?.parsed?.payload;
+  if (!copiedHeaderDigest || copy?.id !== meta.forked_from_id
+      || copy.multi_agent_version !== meta.multi_agent_version) return null;
+  // The copied turn itself must corroborate the version. Require an
+  // independent end marker so a mismatch cannot shorten the match.
+  let turn = '', corroborated = false;
+  for (let i = 2; i < intactRawCount; i++) {
+    const raw = rows[i], p = raw.parsed?.payload;
+    if (raw.recordType === 'turn_context') {
+      if (!turn || p?.turn_id !== turn || p.multi_agent_version !== copy.multi_agent_version) return null;
+      corroborated = true;
+    }
+    if (raw.recordType !== 'event_msg') continue;
+    const type = raw.canonicalType;
+    if (!type) return null;
+    if (type === 'task_started') {
+      if (turn || typeof p.turn_id !== 'string' || !p.turn_id.trim()) return null;
+      turn = p.turn_id;
+      corroborated = false;
+    } else if (type === 'task_complete') {
+      if (!turn || !corroborated || p.turn_id !== turn) return null;
+      turn = '';
+    } else if (type === 'turn_aborted') {
+      return null;
+    } else if (type === 'thread_settings_applied' && p.thread_id === session.id) {
+      const last = rows[i - 1];
+      if (turn || last.recordType !== 'event_msg' || last.canonicalType !== 'task_complete') return null;
+      return { copiedHeaderDigest, version: copy.multi_agent_version, count: i - 1 };
+    }
+  }
+  return null;
+}
+
+function matchedForkPrefixLength(parent, child, parentDigests, childDigests) {
+  const limit = Math.min(parentDigests.length, Math.max(0, childDigests.length - 1));
+  const rewrittenHeader = parentDigests[0] !== childDigests[1];
+  const proof = child._legacyCutoff;
+  const source = parent._legacyCutoff;
+  if (rewrittenHeader && (!proof?.version || proof.version !== source?.sourceVersion
+      || proof.count > (source.intactRawCount ?? 0) || proof.copiedHeaderDigest !== parentDigests[0])) return 0;
+  let n = rewrittenHeader ? 1 : 0;
+  while (n < limit && childDigests[n + 1] === parentDigests[n]) n++;
+  return rewrittenHeader && n !== proof.count ? 0 : n;
+}
+
 function materializedForkCandidate(child, sessionsById) {
   if ((child.rawEvents || []).some((raw) => raw.subagentInherited === true)) return null;
   const sourceId = declaredForkSourceId(child);
@@ -185,12 +253,7 @@ function materializedForkCandidate(child, sessionsById) {
   const childDigests = ensureCanonicalRawDigests(child);
   const parentDigests = ensureCanonicalRawDigests(parent);
   if (!childDigests || !parentDigests) return null;
-  let matchedParentRawCount = 0;
-  const comparableCount = Math.min(parentDigests.length, Math.max(0, childDigests.length - 1));
-  while (matchedParentRawCount < comparableCount
-      && childDigests[matchedParentRawCount + 1] === parentDigests[matchedParentRawCount]) {
-    matchedParentRawCount += 1;
-  }
+  const matchedParentRawCount = matchedForkPrefixLength(parent, child, parentDigests, childDigests);
   if (!matchedParentRawCount) return null;
 
   const forkedAt = String(child.rawEvents[0]?.timestamp || '');
@@ -413,6 +476,8 @@ module.exports = {
   inferCodexMaterializedForks,
   inferEarlierBranches,
   isOwnedCodexHistoryMetadata,
+  legacyCutoffEvidence,
+  matchedForkPrefixLength,
   materializedForkInheritedContext,
   rawForkSegment,
   restoreCodexSubagentRawSegments,
