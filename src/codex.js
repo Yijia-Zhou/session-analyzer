@@ -2124,6 +2124,7 @@ async function inspectSessionMetadata(filePath, descriptor, options, fileHandle)
   const cwdSet = new Set();
   const leadingSessionFacts = createCodexLeadingSessionFacts();
   let historyBase = null;
+  let paginated = false;
   let logicalBytes = 0;
   let matchedRepo = false;
   let cwdInspectionIncomplete = false;
@@ -2149,6 +2150,7 @@ async function inspectSessionMetadata(filePath, descriptor, options, fileHandle)
       return;
     }
     if (leading) {
+      paginated = record?.type === 'session_meta' && record.payload?.history_mode === 'paginated';
       if (record?.type === 'session_meta' && record.payload?.history_base != null) {
         const parsedBase = rolloutHistory.parseHistoryBase(record.payload.history_base);
         historyBase = parsedBase.error ? {} : record.payload.history_base;
@@ -2201,6 +2203,7 @@ async function inspectSessionMetadata(filePath, descriptor, options, fileHandle)
   }
   return {
     historyBase,
+    paginated,
     bytes: descriptor.compression === 'none' ? stat.physicalBytes : logicalBytes,
     physicalBytes: stat.physicalBytes,
     updatedAt: safeIso(stat.mtime),
@@ -7067,7 +7070,7 @@ async function prepareCodexHistoryCandidates(candidates, inspections, discovered
     candidateIds, inspections, discoveredFiles, sessionsRoot, signal, onDiagnostic);
   const nodes = [...inspections].map(([file, inspection]) => ({ sourceFile: codexRolloutRelativePath(sessionsRoot, file),
     sessionId: inspection.leadingSessionId || codexSessionIdFromFilePath(file), historyBase: inspection.historyBase,
-    bytes: inspection.bytes, dependencyOnly: dependencyOnly.has(file) }));
+    paginated: inspection.paginated, bytes: inspection.bytes, dependencyOnly: dependencyOnly.has(file) }));
   const physicalFiles = new Map([...inspections.keys()].map((file) => [codexRolloutRelativePath(sessionsRoot, file), file]));
   const groups = new Map();
   for (const node of nodes) {
@@ -7081,7 +7084,10 @@ async function prepareCodexHistoryCandidates(candidates, inspections, discovered
       || rolloutHistory.parseRolloutArtifactIdentity(node.sourceFile)?.rolloutId !== id
         && rolloutHistory.parseRolloutArtifactIdentity(node.sourceFile));
   }));
-  const affectedIds = [...candidateIds].filter((id) => historyCandidateIds.has(id) || unreadableByOwner.has(id.toLowerCase()));
+  // A lone paginated root can outlive its replacement. Check its pointer
+  // without imposing history-chain parsing on the standalone file.
+  const affectedIds = [...candidateIds].filter((id) => historyCandidateIds.has(id) || unreadableByOwner.has(id.toLowerCase())
+    || groups.get(id)?.some((node) => node.paginated && rolloutHistory.parseRolloutArtifactIdentity(node.sourceFile)));
   if (!affectedIds.length) return new Map();
   const pointer = currentPathsOverride ? { currentPaths: currentPathsOverride, diagnostics: [], evidence: {
     kind: 'codex-current-rollout-v1', status: 'test-override', entries: affectedIds.map((sessionId) => ({ sessionId,
@@ -7124,8 +7130,9 @@ async function prepareCodexHistoryCandidates(candidates, inspections, discovered
         message: 'The inferred current history head is archived; its logical session is excluded while explicit dependent histories remain available.' });
       continue;
     }
-    // A pointer can confirm an ordinary single-file Session after a sibling
-    // failed inspection. Keep that file on the ordinary parser path.
+    if (plan.headSelection === 'filesystem-inferred') onDiagnostic({ code: 'CODEX_HISTORY_HEAD_INFERRED', path: plan.headSourceFile,
+      message: 'A unique filesystem history head was inferred; the current rollout database pointer is unavailable.' });
+    // Standalone files with a resolved head still use the ordinary parser.
     if (!historyCandidateIds.has(plan.sessionId)) {
       confirmedSingleFiles.add(headFile);
       continue;
@@ -7134,8 +7141,6 @@ async function prepareCodexHistoryCandidates(candidates, inspections, discovered
       sourceFile: pointer.evidence.sourceFile || '',
       entry: structuredClone(pointer.evidence.entries.find((entry) => entry.sessionId === plan.sessionId) || null) };
     plans.set(headFile, plan);
-    if (plan.headSelection === 'filesystem-inferred') onDiagnostic({ code: 'CODEX_HISTORY_HEAD_INFERRED', path: plan.headSourceFile,
-      message: 'A unique filesystem history head was inferred; the current rollout database pointer is unavailable.' });
   }
   const affectedSet = new Set(affectedIds);
   const remainingCandidates = candidates.filter((file) => confirmedSingleFiles.has(file)

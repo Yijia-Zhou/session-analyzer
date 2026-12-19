@@ -678,6 +678,59 @@ test('invalid cutoffs report source diagnostics while unrelated logical threads 
   }
 });
 
+test('a lone paginated root cannot replace a missing or archived current rollout', async (t) => {
+  const { DatabaseSync } = require('node:sqlite');
+  const f = await historyFixture(t);
+  const replacement = path.join(f.sessionsRoot, file(ONE));
+  const archived = path.join(f.codexHome, 'archived_sessions', path.basename(replacement));
+  await fs.mkdir(path.dirname(archived));
+  await fs.rename(replacement, archived);
+
+  for (const [pointer, diagnostic] of [
+    [replacement, 'CODEX_HISTORY_CURRENT_PATH_UNRESOLVED'],
+    [archived, 'CODEX_CURRENT_ROLLOUT_INVALID'],
+  ]) {
+    const db = new DatabaseSync(path.join(f.codexHome, 'state_5.sqlite'));
+    try {
+      db.exec('CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, rollout_path TEXT)');
+      db.prepare('INSERT OR REPLACE INTO threads VALUES (?, ?)').run(ROOT, pointer);
+    } finally {
+      db.close();
+    }
+    for (const build of [codex.buildIndex, codex.buildSourceBackedIndex]) {
+      const index = await build({ repoRoot: f.repoRoot, codexHome: f.codexHome });
+      try {
+        assert.deepEqual(index.sessions, []);
+        assert.equal(index.sourceDiagnostics.counts[diagnostic], 1);
+        assert.equal(index.sourceDiagnostics.counts.CODEX_HISTORY_HEAD_INFERRED, undefined);
+      } finally {
+        await disposeIndexResources(index);
+      }
+    }
+  }
+});
+
+test('a lone paginated root retains ordinary parsing with a matching or absent pointer', async (t) => {
+  const f = await historyFixture(t);
+  const root = path.join(f.sessionsRoot, file(ROOT));
+  await fs.unlink(path.join(f.sessionsRoot, file(ONE)));
+  // A standalone file does not require the ordinal and byte boundaries of a frozen prefix.
+  for (const row of f.firstRows) delete row.ordinal;
+  await fs.writeFile(root, f.firstRows.map(JSON.stringify).join('\n'));
+  for (const pointer of [new Map([[ROOT, root]]), new Map()]) {
+    for (const build of [codex.buildIndex, codex.buildSourceBackedIndex]) {
+      const index = await build({ ...f.options, currentRolloutPathsForTests: pointer });
+      try {
+        assert.deepEqual(index.sessions.map((session) => session.id), [ROOT]);
+        assert.equal(index.sessions[0].counts.userMessages, 2);
+        assert.equal(index.sourceDiagnostics.counts.CODEX_HISTORY_HEAD_INFERRED, pointer.has(ROOT) ? undefined : 1);
+      } finally {
+        await disposeIndexResources(index);
+      }
+    }
+  }
+});
+
 test('state pointer can select the pre-cutover ancestor and preserve its full current content', async (t) => {
   const f = await historyFixture(t);
   const index = await codex.buildIndex({ ...f.options, currentRolloutPathsForTests: new Map([[ROOT, path.join(f.sessionsRoot, file(ROOT))]]) });
@@ -1105,6 +1158,7 @@ test('shared ordinary parents count as one physical source across history childr
   for (const compressed of [false, true]) await t.test(compressed ? 'Zstd parent' : 'plain parent', async (t) => {
   const f = await historyFixture(t);
   await fs.unlink(path.join(f.sessionsRoot, file(ONE)));
+  f.options.currentRolloutPathsForTests.set(ROOT, path.join(f.sessionsRoot, file(ROOT)));
   if (compressed) {
     const parent = path.join(f.sessionsRoot, file(ROOT));
     await fs.writeFile(parent + '.zst', zstdCompressSync(await fs.readFile(parent)));
