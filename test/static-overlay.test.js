@@ -62,6 +62,19 @@ test('publisher additions preserve exact source hashing, project search and text
   assert.equal(translations[0].text, translationText);
   assert.deepEqual(translations[0].occurrences.map(({ sessionId, eventId }) => ({ sessionId, eventId })),
     events.map(({ user_message }) => user_message));
+  const annotationShards = (await Promise.all(manifest.annotationPaths.map((file) => readJson(path.join(data, file))))).flat();
+  const findMath = (nodes) => {
+    for (const node of nodes || []) {
+      if (node && typeof node === 'object') {
+        if (node.tag === 'math-inline' || node.tag === 'math-block') return node;
+        const found = findMath(node.children);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+  assert.deepEqual(findMath(annotationShards[0].markdown.zh), { tag: 'math-inline', tex: 'x', raw: '\\(x\\)' });
+  assert.deepEqual(findMath(translations[0].markdown), { tag: 'math-inline', tex: 'x', raw: '\\(x\\)' });
   const viewerPath = '/api/sessions/' + events[0].user_message.sessionId + '/events/'
     + encodeURIComponent(events[0].user_message.eventId) + '/detail';
   const detail = await site.request(viewerPath);
@@ -88,6 +101,15 @@ test('publisher additions preserve exact source hashing, project search and text
   const ref = new URL(viewer, 'https://example.test/subpath/').hash;
   const resolved = await site.request('/api/history/resolve?' + new URLSearchParams({ ref: new URLSearchParams(ref.slice(1)).get('ref') }));
   assert.equal(resolved.target.eventId, events[0].user_message.eventId);
+  assert.match(llms, /## Other trail nodes \/ 其他导览节点\n/u);
+  for (const kind of ['dead-end', 'verification', 'retraction']) {
+    const match = llms.match(new RegExp(`- \\[${kind}\\] \\[Synthetic ${kind}[^\\]]*\\]\\((agents\\/sessions\\/[^)#]+)#(event-[a-f0-9]+)\\) · \\[Viewer \\/ 查看器\\]\\((index\\.html#[^)]+)\\)`, 'u'));
+    assert.ok(match, `Missing ${kind} in Other trail nodes`);
+    assert.ok((await fs.readFile(path.join(out, match[1]), 'utf8')).includes('id="' + match[2] + '"'));
+    const otherRef = new URL(match[3], 'https://example.test/subpath/').hash;
+    const otherResolved = await site.request('/api/history/resolve?' + new URLSearchParams({ ref: new URLSearchParams(otherRef.slice(1)).get('ref') }));
+    assert.ok(otherResolved.target.eventId);
+  }
   assert.equal(await fs.readFile(path.join(baselineDir, 'assets/app.js'), 'utf8'), await fs.readFile(path.join(out, 'assets/app.js'), 'utf8'));
   // JSON member order and formatting are not part of the publication digest.
   await fs.writeFile(path.join(overlay, 'annotations.json'), JSON.stringify({

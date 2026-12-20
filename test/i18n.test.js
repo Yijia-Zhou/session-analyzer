@@ -213,7 +213,7 @@ test('i18n resolves supported locales and falls back predictably', () => {
   );
   assert.equal(
     i18n.t('zh-CN', 'ui', 'chooseProject'),
-    '从当前转录来源中选择一个 session 工作目录进行分析。',
+    '从当前转录来源中选择一个会话工作目录进行分析。',
   );
   assert.equal(
     i18n.t('en', 'ui', 'indexingProject'),
@@ -221,7 +221,7 @@ test('i18n resolves supported locales and falls back predictably', () => {
   );
   assert.equal(
     i18n.t('zh-CN', 'ui', 'indexingProject'),
-    '正在索引当前转录来源中匹配的 sessions，然后显示项目时间线。',
+    '正在索引当前转录来源中匹配的会话，然后显示项目时间线。',
   );
   assert.equal(i18n.t('en', 'ui', 'childSessionCountOne'), '1 child session');
   assert.equal(i18n.t('en', 'ui', 'expandChildSessionsOne'), 'Show 1 child session');

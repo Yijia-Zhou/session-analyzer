@@ -1071,7 +1071,7 @@ test('browser locale localizes static shell and dirty profile dialog', async (t)
 
   await switchHiddenLocale(page, 'zh-CN');
   await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
-  assert.equal(await page.locator('#searchInput').getAttribute('placeholder'), '在当前 session 中查找');
+  assert.equal(await page.locator('#searchInput').getAttribute('placeholder'), '在当前会话中查找');
   assert.equal(await page.locator('#searchKindLabel').textContent(), '类型');
   assert.equal(
     await page.locator('#searchKindSelect optgroup').first().getAttribute('label'),

@@ -152,8 +152,11 @@ async function copyBrowserAssets(writer, title, overlay) {
       const htmlTitle = String(title).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       contents = contents.toString('utf8')
         .replace(/<head>/i, `<head>\n    <meta name="${STATIC_EXPORT_MARKER}" content="1">`)
+        .replace(/<body\b([^>]*)>/i, (match, attrs) => (/\bdata-static-export=/i.test(attrs) ? match : `<body${attrs} data-static-export="1">`))
         .replace(/\b(src|href)="\/(?!\/)/g, '$1="./')
-        .replace(/<title>[^<]*<\/title>/, () => `<title>${htmlTitle}</title>`);
+        .replace(/<title>[^<]*<\/title>/, () => `<title>${htmlTitle}</title>`)
+        .replace('<span id="projectTitle">Select project</span>', () => `<span id="projectTitle">${htmlTitle}</span>`)
+        .replace('>Reading local sessions...</p>', '>Loading exported sessions…</p>');
       if (overlay) contents = contents.replace('</head>', '<link rel="stylesheet" href="./assets/publisher-overlay.css">\n  </head>')
         .replace('</body>', '  <script src="./assets/publisher-overlay.js"></script>\n  </body>');
     }

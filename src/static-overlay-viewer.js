@@ -55,7 +55,8 @@
     ],
   };
   const supportedTags = new Set(['a', 'blockquote', 'br', 'code', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
-    'hr', 'li', 'ol', 'p', 'pre', 's', 'strong', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul']);
+    'hr', 'li', 'math-block', 'math-inline', 'ol', 'p', 'pre', 's', 'strong', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul']);
+  const katexStylesheetHref = new URL('vendor/katex/katex.min.css', base).href;
   const translatedLocale = () => document.documentElement.lang === 'zh-CN';
   const label = (id) => (labels[id] || kinds[id])?.[Number(translatedLocale())] || '';
   const localized = (message) => message[translatedLocale() ? 'zh' : 'en'];
@@ -65,6 +66,10 @@
   const compactTranslationSnippet = (markdown, limit = 140) => {
     const clean = String(markdown || '')
       .replace(/```[\s\S]*?```/gu, ' ')
+      .replace(/\$\$([\s\S]+?)\$\$/gu, ' $1 ')
+      .replace(/\\\[([\s\S]+?)\\\]/gu, ' $1 ')
+      .replace(/\\\(([\s\S]+?)\\\)/gu, '$1')
+      .replace(/(^|[\s([{"'“‘])\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?=$|[\s.,;:!?)}\]"'”’])/gu, '$1$2')
       .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+\.)\s+/gmu, '')
       .replace(/!?\[([^\]]*)\]\([^)]+\)/gu, '$1')
       .replace(/[`*_~]/gu, '')
@@ -85,6 +90,11 @@
       for (const node of children) {
         if (text(node)) continue;
         if (!node || !supportedTags.has(node.tag)) return false;
+        if (node.tag === 'math-block' || node.tag === 'math-inline') {
+          if (!text(node.tex) || !text(node.raw)) return false;
+          if (node.displayMode !== undefined && typeof node.displayMode !== 'boolean') return false;
+          continue;
+        }
         if (node.children !== undefined) pending.push(node.children);
       }
     }
@@ -246,6 +256,15 @@
       for (const node of group.children) {
         if (text(node)) {
           group.parent.append(document.createTextNode(node));
+          continue;
+        }
+        if (node.tag === 'math-block' || node.tag === 'math-inline') {
+          const mathRenderer = globalThis.sessionAnalyzerOverlayMath;
+          if (typeof mathRenderer?.renderInto === 'function') {
+            mathRenderer.renderInto(group.parent, node);
+          } else {
+            group.parent.append(document.createTextNode(node.raw));
+          }
           continue;
         }
         const element = makeElement(node.tag);
@@ -533,6 +552,7 @@
       return li;
     }
 
+    let cachedSessionTotal = '';
     function renderTabs(projectSearch) {
       if (!paneTabs || !sessionsPane) return;
       if (projectSearch) sessionsPane.dataset.publisherProjectSearch = 'true';
@@ -545,9 +565,11 @@
       if (tabNodesLabel.textContent !== nodesText) tabNodesLabel.textContent = nodesText;
       const sessionsText = label('tabSessions');
       if (tabSessionsLabel.textContent !== sessionsText) tabSessionsLabel.textContent = sessionsText;
-      const sessionTotal = String(sessionList.querySelectorAll('button.sessionItem[data-session-id]').length);
-      tabSessionsCount.hidden = sessionTotal === '0';
-      if (tabSessionsCount.textContent !== sessionTotal) tabSessionsCount.textContent = sessionTotal;
+      const domCount = sessionList.querySelectorAll('button.sessionItem[data-session-id]').length;
+      if (domCount > 0 && !projectSearch) cachedSessionTotal = String(domCount);
+      const displayTotal = projectSearch ? cachedSessionTotal : (domCount > 0 ? String(domCount) : '');
+      tabSessionsCount.hidden = !displayTotal;
+      if (tabSessionsCount.textContent !== displayTotal) tabSessionsCount.textContent = displayTotal;
     }
 
     function renderPanel(selectedKey, localeChanged) {
@@ -728,6 +750,9 @@
       host.dataset.placement = placement;
       host.addEventListener('click', (event) => event.stopPropagation());
       const shadow = host.attachShadow({ mode: 'open' });
+      const katexLink = makeElement('link');
+      katexLink.rel = 'stylesheet';
+      katexLink.href = katexStylesheetHref;
       const style = makeElement('style', [
         'summary{cursor:pointer;font-weight:600;color:#182024;list-style-position:inside}',
         '.translationCredit,.translationAuthority{font-size:.76rem;color:#5e6a70;margin:.35rem 0}',
@@ -737,6 +762,7 @@
         '.translationBody pre{overflow:auto;padding:.45rem;border-radius:5px;background:rgba(255,255,255,.75)}',
         '.translationBody code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.9em}',
         '.translationBody ul,.translationBody ol{margin:.35rem 0;padding-inline-start:1.25rem}',
+        '.katex-display,.overlayMathBlock{overflow-x:auto;overflow-y:hidden;margin:.5rem 0}',
         'p{overflow-wrap:anywhere}',
       ].join(' '));
       const detail = makeElement('details');
@@ -761,7 +787,7 @@
         expectedOpen = null;
         userToggledTranslations.set(toggleKey, detail.open);
       });
-      shadow.append(style, detail);
+      shadow.append(katexLink, style, detail);
       mountTranslation(article, host, placement);
     }
 
@@ -845,6 +871,9 @@
       if (open && (localeChanged || !details.shadowRoot.childNodes.length || details.dataset.renderSig !== curRenderSig)) {
         details.dataset.renderSig = curRenderSig;
         const container = makeElement('div', '', 'calloutWrap');
+        const katexLink = makeElement('link');
+        katexLink.rel = 'stylesheet';
+        katexLink.href = katexStylesheetHref;
         const style = makeElement('style', [
           ':host{display:block}',
           '.calloutWrap{display:grid;gap:.48rem;font-family:inherit;color:#182024;font-size:.86rem;line-height:1.5}',
@@ -861,6 +890,7 @@
           '.calloutBody ul,.calloutBody ol{margin:.28rem 0;padding-inline-start:1.25rem}',
           '.calloutBody pre{overflow:auto;padding:.45rem;border-radius:5px;background:rgba(255,255,255,.7)}',
           '.calloutBody code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.9em}',
+          '.katex-display,.overlayMathBlock{overflow-x:auto;overflow-y:hidden;margin:.5rem 0}',
           '.calloutFoot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.45rem;padding-top:.35rem;border-top:1px solid color-mix(in srgb,var(--callout-border,#9fd4c5) 55%,transparent);font-size:.74rem;color:#5e6a70}',
           '.calloutNav{display:inline-flex;gap:.35rem;align-items:center}',
           '.calloutNavLink{display:inline-flex;align-items:center;padding:.18rem .5rem;border:1px solid var(--callout-border,#9fd4c5);border-radius:5px;background:#fff;color:var(--callout-ink,#0e5a4d);font-weight:600;text-decoration:none}',
@@ -922,7 +952,7 @@
         }
 
         container.append(topBar, list, foot);
-        details.shadowRoot.replaceChildren(style, container);
+        details.shadowRoot.replaceChildren(katexLink, style, container);
       } else if (!open && details.shadowRoot.childNodes.length) {
         details.shadowRoot.replaceChildren();
         delete details.dataset.renderSig;

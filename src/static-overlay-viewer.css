@@ -105,11 +105,15 @@
 .publisherOverlayPanel {
   padding: 0.7rem 0.75rem 1rem;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
   gap: 0.65rem;
 }
 
 .publisherPanelHeader {
   display: grid;
+  min-width: 0;
   gap: 0.18rem;
 }
 
@@ -148,6 +152,8 @@
 .publisherKindPills {
   display: flex;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
   gap: 0.32rem;
 }
 
@@ -434,6 +440,11 @@
     backdrop-filter: blur(6px);
   }
 
+  .event,
+  .eventHeader {
+    scroll-margin-top: 4.75rem;
+  }
+
   body[data-main-presentation='trajectory'] .publisherTrailBar {
     position: static;
   }
@@ -538,6 +549,34 @@
 .publisherStepBtn[aria-disabled='true'] {
   opacity: 0.45;
   pointer-events: none;
+}
+
+@media (max-width: 760px) {
+  .publisherTrailBar {
+    gap: 0.45rem;
+    padding: 0.48rem 0.6rem;
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  .publisherTrailBarInfo {
+    flex: 1 1 100%;
+    max-width: 100%;
+  }
+
+  .publisherTrailControls {
+    width: 100%;
+    max-width: 100%;
+    flex-wrap: wrap;
+    flex-shrink: 1;
+  }
+
+  .publisherStepBtn {
+    white-space: normal;
+    max-width: 100%;
+    text-align: center;
+    justify-content: center;
+  }
 }
 
 /* Inline event header badge */

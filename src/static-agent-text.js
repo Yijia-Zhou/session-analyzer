@@ -226,9 +226,9 @@ function sessionDirectory(sessions, sessionLinks) {
   return { roots: roots.length ? roots : sessions, directory };
 }
 
-function turningPointIndex(turningPoints, cases, sessionLinks) {
+function annotationGroups(entries, cases, sessionLinks) {
   const bySession = new Map();
-  for (const point of turningPoints) {
+  for (const point of entries) {
     const points = bySession.get(point.sessionId) || [];
     points.push(point);
     bySession.set(point.sessionId, points);
@@ -240,6 +240,11 @@ function turningPointIndex(turningPoints, cases, sessionLinks) {
     const assigned = new Set(cases.flatMap(({ sessionIds }) => sessionIds));
     grouped.push(['Other Sessions / 其他会话', [...sessionLinks.keys()].filter((id) => !assigned.has(id))]);
   }
+  return { grouped, bySession };
+}
+
+function turningPointIndex(turningPoints, cases, sessionLinks) {
+  const { grouped, bySession } = annotationGroups(turningPoints, cases, sessionLinks);
   const lines = ['## Turning points / 转折点', '',
     'These notes and translations are publisher additions. Machine translation names its model and date. Human review names the reviewer and date. The source transcript is authoritative.',
     '这些注释和译文由发布方附加。机器翻译标注模型及日期，人工审校标注审校人及日期。原始日志是权威版本。', ''];
@@ -258,7 +263,26 @@ function turningPointIndex(turningPoints, cases, sessionLinks) {
   return lines;
 }
 
-function renderLlms({ title, dataVersion, packageInfo, cases, sessions, project, projectPathRules, turningPoints }) {
+function otherTrailNodesIndex(otherAnnotations, cases, sessionLinks) {
+  const { grouped, bySession } = annotationGroups(otherAnnotations, cases, sessionLinks);
+  const lines = ['## Other trail nodes / 其他导览节点', '',
+    'Additional publisher annotations (`verification`, `dead-end`, `retraction`). The source transcript is authoritative.',
+    '其余发布方导览注释（`verification`、`dead-end`、`retraction`）。原始日志是权威版本。', ''];
+  for (const [title, sessionIds] of grouped) {
+    const points = sessionIds.flatMap((id) => bySession.get(id) || []);
+    if (!points.length) continue;
+    lines.push(`### ${inlineText(title)}`, '');
+    for (const { annotation, path, anchor, permalink } of points) {
+      const label = inlineText(annotation.title.en) + ' / ' + inlineText(annotation.title.zh);
+      const status = annotation.status === 'draft' ? ' (draft / 草稿)' : '';
+      lines.push(`- [${inlineText(annotation.kind)}] [${label}](${path}#${anchor})${status} · [Viewer / 查看器](${permalink})`);
+    }
+    lines.push('');
+  }
+  return lines;
+}
+
+function renderLlms({ title, dataVersion, packageInfo, cases, sessions, project, projectPathRules, turningPoints, otherAnnotations }) {
   const sessionLinks = new Map(sessions.map((session) => [session.sessionId, session]));
   const { roots, directory } = sessionDirectory(sessions, sessionLinks);
   const sessionLink = (session) => `[${inlineText(session.title || session.sessionId)}](${session.firstBlock})`
@@ -306,6 +330,7 @@ function renderLlms({ title, dataVersion, packageInfo, cases, sessions, project,
     lines.push(`- ${sessionLink(session)} (${codeSpan(session.sessionId)})`);
   }
   if (turningPoints) lines.push('', ...turningPointIndex(turningPoints, cases, sessionLinks));
+  if (otherAnnotations?.length) lines.push('', ...otherTrailNodesIndex(otherAnnotations, cases, sessionLinks));
   return `${lines.join('\n')}\n`;
 }
 
@@ -314,6 +339,7 @@ function createStaticAgentText({ writer, dataVersion, maxFileBytes, title, packa
   const sessions = [];
   const blocks = [];
   const turningPoints = publisherOverlay ? [] : null;
+  const otherAnnotations = publisherOverlay ? [] : null;
   const jsonSections = new Map();
   const statistics = { escapedControlCharacters: 0, eventsWithEscapedControlCharacters: 0, filesWithEscapedControlCharacters: 0 };
   const target = Math.min(TEXT_BLOCK_BYTES, maxFileBytes);
@@ -345,8 +371,9 @@ function createStaticAgentText({ writer, dataVersion, maxFileBytes, title, packa
         data: false, chunkTarget: target, unit,
       });
       countFileControls(block.reduce((count, record) => count + record.count, header.count));
-      if (turningPoints) for (const { points, anchor, permalink } of block) {
+      if (turningPoints) for (const { points, otherPoints, anchor, permalink } of block) {
         for (const annotation of points || []) turningPoints.push({ sessionId: session.id, annotation, path, anchor, permalink });
+        for (const annotation of otherPoints || []) otherAnnotations.push({ sessionId: session.id, annotation, path, anchor, permalink });
       }
       const { bytes, sha256: digest } = writer.entries.get(path.toLowerCase());
       blocks.push({ path, sessionId: session.id, eventCount: block.length, firstEventId: first?.id ?? null,
@@ -364,7 +391,8 @@ function createStaticAgentText({ writer, dataVersion, maxFileBytes, title, packa
       if (block.length && blockBytes + bytes + navigationBytes > target) await flush(true);
       if (escaped.count) statistics.eventsWithEscapedControlCharacters += 1;
       block.push({ id: event.id, anchor: rendered.anchor, permalink: rendered.permalink, ...escaped,
-        points: event.overlay?.annotations?.filter(({ kind }) => kind === 'turning-point') });
+        points: event.overlay?.annotations?.filter(({ kind }) => kind === 'turning-point'),
+        otherPoints: event.overlay?.annotations?.filter(({ kind }) => kind !== 'turning-point') });
       blockBytes += bytes;
     }
     await flush(false);
@@ -380,7 +408,8 @@ function createStaticAgentText({ writer, dataVersion, maxFileBytes, title, packa
     });
     const directory = [...sessions].sort((left, right) => compareText(left.title || left.sessionId, right.title || right.sessionId)
       || compareText(left.sessionId, right.sessionId));
-    const llms = escapeControlCharacters(renderLlms({ title, dataVersion, packageInfo, cases, sessions: directory, project, projectPathRules, turningPoints }));
+    const llms = escapeControlCharacters(renderLlms({ title, dataVersion, packageInfo, cases, sessions: directory, project,
+      projectPathRules, turningPoints, otherAnnotations }));
     await writer.write('llms.txt', llms.text, 'agentText', { data: false });
     countFileControls(llms.count);
     return { ...statistics, jsonSectionsByType: Object.fromEntries(jsonSections) };
