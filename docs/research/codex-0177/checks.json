@@ -1,0 +1,210 @@
+{
+  "node": "v24.18.1",
+  "baseline": "c45e0317da1e9bd37e26f941028cb629eef801ec",
+  "focused": {
+    "exit": 0,
+    "files": [
+      "test/cache-observation.test.js",
+      "test/code-mode-tools.test.js",
+      "test/codex-0155-0160-code-mode.test.js",
+      "test/codex-0155-0160-compaction.test.js",
+      "test/codex-0155-0160-extensions.test.js",
+      "test/codex-0155-0160-messages.test.js",
+      "test/codex-0155-0160-turn-items.test.js",
+      "test/codex-0162-compatibility.test.js",
+      "test/codex-0172-side-chat.test.js",
+      "test/codex-async-message.test.js",
+      "test/codex-attachments-integration.test.js",
+      "test/codex-attachments.test.js",
+      "test/codex-cache-observation.test.js",
+      "test/codex-code-mode-a.test.js",
+      "test/codex-code-mode-attempt-summary.test.js",
+      "test/codex-code-mode-declared.test.js",
+      "test/codex-code-mode-facts.test.js",
+      "test/codex-code-mode-presentation.test.js",
+      "test/codex-code-mode.test.js",
+      "test/codex-compaction.test.js",
+      "test/codex-configuration-detail.test.js",
+      "test/codex-configuration.test.js",
+      "test/codex-delivered-message.test.js",
+      "test/codex-durable-command.test.js",
+      "test/codex-dynamic-tool-catalog.test.js",
+      "test/codex-execution-inventory-detail.test.js",
+      "test/codex-external-input.test.js",
+      "test/codex-forks.test.js",
+      "test/codex-hydration.test.js",
+      "test/codex-indexed-materialization.test.js",
+      "test/codex-logical.test.js",
+      "test/codex-persisted-history.test.js",
+      "test/codex-record-capacity.test.js",
+      "test/codex-rollout-history.test.js",
+      "test/codex-rollout-snapshots.test.js",
+      "test/codex-rollout-storage.test.js",
+      "test/codex-search.test.js",
+      "test/codex-subagent-prefix.test.js",
+      "test/codex-turn-lineage-navigation.test.js",
+      "test/codex-turn-lineage.test.js",
+      "test/collaboration-navigation.test.js"
+    ],
+    "tests": 1187,
+    "suites": 0,
+    "pass": 1187,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "todo": 0,
+    "duration_ms": 39099.01
+  },
+  "chromium": {
+    "exit": 0,
+    "tests": 8,
+    "suites": 0,
+    "pass": 8,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "todo": 0,
+    "duration_ms": 30666.5749,
+    "obs": [
+      {
+        "name": "full",
+        "views": [
+          {
+            "view": "timeline",
+            "kind": "mcp_call",
+            "status": "failed",
+            "refs": 3,
+            "search": "terminal-evidence-177",
+            "hit": 1
+          },
+          {
+            "view": "trajectory",
+            "kind": "mcp_call",
+            "status": "failed",
+            "refs": 3,
+            "search": "terminal-evidence-177",
+            "hit": 1
+          }
+        ]
+      },
+      {
+        "name": "over",
+        "views": [
+          {
+            "view": "timeline",
+            "kind": "other_tool_call",
+            "status": "completed",
+            "refs": 2,
+            "search": "receipt-evidence-177",
+            "hit": 1
+          },
+          {
+            "view": "trajectory",
+            "kind": "other_tool_call",
+            "status": "completed",
+            "refs": 2,
+            "search": "receipt-evidence-177",
+            "hit": 1
+          }
+        ],
+        "protocolLookup": true
+      },
+      {
+        "name": "legacy",
+        "views": [
+          {
+            "view": "timeline",
+            "kind": "mcp_call",
+            "status": "success",
+            "refs": 3,
+            "search": "terminal-evidence-177",
+            "hit": 1
+          },
+          {
+            "view": "trajectory",
+            "kind": "mcp_call",
+            "status": "success",
+            "refs": 3,
+            "search": "terminal-evidence-177",
+            "hit": 1
+          }
+        ]
+      },
+      {
+        "name": "local",
+        "views": [
+          {
+            "view": "timeline",
+            "kind": "other_tool_call",
+            "status": "completed",
+            "refs": 2,
+            "search": "receipt-evidence-177",
+            "hit": 1
+          },
+          {
+            "view": "trajectory",
+            "kind": "other_tool_call",
+            "status": "completed",
+            "refs": 2,
+            "search": "receipt-evidence-177",
+            "hit": 1
+          }
+        ],
+        "protocolLookup": true
+      },
+      {
+        "name": "stop",
+        "views": [
+          {
+            "view": "timeline",
+            "kind": "other_tool_call",
+            "status": "completed",
+            "refs": 2,
+            "search": "helper",
+            "hit": 1
+          },
+          {
+            "view": "trajectory",
+            "kind": "other_tool_call",
+            "status": "completed",
+            "refs": 2,
+            "search": "helper",
+            "hit": 1
+          }
+        ],
+        "protocolLookup": true
+      },
+      {
+        "name": "v2",
+        "views": [
+          {
+            "view": "timeline",
+            "kind": "agent_coordination",
+            "status": "success",
+            "refs": 3,
+            "search": "helper",
+            "hit": 1
+          },
+          {
+            "view": "trajectory",
+            "kind": "agent_coordination",
+            "status": "success",
+            "refs": 3,
+            "search": "helper",
+            "hit": 1
+          }
+        ]
+      },
+      {
+        "name": "autoDouble",
+        "timeline": 2,
+        "trajectory": 2
+      },
+      {
+        "name": "stopNavigation",
+        "direct": 0,
+        "relationAndBack": true
+      }
+    ]
+  }
+}

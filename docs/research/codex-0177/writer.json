@@ -1,0 +1,6406 @@
+[
+  {
+    "v": "0.172.0",
+    "mode": "paginated",
+    "test": "mcp",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "mcp__audit",
+      "mcp__audit.echo",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 17,
+    "items": [
+      "UserMessage",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 0,
+    "agentVersion": "v2",
+    "outputCount": 17,
+    "control": [
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts"
+    ],
+    "original": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "errorOverhead": 86,
+    "scoped": 0,
+    "sizes": [
+      [
+        "arg0",
+        262143,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg1",
+        262144,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg2",
+        262145,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg3",
+        262143,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg4",
+        262144,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg5",
+        262145,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg6",
+        262143,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg7",
+        262144,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg8",
+        262145,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "err100",
+        17,
+        "failed",
+        0,
+        186,
+        false
+      ],
+      [
+        "err65449",
+        19,
+        "failed",
+        0,
+        65535,
+        false
+      ],
+      [
+        "err65450",
+        19,
+        "failed",
+        0,
+        65536,
+        false
+      ],
+      [
+        "err65451",
+        19,
+        "failed",
+        0,
+        65537,
+        false
+      ],
+      [
+        "err65537",
+        19,
+        "failed",
+        0,
+        65623,
+        false
+      ],
+      [
+        "result65535",
+        22,
+        "completed",
+        65535,
+        0,
+        false
+      ],
+      [
+        "result65536",
+        22,
+        "completed",
+        65536,
+        0,
+        false
+      ],
+      [
+        "result65537",
+        22,
+        "completed",
+        65536,
+        0,
+        false
+      ]
+    ],
+    "legacyEnds": 0,
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 17,
+        "parent": false,
+        "main": 19,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      }
+    ]
+  },
+  {
+    "v": "0.172.0",
+    "mode": "paginated",
+    "test": "mcpPlugin",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "mcp__939bb46a04c3__audit",
+      "mcp__939bb46a04c3__audit.echo",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 17,
+    "items": [
+      "UserMessage",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 0,
+    "agentVersion": "v2",
+    "outputCount": 17,
+    "control": [
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts"
+    ],
+    "original": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "errorOverhead": 86,
+    "scoped": 17,
+    "sizes": [
+      [
+        "arg0",
+        262143,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg1",
+        262144,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg2",
+        262145,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg3",
+        262143,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg4",
+        262144,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg5",
+        262145,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg6",
+        262143,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg7",
+        262144,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg8",
+        262145,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "err100",
+        17,
+        "failed",
+        0,
+        186,
+        false
+      ],
+      [
+        "err65449",
+        19,
+        "failed",
+        0,
+        65535,
+        false
+      ],
+      [
+        "err65450",
+        19,
+        "failed",
+        0,
+        65536,
+        false
+      ],
+      [
+        "err65451",
+        19,
+        "failed",
+        0,
+        65537,
+        false
+      ],
+      [
+        "err65537",
+        19,
+        "failed",
+        0,
+        65623,
+        false
+      ],
+      [
+        "result65535",
+        22,
+        "completed",
+        65535,
+        0,
+        false
+      ],
+      [
+        "result65536",
+        22,
+        "completed",
+        65536,
+        0,
+        false
+      ],
+      [
+        "result65537",
+        22,
+        "completed",
+        65536,
+        0,
+        false
+      ]
+    ],
+    "legacyEnds": 0,
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 17,
+        "parent": false,
+        "main": 19,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ]
+        ],
+        "failures": 14
+      }
+    ]
+  },
+  {
+    "v": "0.172.0",
+    "mode": "paginated",
+    "test": "dynamic",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "lookup",
+      "web_search"
+    ],
+    "dynamic": 1,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "DynamicToolCall",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 0,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "other_tool_call:failed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "other_tool_call",
+            "failed",
+            3
+          ]
+        ],
+        "failures": 1
+      }
+    ],
+    "schemaValues": [
+      "undefined"
+    ],
+    "typed": [
+      [
+        "failed",
+        false,
+        1,
+        [
+          "arguments",
+          "content_items",
+          "duration",
+          "id",
+          "status",
+          "success",
+          "tool",
+          "type"
+        ]
+      ]
+    ],
+    "recordKeys": [
+      [
+        "outputSchema",
+        []
+      ],
+      [
+        "output_schema",
+        []
+      ],
+      [
+        "structuredContent",
+        []
+      ],
+      [
+        "errorMessage",
+        []
+      ],
+      [
+        "executed_tool_calls",
+        []
+      ],
+      [
+        "tool_calls_complete",
+        []
+      ],
+      [
+        "fixture-structured",
+        []
+      ],
+      [
+        "fixture-failure",
+        [
+          "event_msg.item_completed",
+          "response_item.function_call_output"
+        ]
+      ],
+      [
+        "fixture-error",
+        []
+      ]
+    ]
+  },
+  {
+    "v": "0.172.0",
+    "mode": "paginated",
+    "test": "declineReview",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "declined": true,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 0,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "commandStatus": [],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "command:completed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "command",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      }
+    ]
+  },
+  {
+    "v": "0.172.0",
+    "mode": "paginated",
+    "test": "guardian",
+    "requests": 3,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 2,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "AgentMessage",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 0,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "guardian": {
+      "count": 0,
+      "incomplete": 0,
+      "parentMatch": 0,
+      "mirrors": 0,
+      "totals": [
+        28,
+        56,
+        28
+      ],
+      "counts": [
+        28,
+        56,
+        28
+      ]
+    },
+    "commandStatus": [],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "command:completed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "command",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      },
+      {
+        "samples": [
+          [
+            28,
+            28
+          ]
+        ],
+        "cache": 1,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": true,
+        "main": 2,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "assistant_message:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ]
+  },
+  {
+    "v": "0.172.0",
+    "mode": "paginated",
+    "test": "automation",
+    "requests": 1,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 0,
+    "items": [
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 0,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ]
+        ],
+        "cache": 1,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": false,
+        "main": 2,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "external_tool_input:",
+          "assistant_message:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ],
+    "sequence": [
+      "session_meta.",
+      "event_msg.task_started",
+      "response_item.message",
+      "response_item.message",
+      "response_item.message",
+      "response_item.message",
+      "world_state.",
+      "turn_context.",
+      "event_msg.thread_settings_applied",
+      "response_item.function_call_output",
+      "event_msg.item_completed",
+      "response_item.message",
+      "token_usage_record.",
+      "event_msg.token_count",
+      "event_msg.task_complete"
+    ],
+    "automation": [
+      {
+        "line": 10,
+        "type": "response_item",
+        "subtype": "function_call_output",
+        "fields": [
+          "type",
+          "id",
+          "name",
+          "namespace",
+          "output",
+          "internal_chat_message_metadata_passthrough"
+        ],
+        "hasStamp": true,
+        "sameIdentity": false,
+        "name": "automation_run",
+        "namespace": "agent",
+        "owner": "external_tool_input"
+      }
+    ],
+    "automationHits": [
+      1,
+      0,
+      1
+    ]
+  },
+  {
+    "v": "0.172.0",
+    "mode": "paginated",
+    "test": "compact",
+    "requests": 3,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 0,
+    "items": [
+      "UserMessage",
+      "AgentMessage",
+      "ContextCompaction",
+      "UserMessage",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 0,
+    "agentVersion": "v2",
+    "outputCount": 0,
+    "control": [],
+    "checkpoints": [
+      56
+    ],
+    "totals": [
+      28,
+      56,
+      84
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ],
+          [
+            1495,
+            56
+          ],
+          [
+            28,
+            84
+          ]
+        ],
+        "cache": 5,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": false,
+        "main": 6,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "assistant_message:",
+          "assistant_message:",
+          "compaction:",
+          "user_message:",
+          "assistant_message:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ]
+  },
+  {
+    "v": "0.172.0",
+    "mode": "paginated",
+    "test": "steer",
+    "requests": 4,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "lookup",
+      "web_search"
+    ],
+    "dynamic": 1,
+    "steerInRequest": [
+      false,
+      false,
+      false,
+      true
+    ],
+    "steered": true,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "DynamicToolCall",
+      "ContextCompaction",
+      "UserMessage",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 0,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            30003,
+            30003
+          ],
+          [
+            30003,
+            30003
+          ],
+          [
+            28,
+            30031
+          ],
+          [
+            1495,
+            30031
+          ],
+          [
+            28,
+            30059
+          ]
+        ],
+        "cache": 5,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 6,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "other_tool_call:failed",
+          "assistant_message:",
+          "compaction:",
+          "user_message:",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "other_tool_call",
+            "failed",
+            3
+          ]
+        ],
+        "failures": 1
+      }
+    ],
+    "steerRows": [
+      [
+        "response_item",
+        "message",
+        27
+      ],
+      [
+        "event_msg",
+        "item_completed",
+        28
+      ]
+    ],
+    "compactLines": [
+      21
+    ],
+    "steerHits": [
+      1,
+      0,
+      2
+    ]
+  },
+  {
+    "v": "0.172.0",
+    "mode": "legacy",
+    "test": "mcp",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "mcp__audit",
+      "mcp__audit.echo",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 17,
+    "items": [],
+    "modeRecorded": "legacy",
+    "client": 0,
+    "models": 0,
+    "agentVersion": "v2",
+    "outputCount": 17,
+    "control": [
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts"
+    ],
+    "original": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "scoped": 0,
+    "sizes": [],
+    "legacyEnds": 17,
+    "legacyFailures": 14,
+    "legacyKept": 3,
+    "legacyMaxError": 65623,
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 17,
+        "parent": false,
+        "main": 19,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            65,
+            null,
+            null
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ]
+        ],
+        "failures": 0
+      }
+    ]
+  },
+  {
+    "v": "0.172.0",
+    "mode": "legacy",
+    "test": "mcpPlugin",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "mcp__939bb46a04c3__audit",
+      "mcp__939bb46a04c3__audit.echo",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 17,
+    "items": [],
+    "modeRecorded": "legacy",
+    "client": 0,
+    "models": 0,
+    "agentVersion": "v2",
+    "outputCount": 17,
+    "control": [
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts"
+    ],
+    "original": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "scoped": 0,
+    "sizes": [],
+    "legacyEnds": 17,
+    "legacyFailures": 14,
+    "legacyKept": 3,
+    "legacyMaxError": 65623,
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 17,
+        "parent": false,
+        "main": 19,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            65,
+            null,
+            null
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ]
+        ],
+        "failures": 14
+      }
+    ]
+  },
+  {
+    "v": "0.172.0",
+    "mode": "legacy",
+    "test": "dynamic",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "lookup",
+      "web_search"
+    ],
+    "dynamic": 1,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [],
+    "modeRecorded": "legacy",
+    "client": 0,
+    "models": 0,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            16,
+            null,
+            null
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "other_tool_call:completed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      }
+    ],
+    "schemaValues": [
+      "undefined"
+    ],
+    "typed": [],
+    "recordKeys": [
+      [
+        "outputSchema",
+        []
+      ],
+      [
+        "output_schema",
+        []
+      ],
+      [
+        "structuredContent",
+        []
+      ],
+      [
+        "errorMessage",
+        []
+      ],
+      [
+        "executed_tool_calls",
+        []
+      ],
+      [
+        "tool_calls_complete",
+        []
+      ],
+      [
+        "fixture-structured",
+        []
+      ],
+      [
+        "fixture-failure",
+        [
+          "response_item.function_call_output"
+        ]
+      ],
+      [
+        "fixture-error",
+        []
+      ]
+    ]
+  },
+  {
+    "v": "0.172.0",
+    "mode": "legacy",
+    "test": "declineReview",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "declined": true,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [],
+    "modeRecorded": "legacy",
+    "client": 0,
+    "models": 0,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "commandStatus": [],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            16,
+            null,
+            null
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "command:completed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "command",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      }
+    ]
+  },
+  {
+    "v": "0.172.0",
+    "mode": "legacy",
+    "test": "guardian",
+    "requests": 3,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 2,
+    "callCount": 1,
+    "items": [
+      "AgentMessage"
+    ],
+    "modeRecorded": "legacy",
+    "client": 0,
+    "models": 0,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "guardian": {
+      "count": 0,
+      "incomplete": 0,
+      "parentMatch": 0,
+      "mirrors": 0,
+      "totals": [
+        28,
+        56,
+        28
+      ],
+      "counts": [
+        28,
+        56,
+        28
+      ]
+    },
+    "commandStatus": [],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            16,
+            null,
+            null
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "command:completed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "command",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      },
+      {
+        "samples": [
+          [
+            28,
+            28
+          ]
+        ],
+        "cache": 1,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": true,
+        "main": 2,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "assistant_message:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ]
+  },
+  {
+    "v": "0.172.0",
+    "mode": "legacy",
+    "test": "automation",
+    "requests": 1,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 0,
+    "items": [],
+    "modeRecorded": "legacy",
+    "client": 0,
+    "models": 0,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ]
+        ],
+        "cache": 1,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": false,
+        "main": 2,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            11,
+            null,
+            null
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "external_tool_input:",
+          "assistant_message:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ],
+    "sequence": [
+      "session_meta.",
+      "event_msg.task_started",
+      "response_item.message",
+      "response_item.message",
+      "response_item.message",
+      "response_item.message",
+      "world_state.",
+      "turn_context.",
+      "event_msg.thread_settings_applied",
+      "response_item.function_call_output",
+      "event_msg.agent_message",
+      "response_item.message",
+      "token_usage_record.",
+      "event_msg.token_count",
+      "event_msg.task_complete"
+    ],
+    "automation": [
+      {
+        "line": 10,
+        "type": "response_item",
+        "subtype": "function_call_output",
+        "fields": [
+          "type",
+          "id",
+          "name",
+          "namespace",
+          "output",
+          "internal_chat_message_metadata_passthrough"
+        ],
+        "hasStamp": true,
+        "sameIdentity": false,
+        "name": "automation_run",
+        "namespace": "agent",
+        "owner": "external_tool_input"
+      }
+    ],
+    "automationHits": [
+      1,
+      0,
+      1
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "mcp",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "mcp__audit",
+      "mcp__audit.echo",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 17,
+    "items": [
+      "UserMessage",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v2",
+    "outputCount": 17,
+    "control": [
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts"
+    ],
+    "original": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "errorOverhead": 86,
+    "scoped": 0,
+    "sizes": [
+      [
+        "arg0",
+        262143,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg1",
+        262144,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg2",
+        null,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg3",
+        262143,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg4",
+        262144,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg5",
+        null,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg6",
+        262143,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg7",
+        262144,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg8",
+        null,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "err100",
+        17,
+        "failed",
+        0,
+        186,
+        false
+      ],
+      [
+        "err65449",
+        19,
+        "failed",
+        0,
+        65535,
+        false
+      ],
+      [
+        "err65450",
+        19,
+        "failed",
+        0,
+        65536,
+        false
+      ],
+      [
+        "err65451",
+        19,
+        "failed",
+        0,
+        65536,
+        true
+      ],
+      [
+        "err65537",
+        19,
+        "failed",
+        0,
+        65536,
+        true
+      ],
+      [
+        "result65535",
+        22,
+        "completed",
+        65535,
+        0,
+        false
+      ],
+      [
+        "result65536",
+        22,
+        "completed",
+        65536,
+        0,
+        false
+      ],
+      [
+        "result65537",
+        22,
+        "completed",
+        65536,
+        0,
+        false
+      ]
+    ],
+    "legacyEnds": 0,
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 17,
+        "parent": false,
+        "main": 19,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "other_tool_call:completed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      }
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "mcpPlugin",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "mcp__939bb46a04c3__audit",
+      "mcp__939bb46a04c3__audit.echo",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 17,
+    "items": [
+      "UserMessage",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "McpToolCall",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v2",
+    "outputCount": 17,
+    "control": [
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts"
+    ],
+    "original": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "errorOverhead": 86,
+    "scoped": 17,
+    "sizes": [
+      [
+        "arg0",
+        262143,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg1",
+        262144,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg2",
+        null,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg3",
+        262143,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg4",
+        262144,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg5",
+        null,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg6",
+        262143,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg7",
+        262144,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "arg8",
+        null,
+        "failed",
+        72,
+        0,
+        false
+      ],
+      [
+        "err100",
+        17,
+        "failed",
+        0,
+        186,
+        false
+      ],
+      [
+        "err65449",
+        19,
+        "failed",
+        0,
+        65535,
+        false
+      ],
+      [
+        "err65450",
+        19,
+        "failed",
+        0,
+        65536,
+        false
+      ],
+      [
+        "err65451",
+        19,
+        "failed",
+        0,
+        65536,
+        true
+      ],
+      [
+        "err65537",
+        19,
+        "failed",
+        0,
+        65536,
+        true
+      ],
+      [
+        "result65535",
+        22,
+        "completed",
+        65535,
+        0,
+        false
+      ],
+      [
+        "result65536",
+        22,
+        "completed",
+        65536,
+        0,
+        false
+      ],
+      [
+        "result65537",
+        22,
+        "completed",
+        65536,
+        0,
+        false
+      ]
+    ],
+    "legacyEnds": 0,
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 17,
+        "parent": false,
+        "main": 19,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "other_tool_call:completed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "other_tool_call:completed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "other_tool_call:completed",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ]
+        ],
+        "failures": 11
+      }
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "dynamic",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "lookup",
+      "web_search"
+    ],
+    "dynamic": 1,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "DynamicToolCall",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "other_tool_call:failed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "other_tool_call",
+            "failed",
+            3
+          ]
+        ],
+        "failures": 1
+      }
+    ],
+    "schemaValues": [
+      "null"
+    ],
+    "typed": [
+      [
+        "failed",
+        false,
+        1,
+        [
+          "arguments",
+          "content_items",
+          "duration",
+          "id",
+          "status",
+          "success",
+          "tool",
+          "type"
+        ]
+      ]
+    ],
+    "recordKeys": [
+      [
+        "outputSchema",
+        [
+          "session_meta."
+        ]
+      ],
+      [
+        "output_schema",
+        []
+      ],
+      [
+        "structuredContent",
+        []
+      ],
+      [
+        "errorMessage",
+        []
+      ],
+      [
+        "executed_tool_calls",
+        []
+      ],
+      [
+        "tool_calls_complete",
+        []
+      ],
+      [
+        "fixture-structured",
+        []
+      ],
+      [
+        "fixture-failure",
+        [
+          "event_msg.item_completed",
+          "response_item.function_call_output"
+        ]
+      ],
+      [
+        "fixture-error",
+        []
+      ]
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "declineReview",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "declined": true,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "CommandExecution",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "commandStatus": [
+      "declined"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "command:declined",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "command",
+            "declined",
+            3
+          ]
+        ],
+        "failures": 0
+      }
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "guardian",
+    "requests": 3,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 2,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "AgentMessage",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 3,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "guardian": {
+      "count": 1,
+      "incomplete": 0,
+      "parentMatch": 1,
+      "mirrors": 1,
+      "totals": [
+        28,
+        56,
+        28
+      ],
+      "counts": [
+        28,
+        56,
+        28
+      ]
+    },
+    "commandStatus": [],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "command:completed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "command",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      },
+      {
+        "samples": [
+          [
+            28,
+            28
+          ]
+        ],
+        "cache": 1,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": true,
+        "main": 2,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "assistant_message:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "automation",
+    "requests": 1,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 0,
+    "items": [
+      "FunctionCallOutput",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 1,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ]
+        ],
+        "cache": 1,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "external_tool_input:",
+          "external_tool_input:",
+          "assistant_message:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ],
+    "sequence": [
+      "session_meta.",
+      "event_msg.task_started",
+      "response_item.message",
+      "response_item.message",
+      "response_item.message",
+      "response_item.message",
+      "world_state.",
+      "turn_context.",
+      "event_msg.thread_settings_applied",
+      "response_item.function_call_output",
+      "world_state.",
+      "event_msg.item_completed",
+      "event_msg.item_completed",
+      "response_item.message",
+      "token_usage_record.",
+      "event_msg.token_count",
+      "event_msg.task_complete"
+    ],
+    "automation": [
+      {
+        "line": 10,
+        "type": "response_item",
+        "subtype": "function_call_output",
+        "fields": [
+          "type",
+          "id",
+          "name",
+          "namespace",
+          "output",
+          "internal_chat_message_metadata_passthrough"
+        ],
+        "hasStamp": true,
+        "sameIdentity": false,
+        "name": "automation_run",
+        "namespace": "agent",
+        "owner": "external_tool_input"
+      },
+      {
+        "line": 12,
+        "type": "event_msg",
+        "subtype": "item_completed",
+        "fields": [
+          "type",
+          "thread_id",
+          "turn_id",
+          "item",
+          "started_at_ms",
+          "completed_at_ms"
+        ],
+        "item": "FunctionCallOutput",
+        "hasStamp": false,
+        "sameIdentity": false,
+        "name": "automation_run",
+        "namespace": "agent",
+        "owner": "external_tool_input"
+      }
+    ],
+    "automationHits": [
+      2,
+      0,
+      2
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "compact",
+    "requests": 3,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 0,
+    "items": [
+      "UserMessage",
+      "AgentMessage",
+      "ContextCompaction",
+      "UserMessage",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 3,
+    "agentVersion": "v2",
+    "outputCount": 0,
+    "control": [],
+    "checkpoints": [
+      56
+    ],
+    "totals": [
+      28,
+      56,
+      84
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ],
+          [
+            1118,
+            56
+          ],
+          [
+            28,
+            84
+          ]
+        ],
+        "cache": 5,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": false,
+        "main": 6,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "assistant_message:",
+          "assistant_message:",
+          "compaction:",
+          "user_message:",
+          "assistant_message:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "steer",
+    "requests": 3,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "lookup",
+      "web_search"
+    ],
+    "dynamic": 1,
+    "steerInRequest": [
+      false,
+      false,
+      true
+    ],
+    "steered": true,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "DynamicToolCall",
+      "ContextCompaction",
+      "UserMessage",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 3,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            30003,
+            30003
+          ],
+          [
+            30003,
+            30003
+          ],
+          [
+            28,
+            30031
+          ],
+          [
+            1118,
+            30031
+          ],
+          [
+            28,
+            30059
+          ]
+        ],
+        "cache": 5,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 6,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "other_tool_call:failed",
+          "assistant_message:",
+          "compaction:",
+          "user_message:",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "other_tool_call",
+            "failed",
+            3
+          ]
+        ],
+        "failures": 1
+      }
+    ],
+    "steerRows": [
+      [
+        "response_item",
+        "message",
+        27
+      ],
+      [
+        "event_msg",
+        "item_completed",
+        28
+      ]
+    ],
+    "compactLines": [
+      21
+    ],
+    "steerHits": [
+      1,
+      0,
+      2
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "codeError",
+    "requests": 2,
+    "features": [
+      "exec",
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "lookup",
+      "web_search"
+    ],
+    "dynamic": 1,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "DynamicToolCall",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "parts"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 2,
+        "parent": false,
+        "main": 4,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "code_mode_operation:",
+          "other_tool_call:failed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "code_mode_operation",
+            "",
+            2
+          ]
+        ],
+        "failures": 1
+      }
+    ],
+    "schemaValues": [
+      "object"
+    ],
+    "typed": [
+      [
+        "failed",
+        false,
+        1,
+        [
+          "arguments",
+          "content_items",
+          "duration",
+          "id",
+          "status",
+          "success",
+          "tool",
+          "type"
+        ]
+      ]
+    ],
+    "recordKeys": [
+      [
+        "outputSchema",
+        [
+          "session_meta."
+        ]
+      ],
+      [
+        "output_schema",
+        []
+      ],
+      [
+        "structuredContent",
+        []
+      ],
+      [
+        "errorMessage",
+        []
+      ],
+      [
+        "executed_tool_calls",
+        []
+      ],
+      [
+        "tool_calls_complete",
+        []
+      ],
+      [
+        "fixture-structured",
+        []
+      ],
+      [
+        "fixture-failure",
+        []
+      ],
+      [
+        "fixture-error",
+        [
+          "event_msg.item_completed",
+          "response_item.custom_tool_call_output"
+        ]
+      ]
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "v3",
+    "requests": 4,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "collaboration.stop_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 2,
+    "callCount": 2,
+    "items": [
+      "UserMessage",
+      "SubAgentActivity",
+      "SubAgentActivity",
+      "AgentMessage",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 3,
+    "agentVersion": "v3",
+    "outputCount": 2,
+    "control": [
+      "text",
+      "empty"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ],
+          [
+            28,
+            84
+          ]
+        ],
+        "cache": 3,
+        "guardianCache": 0,
+        "tools": 2,
+        "parent": false,
+        "main": 4,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "agent_coordination:success",
+          "other_tool_call:completed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "agent_coordination",
+            "success",
+            3
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      },
+      {
+        "samples": [
+          [
+            null,
+            null
+          ]
+        ],
+        "cache": 0,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": true,
+        "main": 2,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            11,
+            [
+              "input_text",
+              "encrypted_content"
+            ],
+            false
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "assistant_message:",
+          "abort:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ],
+    "work": 1,
+    "settled": 1,
+    "aborted": 1,
+    "agentCalls": [
+      "spawn_agent",
+      "stop_agent"
+    ],
+    "responses": [
+      [
+        "spawn",
+        "string"
+      ],
+      [
+        "stop",
+        "empty"
+      ]
+    ],
+    "messageRows": 1,
+    "activity": [
+      [
+        "spawn",
+        "started"
+      ],
+      [
+        "stop",
+        "interrupted"
+      ]
+    ],
+    "empty": 1,
+    "mail": [
+      true
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "automationRepeat",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 0,
+    "items": [
+      "FunctionCallOutput",
+      "AgentMessage",
+      "FunctionCallOutput",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": false,
+        "main": 5,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "external_tool_input:",
+          "external_tool_input:",
+          "assistant_message:",
+          "external_tool_input:",
+          "assistant_message:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ],
+    "sequence": [
+      "session_meta.",
+      "event_msg.task_started",
+      "response_item.message",
+      "response_item.message",
+      "response_item.message",
+      "response_item.message",
+      "world_state.",
+      "turn_context.",
+      "event_msg.thread_settings_applied",
+      "response_item.function_call_output",
+      "world_state.",
+      "event_msg.item_completed",
+      "event_msg.item_completed",
+      "response_item.message",
+      "token_usage_record.",
+      "event_msg.token_count",
+      "event_msg.task_complete",
+      "event_msg.task_started",
+      "turn_context.",
+      "event_msg.item_completed",
+      "event_msg.item_completed",
+      "response_item.message",
+      "token_usage_record.",
+      "event_msg.token_count",
+      "event_msg.task_complete"
+    ],
+    "automation": [
+      {
+        "line": 10,
+        "type": "response_item",
+        "subtype": "function_call_output",
+        "fields": [
+          "type",
+          "id",
+          "name",
+          "namespace",
+          "output",
+          "internal_chat_message_metadata_passthrough"
+        ],
+        "hasStamp": true,
+        "sameIdentity": false,
+        "name": "automation_run",
+        "namespace": "agent",
+        "owner": "external_tool_input"
+      },
+      {
+        "line": 12,
+        "type": "event_msg",
+        "subtype": "item_completed",
+        "fields": [
+          "type",
+          "thread_id",
+          "turn_id",
+          "item",
+          "started_at_ms",
+          "completed_at_ms"
+        ],
+        "item": "FunctionCallOutput",
+        "hasStamp": false,
+        "sameIdentity": false,
+        "name": "automation_run",
+        "namespace": "agent",
+        "owner": "external_tool_input"
+      },
+      {
+        "line": 20,
+        "type": "event_msg",
+        "subtype": "item_completed",
+        "fields": [
+          "type",
+          "thread_id",
+          "turn_id",
+          "item",
+          "started_at_ms",
+          "completed_at_ms"
+        ],
+        "item": "FunctionCallOutput",
+        "hasStamp": false,
+        "sameIdentity": false,
+        "name": "automation_run",
+        "namespace": "agent",
+        "owner": "external_tool_input"
+      }
+    ],
+    "automationHits": [
+      3,
+      0,
+      3
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "v2",
+    "requests": 4,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 2,
+    "callCount": 2,
+    "items": [
+      "UserMessage",
+      "SubAgentActivity",
+      "SubAgentActivity",
+      "AgentMessage",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 3,
+    "agentVersion": "v2",
+    "outputCount": 2,
+    "control": [
+      "text",
+      "text"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ],
+          [
+            28,
+            84
+          ]
+        ],
+        "cache": 3,
+        "guardianCache": 0,
+        "tools": 2,
+        "parent": false,
+        "main": 4,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "agent_coordination:success",
+          "agent_coordination:success",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "agent_coordination",
+            "success",
+            3
+          ],
+          [
+            "agent_coordination",
+            "success",
+            3
+          ]
+        ],
+        "failures": 0
+      },
+      {
+        "samples": [
+          [
+            null,
+            null
+          ]
+        ],
+        "cache": 0,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": true,
+        "main": 2,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            11,
+            [
+              "input_text",
+              "encrypted_content"
+            ],
+            false
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "assistant_message:",
+          "abort:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ],
+    "work": 1,
+    "settled": 1,
+    "aborted": 1,
+    "agentCalls": [
+      "spawn_agent",
+      "interrupt_agent"
+    ],
+    "responses": [
+      [
+        "spawn",
+        "string"
+      ],
+      [
+        "stop",
+        "string"
+      ]
+    ],
+    "messageRows": 1,
+    "activity": [
+      [
+        "spawn",
+        "started"
+      ],
+      [
+        "stop",
+        "interrupted"
+      ]
+    ],
+    "empty": 0,
+    "mail": [
+      true
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "v3fail",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "collaboration.stop_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v3",
+    "outputCount": 1,
+    "control": [
+      "notFound"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "other_tool_call:completed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      }
+    ],
+    "work": 0,
+    "settled": 1,
+    "aborted": 0,
+    "agentCalls": [
+      "stop_agent"
+    ],
+    "responses": [
+      [
+        "stop",
+        "string"
+      ]
+    ],
+    "messageRows": 0,
+    "activity": [],
+    "empty": 0,
+    "mail": []
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "v3close",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "collaboration.stop_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v3",
+    "outputCount": 1,
+    "control": [
+      "unsupported"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "agent_coordination:success",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "agent_coordination",
+            "success",
+            2
+          ]
+        ],
+        "failures": 0
+      }
+    ],
+    "work": 0,
+    "settled": 1,
+    "aborted": 0,
+    "agentCalls": [
+      "close_agent"
+    ],
+    "responses": [
+      [
+        "close",
+        "string"
+      ]
+    ],
+    "messageRows": 0,
+    "activity": [],
+    "empty": 0,
+    "mail": []
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "v2mail",
+    "requests": 4,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 2,
+    "callCount": 2,
+    "items": [
+      "UserMessage",
+      "SubAgentActivity",
+      "SubAgentActivity",
+      "SubAgentActivity",
+      "AgentMessage",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 4,
+    "agentVersion": "v2",
+    "outputCount": 2,
+    "control": [
+      "text",
+      "empty"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ],
+          [
+            28,
+            84
+          ]
+        ],
+        "cache": 3,
+        "guardianCache": 0,
+        "tools": 2,
+        "parent": false,
+        "main": 4,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            25,
+            [
+              "input_text"
+            ],
+            false
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "agent_coordination:success",
+          "agent_coordination:success",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "agent_coordination",
+            "success",
+            3
+          ],
+          [
+            "agent_coordination",
+            "success",
+            3
+          ]
+        ],
+        "failures": 0
+      },
+      {
+        "samples": [
+          [
+            28,
+            28
+          ]
+        ],
+        "cache": 1,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": true,
+        "main": 1,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            11,
+            [
+              "input_text",
+              "encrypted_content"
+            ],
+            false
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "assistant_message:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ],
+    "work": 1,
+    "settled": 2,
+    "aborted": 0,
+    "agentCalls": [
+      "spawn_agent",
+      "send_message"
+    ],
+    "responses": [
+      [
+        "spawn",
+        "string"
+      ],
+      [
+        "wake",
+        "empty"
+      ]
+    ],
+    "messageRows": 2,
+    "activity": [
+      [
+        "spawn",
+        "started"
+      ],
+      [
+        "auto",
+        "completed"
+      ],
+      [
+        "wake",
+        "interacted"
+      ]
+    ],
+    "empty": 1,
+    "mail": [
+      false,
+      true
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "v3mail",
+    "requests": 6,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "collaboration.stop_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 2,
+    "callCount": 4,
+    "items": [
+      "UserMessage",
+      "SubAgentActivity",
+      "SubAgentActivity",
+      "SubAgentActivity",
+      "SubAgentActivity",
+      "AgentMessage",
+      "AgentMessage",
+      "SubAgentActivity"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 6,
+    "agentVersion": "v3",
+    "outputCount": 4,
+    "control": [
+      "text",
+      "empty",
+      "empty",
+      "empty"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ],
+          [
+            28,
+            84
+          ]
+        ],
+        "cache": 3,
+        "guardianCache": 0,
+        "tools": 2,
+        "parent": false,
+        "main": 4,
+        "reportSource": [
+          [
+            "response_item",
+            "agent_message",
+            31
+          ]
+        ],
+        "mailShapes": [
+          [
+            31,
+            [
+              "input_text",
+              "encrypted_content"
+            ],
+            false
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "agent_coordination:success",
+          "agent_coordination:success",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "agent_coordination",
+            "success",
+            3
+          ],
+          [
+            "agent_coordination",
+            "success",
+            3
+          ]
+        ],
+        "failures": 0
+      },
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ],
+          [
+            28,
+            84
+          ]
+        ],
+        "cache": 3,
+        "guardianCache": 0,
+        "tools": 2,
+        "parent": true,
+        "main": 3,
+        "reportSource": [
+          [
+            "response_item",
+            "function_call",
+            21
+          ]
+        ],
+        "mailShapes": [
+          [
+            11,
+            [
+              "input_text",
+              "encrypted_content"
+            ],
+            false
+          ],
+          [
+            20,
+            [
+              "input_text",
+              "encrypted_content"
+            ],
+            false
+          ]
+        ],
+        "reportRaw": 1,
+        "reportMain": 1,
+        "reportProtocol": 0,
+        "types": [
+          "assistant_message:",
+          "agent_coordination:success",
+          "other_tool_call:completed"
+        ],
+        "owners": [
+          [
+            "agent_coordination",
+            "success",
+            3
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      }
+    ],
+    "work": 3,
+    "settled": 3,
+    "aborted": 0,
+    "agentCalls": [
+      "spawn_agent",
+      "send_message",
+      "send_message",
+      "stop_agent"
+    ],
+    "responses": [
+      [
+        "spawn",
+        "string"
+      ],
+      [
+        "wake",
+        "empty"
+      ],
+      [
+        "report",
+        "empty"
+      ],
+      [
+        "self",
+        "empty"
+      ]
+    ],
+    "messageRows": 3,
+    "activity": [
+      [
+        "spawn",
+        "started"
+      ],
+      [
+        "auto",
+        "completed"
+      ],
+      [
+        "wake",
+        "interacted"
+      ],
+      [
+        "auto",
+        "completed"
+      ],
+      [
+        "report",
+        "interacted"
+      ]
+    ],
+    "empty": 3,
+    "mail": [
+      false,
+      true,
+      true
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "v3settings",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "collaboration.stop_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v3",
+    "outputCount": 1,
+    "control": [
+      "disabled"
+    ],
+    "settings": [
+      []
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "agent_coordination:success",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "agent_coordination",
+            "success",
+            2
+          ]
+        ],
+        "failures": 0
+      }
+    ],
+    "work": 0,
+    "settled": 1,
+    "aborted": 0,
+    "agentCalls": [
+      "spawn_agent"
+    ],
+    "responses": [
+      [
+        "spawn",
+        "string"
+      ]
+    ],
+    "messageRows": 0,
+    "activity": [],
+    "empty": 0,
+    "mail": []
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "v3settingsOn",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "collaboration.stop_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v3",
+    "outputCount": 1,
+    "control": [
+      "tierUnavailable"
+    ],
+    "settings": [
+      []
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "agent_coordination:success",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "agent_coordination",
+            "success",
+            2
+          ]
+        ],
+        "failures": 0
+      }
+    ],
+    "work": 0,
+    "settled": 1,
+    "aborted": 0,
+    "agentCalls": [
+      "spawn_agent"
+    ],
+    "responses": [
+      [
+        "spawn",
+        "string"
+      ]
+    ],
+    "messageRows": 0,
+    "activity": [],
+    "empty": 0,
+    "mail": []
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "v3settingsOk",
+    "requests": 3,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "collaboration.stop_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 2,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "SubAgentActivity",
+      "AgentMessage",
+      "SubAgentActivity",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 3,
+    "agentVersion": "v3",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "settings": [
+      [],
+      [
+        "spawn_environment_ids",
+        "spawn_service_tier_override",
+        "service_tier"
+      ],
+      [
+        "spawn_environment_ids",
+        "spawn_service_tier_override",
+        "service_tier"
+      ]
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "agent_coordination:success",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "agent_coordination",
+            "success",
+            3
+          ]
+        ],
+        "failures": 0
+      },
+      {
+        "samples": [
+          [
+            28,
+            28
+          ]
+        ],
+        "cache": 1,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": true,
+        "main": 1,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            12,
+            [
+              "input_text",
+              "encrypted_content"
+            ],
+            false
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "assistant_message:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ],
+    "work": 1,
+    "settled": 2,
+    "aborted": 0,
+    "agentCalls": [
+      "spawn_agent"
+    ],
+    "responses": [
+      [
+        "spawn",
+        "string"
+      ]
+    ],
+    "messageRows": 1,
+    "activity": [
+      [
+        "spawn",
+        "started"
+      ],
+      [
+        "auto",
+        "completed"
+      ]
+    ],
+    "empty": 0,
+    "mail": [
+      true
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "code",
+    "requests": 2,
+    "features": [
+      "exec",
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "lookup",
+      "web_search"
+    ],
+    "dynamic": 1,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "DynamicToolCall",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "parts"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 2,
+        "parent": false,
+        "main": 4,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "code_mode_operation:",
+          "other_tool_call:success",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "code_mode_operation",
+            "",
+            2
+          ]
+        ],
+        "failures": 0
+      }
+    ],
+    "schemaValues": [
+      "object"
+    ],
+    "typed": [
+      [
+        "completed",
+        true,
+        1,
+        [
+          "arguments",
+          "content_items",
+          "duration",
+          "id",
+          "status",
+          "success",
+          "tool",
+          "type"
+        ]
+      ]
+    ],
+    "recordKeys": [
+      [
+        "outputSchema",
+        [
+          "session_meta."
+        ]
+      ],
+      [
+        "output_schema",
+        []
+      ],
+      [
+        "structuredContent",
+        [
+          "response_item.custom_tool_call_output"
+        ]
+      ],
+      [
+        "errorMessage",
+        []
+      ],
+      [
+        "executed_tool_calls",
+        []
+      ],
+      [
+        "tool_calls_complete",
+        []
+      ],
+      [
+        "fixture-structured",
+        [
+          "event_msg.item_completed",
+          "response_item.custom_tool_call_output"
+        ]
+      ],
+      [
+        "fixture-failure",
+        []
+      ],
+      [
+        "fixture-error",
+        []
+      ]
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "codeSilent",
+    "requests": 2,
+    "features": [
+      "exec",
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "lookup",
+      "web_search"
+    ],
+    "dynamic": 1,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "DynamicToolCall",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 2,
+        "parent": false,
+        "main": 4,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "code_mode_operation:",
+          "other_tool_call:success",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "code_mode_operation",
+            "",
+            2
+          ]
+        ],
+        "failures": 0
+      }
+    ],
+    "schemaValues": [
+      "object"
+    ],
+    "typed": [
+      [
+        "completed",
+        true,
+        1,
+        [
+          "arguments",
+          "content_items",
+          "duration",
+          "id",
+          "status",
+          "success",
+          "tool",
+          "type"
+        ]
+      ]
+    ],
+    "recordKeys": [
+      [
+        "outputSchema",
+        [
+          "session_meta."
+        ]
+      ],
+      [
+        "output_schema",
+        []
+      ],
+      [
+        "structuredContent",
+        []
+      ],
+      [
+        "errorMessage",
+        []
+      ],
+      [
+        "executed_tool_calls",
+        []
+      ],
+      [
+        "tool_calls_complete",
+        []
+      ],
+      [
+        "fixture-structured",
+        [
+          "event_msg.item_completed"
+        ]
+      ],
+      [
+        "fixture-failure",
+        []
+      ],
+      [
+        "fixture-error",
+        []
+      ]
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "codeWait",
+    "requests": 3,
+    "features": [
+      "exec",
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "lookup",
+      "web_search"
+    ],
+    "dynamic": 1,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 2,
+    "items": [
+      "UserMessage",
+      "DynamicToolCall",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 3,
+    "agentVersion": "v2",
+    "outputCount": 2,
+    "control": [
+      "text",
+      "parts"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ],
+          [
+            28,
+            84
+          ]
+        ],
+        "cache": 3,
+        "guardianCache": 0,
+        "tools": 2,
+        "parent": false,
+        "main": 4,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "code_mode_operation:",
+          "other_tool_call:success",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "code_mode_operation",
+            "",
+            4
+          ]
+        ],
+        "failures": 0
+      }
+    ],
+    "schemaValues": [
+      "object"
+    ],
+    "typed": [
+      [
+        "completed",
+        true,
+        1,
+        [
+          "arguments",
+          "content_items",
+          "duration",
+          "id",
+          "status",
+          "success",
+          "tool",
+          "type"
+        ]
+      ]
+    ],
+    "recordKeys": [
+      [
+        "outputSchema",
+        [
+          "session_meta."
+        ]
+      ],
+      [
+        "output_schema",
+        []
+      ],
+      [
+        "structuredContent",
+        [
+          "response_item.function_call_output"
+        ]
+      ],
+      [
+        "errorMessage",
+        []
+      ],
+      [
+        "executed_tool_calls",
+        []
+      ],
+      [
+        "tool_calls_complete",
+        []
+      ],
+      [
+        "fixture-structured",
+        [
+          "event_msg.item_completed",
+          "response_item.function_call_output"
+        ]
+      ],
+      [
+        "fixture-failure",
+        []
+      ],
+      [
+        "fixture-error",
+        []
+      ]
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "decline",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "policyRejected"
+    ],
+    "commandStatus": [],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "command:completed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "command",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      }
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "paginated",
+    "test": "guardianIncomplete",
+    "requests": 3,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 2,
+    "callCount": 1,
+    "items": [
+      "UserMessage",
+      "AgentMessage",
+      "AgentMessage"
+    ],
+    "modeRecorded": "paginated",
+    "client": 0,
+    "models": 3,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "guardian": {
+      "count": 1,
+      "incomplete": 1,
+      "parentMatch": 1,
+      "mirrors": 1,
+      "totals": [
+        28,
+        56,
+        28
+      ],
+      "counts": [
+        28,
+        56,
+        28
+      ]
+    },
+    "commandStatus": [],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "command:completed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "command",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      },
+      {
+        "samples": [
+          [
+            0,
+            28
+          ]
+        ],
+        "cache": 1,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": true,
+        "main": 2,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "assistant_message:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "legacy",
+    "test": "mcp",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "mcp__audit",
+      "mcp__audit.echo",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 17,
+    "items": [],
+    "modeRecorded": "legacy",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v2",
+    "outputCount": 17,
+    "control": [
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts"
+    ],
+    "original": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "scoped": 0,
+    "sizes": [],
+    "legacyEnds": 17,
+    "legacyFailures": 14,
+    "legacyKept": 3,
+    "legacyMaxError": 65623,
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 17,
+        "parent": false,
+        "main": 19,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            65,
+            null,
+            null
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ]
+        ],
+        "failures": 0
+      }
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "legacy",
+    "test": "mcpPlugin",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "mcp__939bb46a04c3__audit",
+      "mcp__939bb46a04c3__audit.echo",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 17,
+    "items": [],
+    "modeRecorded": "legacy",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v2",
+    "outputCount": 17,
+    "control": [
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts",
+      "parts"
+    ],
+    "original": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "scoped": 0,
+    "sizes": [],
+    "legacyEnds": 17,
+    "legacyFailures": 14,
+    "legacyKept": 3,
+    "legacyMaxError": 65623,
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 17,
+        "parent": false,
+        "main": 19,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            65,
+            null,
+            null
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:success",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "mcp_call:failed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "success",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ],
+          [
+            "mcp_call",
+            "failed",
+            3
+          ]
+        ],
+        "failures": 14
+      }
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "legacy",
+    "test": "dynamic",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "lookup",
+      "web_search"
+    ],
+    "dynamic": 1,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [],
+    "modeRecorded": "legacy",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            16,
+            null,
+            null
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "other_tool_call:completed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      }
+    ],
+    "schemaValues": [
+      "null"
+    ],
+    "typed": [],
+    "recordKeys": [
+      [
+        "outputSchema",
+        [
+          "session_meta."
+        ]
+      ],
+      [
+        "output_schema",
+        []
+      ],
+      [
+        "structuredContent",
+        []
+      ],
+      [
+        "errorMessage",
+        []
+      ],
+      [
+        "executed_tool_calls",
+        []
+      ],
+      [
+        "tool_calls_complete",
+        []
+      ],
+      [
+        "fixture-structured",
+        []
+      ],
+      [
+        "fixture-failure",
+        [
+          "response_item.function_call_output"
+        ]
+      ],
+      [
+        "fixture-error",
+        []
+      ]
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "legacy",
+    "test": "declineReview",
+    "requests": 2,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "declined": true,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [],
+    "modeRecorded": "legacy",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "commandStatus": [],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            16,
+            null,
+            null
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "command:completed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "command",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      }
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "legacy",
+    "test": "guardian",
+    "requests": 3,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 2,
+    "callCount": 1,
+    "items": [
+      "AgentMessage"
+    ],
+    "modeRecorded": "legacy",
+    "client": 0,
+    "models": 3,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "guardian": {
+      "count": 1,
+      "incomplete": 0,
+      "parentMatch": 1,
+      "mirrors": 1,
+      "totals": [
+        28,
+        56,
+        28
+      ],
+      "counts": [
+        28,
+        56,
+        28
+      ]
+    },
+    "commandStatus": [],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            17,
+            null,
+            null
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "command:completed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "command",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      },
+      {
+        "samples": [
+          [
+            28,
+            28
+          ]
+        ],
+        "cache": 1,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": true,
+        "main": 2,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "assistant_message:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "legacy",
+    "test": "automation",
+    "requests": 1,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 0,
+    "items": [
+      "FunctionCallOutput"
+    ],
+    "modeRecorded": "legacy",
+    "client": 0,
+    "models": 1,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "text"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ]
+        ],
+        "cache": 1,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            13,
+            null,
+            null
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "external_tool_input:",
+          "external_tool_input:",
+          "assistant_message:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ],
+    "sequence": [
+      "session_meta.",
+      "event_msg.task_started",
+      "response_item.message",
+      "response_item.message",
+      "response_item.message",
+      "response_item.message",
+      "world_state.",
+      "turn_context.",
+      "event_msg.thread_settings_applied",
+      "response_item.function_call_output",
+      "world_state.",
+      "event_msg.item_completed",
+      "event_msg.agent_message",
+      "response_item.message",
+      "token_usage_record.",
+      "event_msg.token_count",
+      "event_msg.task_complete"
+    ],
+    "automation": [
+      {
+        "line": 10,
+        "type": "response_item",
+        "subtype": "function_call_output",
+        "fields": [
+          "type",
+          "id",
+          "name",
+          "namespace",
+          "output",
+          "internal_chat_message_metadata_passthrough"
+        ],
+        "hasStamp": true,
+        "sameIdentity": false,
+        "name": "automation_run",
+        "namespace": "agent",
+        "owner": "external_tool_input"
+      },
+      {
+        "line": 12,
+        "type": "event_msg",
+        "subtype": "item_completed",
+        "fields": [
+          "type",
+          "thread_id",
+          "turn_id",
+          "item",
+          "started_at_ms",
+          "completed_at_ms"
+        ],
+        "item": "FunctionCallOutput",
+        "hasStamp": false,
+        "sameIdentity": false,
+        "name": "automation_run",
+        "namespace": "agent",
+        "owner": "external_tool_input"
+      }
+    ],
+    "automationHits": [
+      2,
+      0,
+      2
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "legacy",
+    "test": "codeError",
+    "requests": 2,
+    "features": [
+      "exec",
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "lookup",
+      "web_search"
+    ],
+    "dynamic": 1,
+    "turn": "completed",
+    "files": 1,
+    "callCount": 1,
+    "items": [],
+    "modeRecorded": "legacy",
+    "client": 0,
+    "models": 2,
+    "agentVersion": "v2",
+    "outputCount": 1,
+    "control": [
+      "parts"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ]
+        ],
+        "cache": 2,
+        "guardianCache": 0,
+        "tools": 1,
+        "parent": false,
+        "main": 3,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            16,
+            null,
+            null
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "code_mode_operation:",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "code_mode_operation",
+            "",
+            2
+          ]
+        ],
+        "failures": 0
+      }
+    ],
+    "schemaValues": [
+      "object"
+    ],
+    "typed": [],
+    "recordKeys": [
+      [
+        "outputSchema",
+        [
+          "session_meta."
+        ]
+      ],
+      [
+        "output_schema",
+        []
+      ],
+      [
+        "structuredContent",
+        []
+      ],
+      [
+        "errorMessage",
+        []
+      ],
+      [
+        "executed_tool_calls",
+        []
+      ],
+      [
+        "tool_calls_complete",
+        []
+      ],
+      [
+        "fixture-structured",
+        []
+      ],
+      [
+        "fixture-failure",
+        []
+      ],
+      [
+        "fixture-error",
+        [
+          "response_item.custom_tool_call_output"
+        ]
+      ]
+    ]
+  },
+  {
+    "v": "0.177.4",
+    "mode": "legacy",
+    "test": "v3",
+    "requests": 3,
+    "features": [
+      "collaboration.send_message",
+      "collaboration.spawn_agent",
+      "collaboration.stop_agent",
+      "web_search"
+    ],
+    "dynamic": 0,
+    "turn": "completed",
+    "files": 2,
+    "callCount": 2,
+    "items": [],
+    "modeRecorded": "legacy",
+    "client": 0,
+    "models": 3,
+    "agentVersion": "v3",
+    "outputCount": 2,
+    "control": [
+      "text",
+      "empty"
+    ],
+    "analyzer": [
+      {
+        "samples": [
+          [
+            28,
+            28
+          ],
+          [
+            28,
+            56
+          ],
+          [
+            28,
+            84
+          ]
+        ],
+        "cache": 3,
+        "guardianCache": 0,
+        "tools": 2,
+        "parent": false,
+        "main": 4,
+        "reportSource": [],
+        "mailShapes": [
+          [
+            23,
+            null,
+            null
+          ]
+        ],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "user_message:",
+          "agent_coordination:success",
+          "other_tool_call:completed",
+          "assistant_message:"
+        ],
+        "owners": [
+          [
+            "agent_coordination",
+            "success",
+            3
+          ],
+          [
+            "other_tool_call",
+            "completed",
+            2
+          ]
+        ],
+        "failures": 0
+      },
+      {
+        "samples": [],
+        "cache": 0,
+        "guardianCache": 0,
+        "tools": 0,
+        "parent": true,
+        "main": 1,
+        "reportSource": [],
+        "mailShapes": [],
+        "reportRaw": 0,
+        "reportMain": 0,
+        "reportProtocol": 0,
+        "types": [
+          "abort:"
+        ],
+        "owners": [],
+        "failures": 0
+      }
+    ],
+    "work": 0,
+    "settled": 1,
+    "aborted": 1,
+    "agentCalls": [
+      "spawn_agent",
+      "stop_agent"
+    ],
+    "responses": [
+      [
+        "spawn",
+        "string"
+      ],
+      [
+        "stop",
+        "empty"
+      ]
+    ],
+    "messageRows": 0,
+    "activity": [],
+    "empty": 1,
+    "mail": []
+  }
+]
