@@ -221,6 +221,67 @@ test('MCP duplicate outputs and conflicting call ID aliases cannot attest a spli
   }, 1);
 });
 
+test('MCP strict completion call aliases must agree with the typed item ID', t => {
+  for (const change of [
+    { call_id: 'one', callId: 'other' },
+    { call_id: 'other', callId: 'one' },
+    { callId: 'other' },
+    { call_id: 'other', callId: 'other' },
+  ]) checkMcp(t, r => Object.assign(r[3].payload, change));
+  checkMcp(t, r => { r[3].payload.item.call_id = 'other'; });
+});
+
+test('MCP strict receipt turn aliases must agree with the recorded turn', t => {
+  for (const change of [
+    (p, turn) => { p.turn_id = turn; p.turnId = 'other'; },
+    p => { p.turnId = 'other'; },
+    (p, turn) => { p.internal_chat_message_metadata_passthrough = { turn_id: turn, turnId: 'other' }; },
+    (p, turn) => { p.turnId = turn; p.turn_id = 'other'; },
+  ]) checkMcp(t, r => change(r[4].payload, r[3].payload.turn_id));
+});
+
+test('MCP strict turn checks reject non-string IDs before reader normalization', t => {
+  for (const value of [42, false, [], {}]) {
+    checkMcp(t, r => { r[4].payload.turn_id = value; });
+    checkMcp(t, r => { r[4].payload.turnId = value; });
+  }
+  checkMcp(t, r => { r[2].payload.turn_id = 0; });
+  checkMcp(t, r => { r[3].payload.turnId = 42; });
+});
+
+test('MCP strict turn aliases cannot contradict or replace required evidence', t => {
+  checkMcp(t, r => { r[3].payload.turnId = 'other'; });
+  checkMcp(t, r => { r[3].payload.item.turn_id = 'other'; });
+  checkMcp(t, r => { r[2].payload.internal_chat_message_metadata_passthrough.turnId = 'other'; });
+  checkMcp(t, r => { r[2].payload.turnId = 'other'; });
+  for (const i of [2, 3]) checkMcp(t, r => {
+    const stamp = i === 2 ? r[i].payload.internal_chat_message_metadata_passthrough : r[i].payload;
+    stamp.turnId = stamp.turn_id;
+    delete stamp.turn_id;
+  });
+});
+
+test('MCP strict checks preserve native, absent and agreeing optional identities', t => {
+  checkMcp(t, () => {}, 1);
+  checkMcp(t, r => {
+    r[4].payload.internal_chat_message_metadata_passthrough = { turn_id: '' };
+  }, 1);
+  checkMcp(t, r => {
+    const { turn_id, item } = r[3].payload;
+    for (const p of [r[2].payload, r[3].payload, item, r[4].payload]) {
+      Object.assign(p, { call_id: item.id, callId: item.id, turn_id, turnId: turn_id });
+    }
+    r[2].payload.id = 'request-wire-id';
+    r[4].payload.id = 'receipt-wire-id';
+    for (const i of [2, 4]) r[i].payload.internal_chat_message_metadata_passthrough = { turn_id, turnId: turn_id };
+  }, 1);
+  checkMcp(t, r => {
+    r[3].payload.callId = r[3].payload.item.id;
+    r[4].payload.turnId = r[3].payload.turn_id;
+    r[4].payload.internal_chat_message_metadata_passthrough = { turn_id: null };
+  }, 1);
+});
+
 test('MCP environment aliases agree on scope and both require the registered digest', t => {
   for (const keys of [['environment_id'], ['environmentId'], ['environmentId', 'environment_id']]) {
     for (const registered of [false, true]) {

@@ -14,9 +14,19 @@ function referencesCall(row,id){
   const p=row.parsed.payload;
   return row.callId===id||p.call_id===id||p.callId===id;
 }
-function unambiguousCall(row,id){
+function compatibleTurn(value,turnId){
+  // An empty optional stamp means absent in both the writer and reader.
+  return value==null||value===''||value===turnId;
+}
+// The reader selects one spelling and drops non-string turn IDs. Compare
+// recorded values too. Optional aliases can veto, never supply, an identity.
+// Response item IDs are independent of the call ID on a typed MCP item.
+function compatibleMcpStamps(row,id,turnId,item){
   const p=row.parsed.payload;
-  return row.callId===id&&(p.call_id==null||p.call_id===id)&&(p.callId==null||p.callId===id);
+  return [p,item].every(part=>(part?.call_id==null||part.call_id===id)
+      &&(part?.callId==null||part.callId===id))
+    &&[p,item,p.internal_chat_message_metadata_passthrough].every(part=>
+      compatibleTurn(part?.turn_id,turnId)&&compatibleTurn(part?.turnId,turnId));
 }
 module.exports=async function witness(home,files,unchanged){
   const cwd=path.resolve(process.env.AUDIT_READER||'tmp/a177');
@@ -126,16 +136,19 @@ module.exports=async function witness(home,files,unchanged){
             const suffix=p.name===it.tool && (p.namespace===match+'__'||p.namespace==='mcp__'+match+'__');
             bump(o,reg?'exact':flat?'flat':suffix?'suffix':p.name===it.tool?'differentNamespace':'differentName');
             if(it.status==='failed')bump(o,'typedFailed');
-            if((reg||flat||suffix)&&c.argumentsMatch&&unambiguousCall(request,it.id)&&request.recordType==='response_item'
+            if((reg||flat||suffix)&&c.argumentsMatch&&request.callId===it.id&&request.recordType==='response_item'
                 &&request.payloadType==='function_call'&&raw.recordType==='event_msg'){
               const out=s.rawEvents.filter(r=>r.payloadType==='function_call_output'&&referencesCall(r,it.id));
               const turnId=raw.parsed.payload.turn_id;
               epochs??=turnBoundaryEpochs(s.rawEvents);
-              const sameTurn=typeof turnId==='string'&&turnId.trim().length>0
+              const sameCallAndTurn=nonblank(turnId)
                 &&turnId===p.internal_chat_message_metadata_passthrough?.turn_id
-                &&followsToolRequest(request,raw,epochs)&&out.length===1
-                &&unambiguousCall(out[0],it.id)&&followsToolRequest(request,out[0],epochs);
-              if(sameTurn&&matchesToolOutput(request,out[0])&&raw.parsed.payload.thread_id===d.id
+                &&out.length===1&&out[0].callId===it.id
+                &&compatibleMcpStamps(request,it.id,turnId)
+                &&compatibleMcpStamps(raw,it.id,turnId,it)
+                &&compatibleMcpStamps(out[0],it.id,turnId)
+                &&followsToolRequest(request,raw,epochs)&&followsToolRequest(request,out[0],epochs);
+              if(sameCallAndTurn&&matchesToolOutput(request,out[0])&&raw.parsed.payload.thread_id===d.id
                   &&compatibleThread(raw.parsed,d.id,it)&&compatibleThread(request.parsed,d.id)
                   &&compatibleThread(out[0].parsed,d.id)){
                 bump(o,'corroborated');
