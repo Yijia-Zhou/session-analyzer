@@ -286,6 +286,24 @@ test('publisher overlay adds localized annotations, translated messages and opti
   await trailBar.locator('a.publisherStepBtn').first().click();
   await trailBar.getByText('1 / 4', { exact: true }).waitFor();
 
+  await panel.getByRole('link', { name: 'Synthetic retraction' }).click();
+  const retractionId = fixture.events[1].assistant_message.eventId;
+  await waitForSelectedEvent(page, retractionId);
+  const retractionArticle = page.locator('#timeline article[data-event-id="' + retractionId + '"]');
+  const retractionNotes = retractionArticle.locator('.publisherAnnotationDetails');
+  await retractionNotes.waitFor({ state: 'visible' });
+  assert.equal(await retractionNotes.getAttribute('data-kind'), 'retraction');
+  await trailBar.getByText('4 / 4', { exact: true }).waitFor();
+  await page.waitForFunction((targetId) => {
+    const bar = document.querySelector('.publisherTrailBar');
+    const header = document.querySelector(`#timeline article[data-event-id="${CSS.escape(targetId)}"] > .eventHeader`);
+    if (!bar || !header) return false;
+    return bar.getBoundingClientRect().bottom <= header.getBoundingClientRect().top + 1;
+  }, retractionId);
+  await panel.getByRole('link', { name: 'Synthetic turning-point' }).click();
+  await waitForSelectedEvent(page, eventId);
+  await trailBar.getByText('1 / 4', { exact: true }).waitFor();
+
   await tabSessions.click();
   await page.locator('#sessionList').waitFor({ state: 'visible' });
   assert.equal(await page.locator(`.sessionItem[data-session-id="${fixture.sessionIds[0]}"] .publisherSessionChip`).textContent(), '★ 3 nodes');
@@ -306,6 +324,19 @@ test('publisher overlay adds localized annotations, translated messages and opti
   await translation.getByText('Run verify.py.', { exact: false }).waitFor();
   assert.equal(await translation.getByRole('link', { name: 'verify.py' }).count(), 0);
   assert.equal(await translation.getByRole('link', { name: 'Source' }).getAttribute('href'), 'https://example.test/spec');
+  await page.waitForFunction((targetId) => {
+    const shadow = document.querySelector(`#timeline article[data-event-id="${CSS.escape(targetId)}"] .publisherTranslation`)?.shadowRoot;
+    const link = shadow?.querySelector('link[rel="stylesheet"]');
+    const body = shadow?.querySelector('.translationBody');
+    const katex = body?.querySelector('.katex');
+    const mathml = body?.querySelector('.katex-mathml');
+    if (!link || !link.href.endsWith('/vendor/katex/katex.min.css') || !body || !katex || !mathml) return false;
+    const katexRect = katex.getBoundingClientRect();
+    const mathmlRect = mathml.getBoundingClientRect();
+    return katexRect.width > 0 && katexRect.height > 0
+      && mathmlRect.width <= 2 && mathmlRect.height <= 2
+      && !body.textContent.includes('\\(');
+  }, eventId);
   assert.equal(await translation.locator('script, img').count(), 0);
   assert.equal(await panel.locator('script').count(), 0);
   await translation.getByText('Publisher translation · en', { exact: true }).click();
@@ -327,6 +358,19 @@ test('publisher overlay adds localized annotations, translated messages and opti
   await translation.getByText('发布方译文 · en', { exact: true }).waitFor();
   assert.equal(await translation.getAttribute('data-placement'), 'bottom');
   assert.equal(await translation.locator('details').evaluate((node) => node.open), false);
+  await page.waitForFunction((targetId) => {
+    const shadow = document.querySelector(`#timeline article[data-event-id="${CSS.escape(targetId)}"] .publisherAnnotationDetails`)?.shadowRoot;
+    const link = shadow?.querySelector('link[rel="stylesheet"]');
+    const body = shadow?.querySelector('.calloutBody');
+    const katex = body?.querySelector('.katex');
+    const mathml = body?.querySelector('.katex-mathml');
+    if (!link || !link.href.endsWith('/vendor/katex/katex.min.css') || !body || !katex || !mathml) return false;
+    const katexRect = katex.getBoundingClientRect();
+    const mathmlRect = mathml.getBoundingClientRect();
+    return katexRect.width > 0 && katexRect.height > 0
+      && mathmlRect.width <= 2 && mathmlRect.height <= 2
+      && !body.textContent.includes('\\(');
+  }, eventId);
   await page.evaluate((target) => window.sessionAnalyzer.openEvent(target), fixture.events[0].assistant_message);
   const assistantArticle = '#timeline article[data-event-id="' + fixture.events[0].assistant_message.eventId + '"]';
   assert.equal(await page.locator(assistantArticle + ' > .eventBody').count(), 0);
@@ -357,6 +401,25 @@ test('publisher overlay adds localized annotations, translated messages and opti
   await hits.last().click();
   await waitForSelectedEvent(page, fixture.events[1].user_message.eventId);
 
+  await page.evaluate(() => window.sessionAnalyzer.showSearch({ q: 'translation-only needle', layer: 'main' }));
+  await page.locator('.publisherOverlayResults').getByText('Translation matches (2)').waitFor();
+  const sessionsTabCount = page.locator('#publisherTabSessions .publisherPaneTabCount');
+  assert.equal(await sessionsTabCount.textContent(), '2');
+  const searchFilterBtn = page.locator('#searchFilterBtn');
+  if (await searchFilterBtn.getAttribute('aria-expanded') !== 'true') await searchFilterBtn.click();
+  await page.locator('[data-search-scope="project"][aria-pressed="true"]').waitFor({ state: 'visible' });
+  await page.locator('#searchClearAllBtn').click();
+  const returnToSessionBtn = page.locator('#timeline [data-return-to-session]');
+  await returnToSessionBtn.waitFor({ state: 'visible' });
+  assert.equal(await page.locator('[data-search-scope="project"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('[data-search-scope="session"]').getAttribute('aria-pressed'), 'false');
+  assert.equal(await sessionsTabCount.textContent(), '2');
+  await returnToSessionBtn.click();
+  await page.locator(`#timeline article[data-event-id="${fixture.events[1].user_message.eventId}"]`).waitFor({ state: 'visible' });
+  if (await searchFilterBtn.getAttribute('aria-expanded') !== 'true') await searchFilterBtn.click();
+  await page.locator('[data-search-scope="session"][aria-pressed="true"]').waitFor({ state: 'visible' });
+  await searchFilterBtn.click();
+
   const narrow = await browser.newPage({ viewport: { width: 400, height: 850 } });
   t.after(() => narrow.close());
   await narrow.goto(site.url);
@@ -369,6 +432,37 @@ test('publisher overlay adds localized annotations, translated messages and opti
   await narrow.locator('#sessionList').waitFor({ state: 'visible' });
   assert.equal(await narrow.locator('.publisherOverlayPanel').isVisible(), false);
   assert.equal(await narrowResults.evaluate((node) => node.nextElementSibling?.id === 'sessionList'), true);
+
+  const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  t.after(() => mobile.close());
+  await mobile.goto(site.url);
+  await mobile.locator('.publisherOverlayPanel .publisherAnnotation').first().waitFor({ state: 'visible' });
+  const mobileListLayout = await mobile.evaluate(() => {
+    const cards = [...document.querySelectorAll('.publisherOverlayPanel .publisherAnnotation')];
+    return {
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      cardWidths: cards.map((card) => card.getBoundingClientRect().width),
+    };
+  });
+  assert.ok(mobileListLayout.scrollWidth <= mobileListLayout.innerWidth, JSON.stringify(mobileListLayout));
+  assert.ok(mobileListLayout.cardWidths.length > 0 && mobileListLayout.cardWidths.every((w) => w <= mobileListLayout.innerWidth + 1), JSON.stringify(mobileListLayout));
+  await mobile.locator('.publisherOverlayPanel').getByRole('link', { name: 'Synthetic turning-point' }).click();
+  await mobile.locator('.publisherTrailBar').waitFor({ state: 'visible' });
+  const mobileBarLayout = await mobile.evaluate(() => {
+    const bar = document.querySelector('.publisherTrailBar');
+    const barRect = bar.getBoundingClientRect();
+    const buttonRights = [...bar.querySelectorAll('.publisherStepBtn')].map((btn) => btn.getBoundingClientRect().right);
+    return {
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      barRight: barRect.right,
+      buttonRights,
+    };
+  });
+  assert.ok(mobileBarLayout.scrollWidth <= mobileBarLayout.innerWidth, JSON.stringify(mobileBarLayout));
+  assert.ok(mobileBarLayout.barRight <= mobileBarLayout.innerWidth + 1, JSON.stringify(mobileBarLayout));
+  assert.ok(mobileBarLayout.buttonRights.every((right) => right <= mobileBarLayout.barRight + 1), JSON.stringify(mobileBarLayout));
 
   const failedPage = await browser.newPage({ viewport: { width: 400, height: 850 } });
   t.after(() => failedPage.close());
@@ -392,6 +486,10 @@ test('publisher overlay localizes session titles, static header chrome, and Traj
     sessions: [
       { sessionId: fixture.sessionIds[0], title: { en: 'Synthetic Case Session One' } },
       { sessionId: fixture.sessionIds[1], title: { en: 'Synthetic Case Session Two' } },
+    ],
+    translations: [
+      { ...fixture.translations[0], text: fixture.translationText.replace('Run verify.py.', 'Use $x_i$, $h_2$, $a*b$ on `verify_v5.py`.') },
+      fixture.translations[1],
     ],
   });
   const site = await startStaticSite(t, fixture, {
@@ -425,8 +523,12 @@ test('publisher overlay localizes session titles, static header chrome, and Traj
   await page.locator('[data-main-presentation="trajectory"]').click();
   const trajEvent = page.locator(`button.trajectoryEvent[data-event-id="${fixture.events[0].user_message.eventId}"]`);
   await trajEvent.waitFor({ state: 'visible' });
-  await trajEvent.locator('.trajectoryEventPreview').getByText('Synthetic translation-only needle', { exact: false }).waitFor();
-  assert.equal(await trajEvent.locator('.trajectoryEventPreview').getAttribute('title'), 'Publisher translation · en');
+  const enPreview = trajEvent.locator('.trajectoryEventPreview');
+  await enPreview.getByText('Synthetic translation-only needle', { exact: false }).waitFor();
+  const enPreviewText = await enPreview.textContent();
+  assert.ok(enPreviewText.includes('x_i, h_2, a*b'), enPreviewText);
+  assert.ok(enPreviewText.includes('verify_v5.py'), enPreviewText);
+  assert.equal(await enPreview.getAttribute('title'), 'Publisher translation · en');
   const enAriaLabel = await trajEvent.getAttribute('aria-label');
   assert.ok(enAriaLabel.includes('User message') && enAriaLabel.includes('Synthetic translation-only needle') && !enAriaLabel.includes('★'));
   await trajEvent.locator('.publisherTrajectoryBadge').waitFor({ state: 'visible' });

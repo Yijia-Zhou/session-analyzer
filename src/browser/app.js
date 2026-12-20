@@ -4715,11 +4715,6 @@ function clearActiveFilter(key) {
   if (key === 'all') {
     state.searchQuery = '';
     state.searchFilters = { file: '', kind: '', status: '', codeModeRequest: '' };
-    if (state.searchScope === 'project' && state.selectedSessionId) {
-      syncSearchInputValue();
-      setSearchScope('session', { mobileView: false }).catch(showError);
-      return;
-    }
   } else if (key === 'q') {
     state.searchQuery = '';
   } else if (Object.hasOwn(state.searchFilters, key)) {

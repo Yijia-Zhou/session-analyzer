@@ -5,6 +5,7 @@ const { execFile } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { promisify } = require('node:util');
+const vm = require('node:vm');
 const { test } = require('node:test');
 const { startHistoryServer } = require('../src/history-server');
 const { exportStaticSite } = require('../src/static-export');
@@ -298,3 +299,57 @@ test('overlay sessions.json localizes session titles, reacts to dataVersion, and
   const changed = await exportStaticSite({ ...options, overlay, out: path.join(directory, 'changed-sessions'), agentText: true });
   assert.notEqual(changed.dataVersion, report.dataVersion);
 });
+
+test('overlay viewer snippets preserve math subscripts, operators, and snake_case filenames', async () => {
+  const source = await fs.readFile(path.join(__dirname, '../src/static-overlay-viewer.js'), 'utf8');
+  const compactStart = source.indexOf('  const compactTranslationSnippet =');
+  const compactEnd = source.indexOf('  const locationValid =', compactStart);
+  const excerptStart = source.indexOf('  const words =', compactEnd);
+  const excerptEnd = source.indexOf('  function connect(', excerptStart);
+  assert.ok(compactStart >= 0 && compactEnd > compactStart, 'compactTranslationSnippet block found');
+  assert.ok(excerptStart >= 0 && excerptEnd > excerptStart, 'matchExcerpt block found');
+  const sandbox = { Intl };
+  vm.runInNewContext(
+    `${source.slice(compactStart, compactEnd)}\n${source.slice(excerptStart, excerptEnd)}\nglobalThis.helpers = { compactTranslationSnippet, matchExcerpt };`,
+    sandbox,
+  );
+  const { compactTranslationSnippet, matchExcerpt } = sandbox.helpers;
+
+  assert.equal(
+    compactTranslationSnippet('Use $x_i$, $h_2$ and $a*b$.'),
+    'Use x_i, h_2 and a*b.',
+  );
+  assert.equal(
+    compactTranslationSnippet('Run **check** on `verify_v5.py` with \\(S \\ge V_5\\) and _notes_.'),
+    'Run check on verify_v5.py with S \\ge V_5 and notes.',
+  );
+  assert.equal(
+    compactTranslationSnippet('Inspect foo_bar.py and *italic* text.'),
+    'Inspect foo_bar.py and italic text.',
+  );
+  assert.equal(
+    compactTranslationSnippet('Keep a_b_c, __bold__, ~~old~~, and $$D_{xx} + a*b$$.'),
+    'Keep a_b_c, bold, old, and D_{xx} + a*b.',
+  );
+  assert.equal(
+    compactTranslationSnippet('```js\nconst skipped = 1;\n```\nUse `verify_v5.py` and [foo_bar.py](https://example.test/foo_bar.py).'),
+    'Use verify_v5.py and foo_bar.py.',
+  );
+  assert.equal(
+    compactTranslationSnippet('Check __init__.py, 2 * 3 * 4, and α_1_β.'),
+    'Check __init__.py, 2 * 3 * 4, and α_1_β.',
+  );
+
+  const mathSource = 'verify_v5.py: \\(S \\ge V_5\\), $x_i$, $a*b$ for needle.';
+  const plainHit = mathSource.match(/needle/u);
+  assert.equal(
+    matchExcerpt(mathSource, plainHit),
+    'verify_v5.py: S \\ge V_5, x_i, a*b for needle.',
+  );
+  const mathHit = mathSource.match(/\$x_i\$/u);
+  assert.equal(
+    matchExcerpt(mathSource, mathHit),
+    'verify_v5.py: \\(S \\ge V_5\\), $x_i$, $a*b$ for needle.',
+  );
+});
+

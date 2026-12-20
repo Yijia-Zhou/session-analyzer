@@ -64,15 +64,38 @@
   const eventKey = ({ sessionId, eventId }) => JSON.stringify([sessionId, eventId]);
   const text = (value) => typeof value === 'string';
   const compactTranslationSnippet = (markdown, limit = 140) => {
-    const clean = String(markdown || '')
+    const raw = String(markdown || '');
+    const stashed = [];
+    let prefix = '\uE000';
+    while (raw.includes(prefix)) prefix += '\uE000';
+    const suffix = '\uE001';
+    const stash = (value) => {
+      const token = `${prefix}${stashed.length}${suffix}`;
+      stashed.push(value);
+      return token;
+    };
+    const stashDisplay = (match, body, offset, str) => {
+      const before = offset > 0 && !/[\s([{"'“‘]/u.test(str[offset - 1]) ? ' ' : '';
+      const end = offset + match.length;
+      const after = end < str.length && !/[\s.,;:!?)}\]"'”’]/u.test(str[end]) ? ' ' : '';
+      return `${before}${stash(body.trim())}${after}`;
+    };
+    const tokenPattern = new RegExp(`${prefix}(\\d+)${suffix}`, 'gu');
+    const clean = raw
       .replace(/```[\s\S]*?```/gu, ' ')
-      .replace(/\$\$([\s\S]+?)\$\$/gu, ' $1 ')
-      .replace(/\\\[([\s\S]+?)\\\]/gu, ' $1 ')
-      .replace(/\\\(([\s\S]+?)\\\)/gu, '$1')
-      .replace(/(^|[\s([{"'“‘])\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?=$|[\s.,;:!?)}\]"'”’])/gu, '$1$2')
+      .replace(/(`+)([\s\S]*?)\1/gu, (_, _ticks, body) => stash(body))
+      .replace(/\$\$([\s\S]+?)\$\$/gu, stashDisplay)
+      .replace(/\\\[([\s\S]+?)\\\]/gu, stashDisplay)
+      .replace(/\\\(([\s\S]+?)\\\)/gu, (_, body) => stash(body))
+      .replace(/(^|[\s([{"'“‘])\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?=$|[\s.,;:!?)}\]"'”’])/gu, (_, lead, body) => `${lead}${stash(body)}`)
       .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+\.)\s+/gmu, '')
       .replace(/!?\[([^\]]*)\]\([^)]+\)/gu, '$1')
-      .replace(/[`*_~]/gu, '')
+      .replace(/\*\*([^*\n]+?)\*\*/gu, '$1')
+      .replace(/(?<![\p{L}\p{N}_])__([^_\n]+?)__(?![\p{L}\p{N}_]|\.[A-Za-z0-9_])/gu, '$1')
+      .replace(/~~([^~\n]+?)~~/gu, '$1')
+      .replace(/(?<![\p{L}\p{N}*])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![\p{L}\p{N}*])/gu, '$1')
+      .replace(/(?<![\p{L}\p{N}_])_([^_\n]+?)_(?![\p{L}\p{N}_]|\.[A-Za-z0-9_])/gu, '$1')
+      .replace(tokenPattern, (_, index) => stashed[Number(index)])
       .replace(/\s+/gu, ' ')
       .trim();
     return clean.length <= limit ? clean : clean.slice(0, limit - 1).trimEnd() + '…';
@@ -303,7 +326,15 @@
     if (right && right.index < end) {
       end = right.index >= hitEnd ? right.index : right.index + right.segment.length;
     }
-    return (start > 0 ? '…' : '') + source.slice(start, end).trim() + (end < source.length ? '…' : '');
+    let excerpt = source.slice(start, end).trim();
+    if (!/[$\\]/u.test(hit[0])) {
+      excerpt = excerpt
+        .replace(/\$\$([\s\S]+?)\$\$/gu, '$1')
+        .replace(/\\\[([\s\S]+?)\\\]/gu, '$1')
+        .replace(/\\\(([\s\S]+?)\\\)/gu, '$1')
+        .replace(/(^|[\s([{"'“‘])\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?=$|[\s.,;:!?)}\]"'”’])/gu, '$1$2');
+    }
+    return (start > 0 ? '…' : '') + excerpt + (end < source.length ? '…' : '');
   }
 
   function connect({ annotations, byEvent, translationMatches, sessionTitles = new Map() }) {
