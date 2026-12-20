@@ -242,11 +242,17 @@
   margin: 0;
   padding: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
   gap: 0.5rem;
 }
 
 .publisherAnnotation {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
   gap: 0.34rem;
   padding: 0.65rem 0.72rem;
   border: 1px solid var(--line, #d7dee2);
@@ -280,6 +286,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
   gap: 0.35rem;
   font-size: 0.72rem;
 }
@@ -329,6 +337,7 @@
 .publisherCardSession {
   color: var(--muted, #5e6a70);
   font-size: 0.72rem;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -340,6 +349,8 @@
   font-size: 0.85rem;
   font-weight: 700;
   line-height: 1.35;
+  min-width: 0;
+  max-width: 100%;
   text-decoration: none;
 }
 
@@ -354,6 +365,8 @@
   color: var(--muted, #5e6a70);
   font-size: 0.77rem;
   line-height: 1.45;
+  min-width: 0;
+  max-width: 100%;
   max-height: 4.4em;
   overflow: hidden;
 }
