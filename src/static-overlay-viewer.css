@@ -680,6 +680,9 @@
   border-inline-start: 4px solid var(--callout-ink);
   border-radius: 7px;
   background: color-mix(in srgb, var(--callout-bg) 52%, #fff);
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
   overflow-wrap: anywhere;
 }
 
