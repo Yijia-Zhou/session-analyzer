@@ -29,7 +29,7 @@ test('browser runtime assets are generated and index loads only the bundle path'
   assert.equal(fs.existsSync(appBundleMap), false, 'public/assets/app.js.map should not be generated or committed');
   const appText = fs.readFileSync(appBundle, 'utf8');
   assert.equal(appText.includes('//# sourceMappingURL='), false, 'app bundle should not reference a source map');
-  assert.ok(appText.split(/\r?\n/).length < 400, 'app bundle should be minified into a compact line count');
+  assert.ok(appText.split(/\r?\n/).length < 800, 'app bundle should be minified into a compact line count (includes bundled KaTeX SVG path literals)');
   assert.equal(appText.includes('function applyStaticLocale()'), false, 'app bundle should not retain unminified source function declarations');
 
   const index = readText(path.join('public', 'index.html'));

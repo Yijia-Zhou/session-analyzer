@@ -407,17 +407,17 @@ test('publisher overlay adds localized annotations, translated messages and opti
   assert.equal(await sessionsTabCount.textContent(), '2');
   const searchFilterBtn = page.locator('#searchFilterBtn');
   if (await searchFilterBtn.getAttribute('aria-expanded') !== 'true') await searchFilterBtn.click();
-  await page.locator('[data-search-scope="project"][aria-pressed="true"]').waitFor({ state: 'visible' });
+  await page.locator('button[data-search-scope="project"][aria-pressed="true"]').waitFor({ state: 'visible' });
   await page.locator('#searchClearAllBtn').click();
   const returnToSessionBtn = page.locator('#timeline [data-return-to-session]');
   await returnToSessionBtn.waitFor({ state: 'visible' });
-  assert.equal(await page.locator('[data-search-scope="project"]').getAttribute('aria-pressed'), 'true');
-  assert.equal(await page.locator('[data-search-scope="session"]').getAttribute('aria-pressed'), 'false');
+  assert.equal(await page.locator('button[data-search-scope="project"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('button[data-search-scope="session"]').getAttribute('aria-pressed'), 'false');
   assert.equal(await sessionsTabCount.textContent(), '2');
   await returnToSessionBtn.click();
   await page.locator(`#timeline article[data-event-id="${fixture.events[1].user_message.eventId}"]`).waitFor({ state: 'visible' });
   if (await searchFilterBtn.getAttribute('aria-expanded') !== 'true') await searchFilterBtn.click();
-  await page.locator('[data-search-scope="session"][aria-pressed="true"]').waitFor({ state: 'visible' });
+  await page.locator('button[data-search-scope="session"][aria-pressed="true"]').waitFor({ state: 'visible' });
   await searchFilterBtn.click();
 
   const narrow = await browser.newPage({ viewport: { width: 400, height: 850 } });
