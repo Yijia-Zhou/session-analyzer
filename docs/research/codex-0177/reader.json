@@ -1,0 +1,4090 @@
+{
+  "goalNamespace": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "expanded",
+          "search": "collapsed",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "goal",
+        "status": "active",
+        "turn": "unset",
+        "lines": [
+          3,
+          4
+        ],
+        "detail": [
+          "objective-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "objective-marker": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "history": [
+      {
+        "layer": "main",
+        "included": 1,
+        "hits": [
+          [
+            "goal",
+            "active"
+          ]
+        ],
+        "readable": 1
+      },
+      {
+        "layer": "protocol",
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "raw",
+        "included": 1,
+        "hits": [
+          [
+            "function_call_output",
+            ""
+          ]
+        ],
+        "readable": 1
+      }
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "goalOriginal": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "expanded",
+          "search": "collapsed",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "goal",
+        "status": "active",
+        "turn": "unset",
+        "lines": [
+          3,
+          4
+        ],
+        "detail": [
+          "objective-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "objective-marker": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "goalForeign": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          3,
+          4
+        ],
+        "detail": [
+          "objective-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "objective-marker": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "permissionNamespace": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          3,
+          4
+        ],
+        "detail": [
+          "permissions-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "permissions-marker": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "history": [
+      {
+        "layer": "main",
+        "included": 1,
+        "hits": [
+          [
+            "other_tool_call",
+            "completed"
+          ]
+        ],
+        "readable": 1
+      },
+      {
+        "layer": "protocol",
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "raw",
+        "included": 1,
+        "hits": [
+          [
+            "function_call",
+            ""
+          ]
+        ],
+        "readable": 1
+      }
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "permissionOriginal": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          3,
+          4
+        ],
+        "detail": [
+          "permissions-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "permissions-marker": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "client": {
+    "tools": 0,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "native",
+        "lines": [
+          3
+        ],
+        "detail": [
+          "caller"
+        ]
+      },
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "summary",
+          "changes": "hidden",
+          "debug": "expanded",
+          "planning": "collapsed",
+          "search": "collapsed",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "abort",
+        "status": "",
+        "turn": "native",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "caller"
+        ]
+      }
+    ],
+    "hits": {
+      "caller": [
+        1,
+        1,
+        2
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "autoBase": {
+    "tools": 0,
+    "checked": [
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "hidden",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "external_tool_input",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          3
+        ],
+        "detail": [
+          "scheduled-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "scheduled-marker": [
+        1,
+        0,
+        1
+      ],
+      "another-marker": [
+        0,
+        0,
+        0
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "history": [
+      {
+        "layer": "main",
+        "included": 1,
+        "hits": [
+          [
+            "external_tool_input",
+            ""
+          ]
+        ],
+        "readable": 1
+      },
+      {
+        "layer": "protocol",
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "raw",
+        "included": 1,
+        "hits": [
+          [
+            "function_call_output",
+            ""
+          ]
+        ],
+        "readable": 1
+      }
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "autoDouble": {
+    "tools": 0,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "hidden",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "external_tool_input",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          3
+        ],
+        "detail": [
+          "scheduled-marker"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          4
+        ],
+        "detail": []
+      },
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "hidden",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "external_tool_input",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          5
+        ],
+        "detail": [
+          "scheduled-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "scheduled-marker": [
+        2,
+        0,
+        2
+      ],
+      "another-marker": [
+        0,
+        0,
+        0
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "history": [
+      {
+        "layer": "main",
+        "included": 2,
+        "hits": [
+          [
+            "external_tool_input",
+            ""
+          ],
+          [
+            "external_tool_input",
+            ""
+          ]
+        ],
+        "readable": 2
+      },
+      {
+        "layer": "protocol",
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "raw",
+        "included": 2,
+        "hits": [
+          [
+            "function_call_output",
+            ""
+          ],
+          [
+            "item_completed",
+            ""
+          ]
+        ],
+        "readable": 2
+      }
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "autoDifferent": {
+    "tools": 0,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "hidden",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "external_tool_input",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          3
+        ],
+        "detail": [
+          "scheduled-marker"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          4
+        ],
+        "detail": []
+      },
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "hidden",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "external_tool_input",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          5
+        ],
+        "detail": [
+          "another-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "scheduled-marker": [
+        1,
+        0,
+        1
+      ],
+      "another-marker": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "autoCross": {
+    "tools": 0,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "hidden",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "external_tool_input",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          3
+        ],
+        "detail": [
+          "scheduled-marker"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          4
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "other",
+        "lines": [
+          5
+        ],
+        "detail": []
+      },
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "hidden",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "external_tool_input",
+        "status": "",
+        "turn": "other",
+        "lines": [
+          6
+        ],
+        "detail": [
+          "scheduled-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "scheduled-marker": [
+        2,
+        0,
+        2
+      ],
+      "another-marker": [
+        0,
+        0,
+        0
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "autoId": {
+    "tools": 0,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "hidden",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "external_tool_input",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          3,
+          5
+        ],
+        "detail": [
+          "scheduled-marker"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          4
+        ],
+        "detail": []
+      }
+    ],
+    "hits": {
+      "scheduled-marker": [
+        1,
+        0,
+        2
+      ],
+      "another-marker": [
+        0,
+        0,
+        0
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "autoMultiple": {
+    "tools": 0,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "hidden",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "external_tool_input",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          3
+        ],
+        "detail": [
+          "scheduled-marker"
+        ]
+      },
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "hidden",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "external_tool_input",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "scheduled-marker"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          5
+        ],
+        "detail": []
+      },
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "hidden",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "external_tool_input",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          6
+        ],
+        "detail": [
+          "scheduled-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "scheduled-marker": [
+        3,
+        0,
+        3
+      ],
+      "another-marker": [
+        0,
+        0,
+        0
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "autoRepeat": {
+    "tools": 0,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "hidden",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "external_tool_input",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          3
+        ],
+        "detail": [
+          "scheduled-marker"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          4
+        ],
+        "detail": []
+      },
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "hidden",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "external_tool_input",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          5
+        ],
+        "detail": [
+          "scheduled-marker"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          6
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "other",
+        "lines": [
+          7
+        ],
+        "detail": []
+      },
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "hidden",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "external_tool_input",
+        "status": "",
+        "turn": "other",
+        "lines": [
+          8
+        ],
+        "detail": [
+          "scheduled-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "scheduled-marker": [
+        3,
+        0,
+        3
+      ],
+      "another-marker": [
+        0,
+        0,
+        0
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "history": [
+      {
+        "layer": "main",
+        "included": 3,
+        "hits": [
+          [
+            "external_tool_input",
+            ""
+          ],
+          [
+            "external_tool_input",
+            ""
+          ],
+          [
+            "external_tool_input",
+            ""
+          ]
+        ],
+        "readable": 3
+      },
+      {
+        "layer": "protocol",
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "raw",
+        "included": 3,
+        "hits": [
+          [
+            "function_call_output",
+            ""
+          ],
+          [
+            "item_completed",
+            ""
+          ],
+          [
+            "item_completed",
+            ""
+          ]
+        ],
+        "readable": 3
+      }
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "full": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "hidden",
+          "changes": "collapsed",
+          "debug": "expanded",
+          "planning": "collapsed",
+          "search": "collapsed",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "mcp_call",
+        "status": "failed",
+        "turn": "unset",
+        "lines": [
+          3,
+          4,
+          5
+        ],
+        "detail": [
+          "terminal-evidence-177",
+          "receipt-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        1,
+        0,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "history": [
+      {
+        "layer": "main",
+        "included": 1,
+        "hits": [
+          [
+            "mcp_call",
+            "failed"
+          ]
+        ],
+        "readable": 1
+      },
+      {
+        "layer": "protocol",
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "raw",
+        "included": 1,
+        "hits": [
+          [
+            "item_completed",
+            "failed"
+          ]
+        ],
+        "readable": 1
+      }
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "over": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          3,
+          5
+        ],
+        "detail": [
+          "receipt-evidence-177"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "failed",
+        "turn": "first",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        1,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "history": [
+      {
+        "layer": "main",
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "protocol",
+        "included": 1,
+        "hits": [
+          [
+            "protocol",
+            "failed"
+          ]
+        ],
+        "readable": 1
+      },
+      {
+        "layer": "raw",
+        "included": 1,
+        "hits": [
+          [
+            "item_completed",
+            "failed"
+          ]
+        ],
+        "readable": 1
+      }
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "flat": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "hidden",
+          "changes": "collapsed",
+          "debug": "expanded",
+          "planning": "collapsed",
+          "search": "collapsed",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "mcp_call",
+        "status": "failed",
+        "turn": "unset",
+        "lines": [
+          3,
+          4,
+          5
+        ],
+        "detail": [
+          "terminal-evidence-177",
+          "receipt-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        1,
+        0,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "flatWrong": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "mcp_call",
+        "status": "success",
+        "turn": "unset",
+        "lines": [
+          3,
+          5
+        ],
+        "detail": [
+          "receipt-evidence-177"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "failed",
+        "turn": "first",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        1,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "wrongServer": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          3,
+          5
+        ],
+        "detail": [
+          "receipt-evidence-177"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "failed",
+        "turn": "first",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        1,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "before": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "failed",
+        "turn": "first",
+        "lines": [
+          3
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      },
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          4,
+          5
+        ],
+        "detail": [
+          "receipt-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        1,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "missingArgs": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "hidden",
+          "changes": "collapsed",
+          "debug": "expanded",
+          "planning": "collapsed",
+          "search": "collapsed",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "mcp_call",
+        "status": "failed",
+        "turn": "unset",
+        "lines": [
+          3,
+          4,
+          5
+        ],
+        "detail": [
+          "terminal-evidence-177",
+          "receipt-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        1,
+        0,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "scheduled": {
+    "tools": 0,
+    "checked": [
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "hidden",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "external_tool_input",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          3
+        ],
+        "detail": [
+          "scheduled-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "scheduled-marker": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "history": [
+      {
+        "layer": "main",
+        "included": 1,
+        "hits": [
+          [
+            "external_tool_input",
+            ""
+          ]
+        ],
+        "readable": 1
+      },
+      {
+        "layer": "protocol",
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "raw",
+        "included": 1,
+        "hits": [
+          [
+            "item_completed",
+            ""
+          ]
+        ],
+        "readable": 1
+      }
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "encryptedMail": {
+    "tools": 0,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          3
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "opaque-marker",
+          "ordinary-header"
+        ]
+      }
+    ],
+    "hits": {
+      "opaque-marker": [
+        0,
+        0,
+        0
+      ],
+      "ordinary-header": [
+        0,
+        1,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "settings": {
+    "tools": 0,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          3
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "inherited-marker",
+          "flex"
+        ]
+      }
+    ],
+    "hits": {
+      "inherited-marker": [
+        0,
+        0,
+        0
+      ],
+      "flex": [
+        0,
+        1,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "overNoOutput": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "summary",
+          "planning": "collapsed",
+          "search": "collapsed",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "incomplete",
+        "turn": "unset",
+        "lines": [
+          3
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "failed",
+        "turn": "first",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        1,
+        1
+      ],
+      "receipt-evidence-177": [
+        0,
+        0,
+        0
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "history": [
+      {
+        "layer": "main",
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "protocol",
+        "included": 1,
+        "hits": [
+          [
+            "protocol",
+            "failed"
+          ]
+        ],
+        "readable": 1
+      },
+      {
+        "layer": "raw",
+        "included": 1,
+        "hits": [
+          [
+            "item_completed",
+            "failed"
+          ]
+        ],
+        "readable": 1
+      }
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "overExact": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          3,
+          5
+        ],
+        "detail": [
+          "receipt-evidence-177"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "failed",
+        "turn": "first",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        1,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "wrongEnv": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          3,
+          5
+        ],
+        "detail": [
+          "receipt-evidence-177"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "failed",
+        "turn": "first",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        1,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "overForeign": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          3,
+          5
+        ],
+        "detail": [
+          "receipt-evidence-177"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        1,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "overDuplicate": {
+    "tools": 2,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "summary",
+          "planning": "collapsed",
+          "search": "collapsed",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "incomplete",
+        "turn": "unset",
+        "lines": [
+          3
+        ],
+        "detail": []
+      },
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "summary",
+          "planning": "collapsed",
+          "search": "collapsed",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "incomplete",
+        "turn": "unset",
+        "lines": [
+          4
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "failed",
+        "turn": "first",
+        "lines": [
+          5
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          6
+        ],
+        "detail": [
+          "receipt-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        1,
+        1
+      ],
+      "receipt-evidence-177": [
+        0,
+        1,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "overCross": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "summary",
+          "planning": "collapsed",
+          "search": "collapsed",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "incomplete",
+        "turn": "unset",
+        "lines": [
+          3
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          4
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "next",
+        "lines": [
+          5
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "failed",
+        "turn": "next",
+        "lines": [
+          6
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          7
+        ],
+        "detail": [
+          "receipt-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        1,
+        1
+      ],
+      "receipt-evidence-177": [
+        0,
+        1,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "overOtherTool": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          3,
+          5
+        ],
+        "detail": [
+          "receipt-evidence-177"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "failed",
+        "turn": "first",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        1,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "overConflict": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "mcp_call",
+        "status": "success",
+        "turn": "unset",
+        "lines": [
+          3,
+          5,
+          6
+        ],
+        "detail": [
+          "receipt-evidence-177"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "failed",
+        "turn": "first",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        1,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "overLate": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "summary",
+          "planning": "collapsed",
+          "search": "collapsed",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "incomplete",
+        "turn": "unset",
+        "lines": [
+          3
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "failed",
+        "turn": "first",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          5
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "next",
+        "lines": [
+          6
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          7
+        ],
+        "detail": [
+          "receipt-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        1,
+        1
+      ],
+      "receipt-evidence-177": [
+        0,
+        1,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "null": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "hidden",
+          "changes": "collapsed",
+          "debug": "expanded",
+          "planning": "collapsed",
+          "search": "collapsed",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "mcp_call",
+        "status": "failed",
+        "turn": "unset",
+        "lines": [
+          3,
+          4,
+          5
+        ],
+        "detail": [
+          "terminal-evidence-177",
+          "receipt-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        1,
+        0,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "smallNull": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          3,
+          5
+        ],
+        "detail": [
+          "receipt-evidence-177"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "failed",
+        "turn": "first",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        1,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "conflict": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          3,
+          5
+        ],
+        "detail": [
+          "receipt-evidence-177"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "failed",
+        "turn": "first",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        1,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "orphan": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "hidden",
+          "changes": "collapsed",
+          "debug": "expanded",
+          "planning": "collapsed",
+          "search": "collapsed",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "mcp_call",
+        "status": "failed",
+        "turn": "first",
+        "lines": [
+          3
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        1,
+        0,
+        1
+      ],
+      "receipt-evidence-177": [
+        0,
+        0,
+        0
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "local": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          3,
+          5
+        ],
+        "detail": [
+          "receipt-evidence-177"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "failed",
+        "turn": "first",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        1,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "history": [
+      {
+        "layer": "main",
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "protocol",
+        "included": 1,
+        "hits": [
+          [
+            "protocol",
+            "failed"
+          ]
+        ],
+        "readable": 1
+      },
+      {
+        "layer": "raw",
+        "included": 1,
+        "hits": [
+          [
+            "item_completed",
+            "failed"
+          ]
+        ],
+        "readable": 1
+      }
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "legacy": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "mcp_call",
+        "status": "success",
+        "turn": "unset",
+        "lines": [
+          3,
+          4,
+          5
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        1,
+        0,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "history": [
+      {
+        "layer": "main",
+        "included": 1,
+        "hits": [
+          [
+            "mcp_call",
+            "success"
+          ]
+        ],
+        "readable": 1
+      },
+      {
+        "layer": "protocol",
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "raw",
+        "included": 1,
+        "hits": [
+          [
+            "mcp_tool_call_end",
+            ""
+          ]
+        ],
+        "readable": 1
+      }
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "legacyErr": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "mcp_call",
+        "status": "success",
+        "turn": "unset",
+        "lines": [
+          3,
+          4,
+          5
+        ],
+        "detail": [
+          "terminal-evidence-177"
+        ]
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        1,
+        0,
+        1
+      ],
+      "receipt-evidence-177": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "stop": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          3
+        ],
+        "detail": []
+      },
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          4,
+          6
+        ],
+        "detail": [
+          "stop_agent",
+          "helper"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          5
+        ],
+        "detail": [
+          "helper"
+        ]
+      }
+    ],
+    "hits": {
+      "stop_agent": [
+        1,
+        0,
+        1
+      ],
+      "helper": [
+        1,
+        1,
+        2
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "history": [
+      {
+        "layer": "main",
+        "filter": 1,
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "protocol",
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "raw",
+        "included": 1,
+        "hits": [
+          [
+            "function_call",
+            ""
+          ]
+        ],
+        "readable": 1
+      }
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "v2": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "agent_coordination",
+        "status": "success",
+        "turn": "unset",
+        "lines": [
+          3,
+          5,
+          4
+        ],
+        "links": [
+          "missing"
+        ],
+        "detail": [
+          "interrupt_agent",
+          "helper"
+        ]
+      }
+    ],
+    "hits": {
+      "interrupt_agent": [
+        0,
+        0,
+        1
+      ],
+      "helper": [
+        1,
+        0,
+        2
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "history": [
+      {
+        "layer": "main",
+        "filter": 1,
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "protocol",
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "raw",
+        "included": 1,
+        "hits": [
+          [
+            "function_call",
+            ""
+          ]
+        ],
+        "readable": 1
+      }
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "close": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "agent_coordination",
+        "status": "success",
+        "turn": "unset",
+        "lines": [
+          3,
+          4
+        ],
+        "links": [
+          "missing"
+        ],
+        "detail": [
+          "close_agent"
+        ]
+      }
+    ],
+    "hits": {
+      "close_agent": [
+        0,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "badStop": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          3,
+          4
+        ],
+        "detail": [
+          "target not found"
+        ]
+      }
+    ],
+    "hits": {
+      "target not found": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "fakeStop": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          3,
+          4
+        ],
+        "detail": []
+      }
+    ],
+    "hits": {
+      "terminal-evidence-177": [
+        0,
+        0,
+        0
+      ],
+      "receipt-evidence-177": [
+        0,
+        0,
+        0
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "send": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "agent_coordination",
+        "status": "success",
+        "turn": "unset",
+        "lines": [
+          3,
+          4
+        ],
+        "links": [
+          "missing"
+        ],
+        "detail": [
+          "report-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "report-marker": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "mail": {
+    "tools": 0,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          3
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "report-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "report-marker": [
+        0,
+        1,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "history": [
+      {
+        "layer": "main",
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "protocol",
+        "included": 1,
+        "hits": [
+          [
+            "protocol",
+            ""
+          ]
+        ],
+        "readable": 1
+      },
+      {
+        "layer": "raw",
+        "included": 1,
+        "hits": [
+          [
+            "agent_message",
+            ""
+          ]
+        ],
+        "readable": 1
+      }
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "usage": {
+    "tools": 0,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          3
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          4
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          5
+        ],
+        "detail": [
+          "parent-marker"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          6
+        ],
+        "detail": [
+          "review-marker"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          7
+        ],
+        "detail": [
+          "incomplete-marker"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          8
+        ],
+        "detail": [
+          "parent-marker"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          9
+        ],
+        "detail": [
+          "fixture-client"
+        ]
+      }
+    ],
+    "hits": {
+      "parent-marker": [
+        0,
+        2,
+        2
+      ],
+      "review-marker": [
+        0,
+        1,
+        1
+      ],
+      "incomplete-marker": [
+        0,
+        1,
+        1
+      ],
+      "fixture-client": [
+        0,
+        2,
+        2
+      ]
+    },
+    "cache": [
+      [
+        [
+          4
+        ]
+      ],
+      [
+        [
+          4
+        ]
+      ],
+      [
+        [
+          4
+        ]
+      ],
+      [
+        [
+          4
+        ]
+      ]
+    ],
+    "history": [
+      {
+        "layer": "main",
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "protocol",
+        "included": 2,
+        "hits": [
+          [
+            "protocol",
+            ""
+          ],
+          [
+            "protocol",
+            ""
+          ]
+        ],
+        "readable": 2
+      },
+      {
+        "layer": "raw",
+        "included": 2,
+        "hits": [
+          [
+            "token_usage_record",
+            ""
+          ],
+          [
+            "compacted",
+            ""
+          ]
+        ],
+        "readable": 2
+      }
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "usagePlain": {
+    "tools": 0,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          3
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          4
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          5
+        ],
+        "detail": [
+          "parent-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "parent-marker": [
+        0,
+        1,
+        1
+      ]
+    },
+    "cache": [
+      [
+        [
+          4
+        ]
+      ],
+      [
+        [
+          4
+        ]
+      ],
+      [
+        [
+          4
+        ]
+      ],
+      [
+        [
+          4
+        ]
+      ]
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "lateGuard": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "first",
+        "lines": [
+          3
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "next",
+        "lines": [
+          4
+        ],
+        "detail": []
+      },
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "code_mode_operation",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          5,
+          7
+        ],
+        "detail": [],
+        "phases": 1
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          6
+        ],
+        "detail": [
+          "review-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "review-marker": [
+        0,
+        1,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "catalog": {
+    "tools": 0,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          3
+        ],
+        "detail": []
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          4
+        ],
+        "detail": []
+      }
+    ],
+    "hits": {
+      "schema-marker": [
+        0,
+        1,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "recovery": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "code_mode_operation",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          3,
+          4,
+          5,
+          6
+        ],
+        "detail": [
+          "returned-marker",
+          "lookup"
+        ],
+        "phases": 2
+      }
+    ],
+    "hits": {
+      "returned-marker": [
+        1,
+        0,
+        1
+      ],
+      "lookup": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "history": [
+      {
+        "layer": "main",
+        "included": 1,
+        "hits": [
+          [
+            "code_mode_operation",
+            ""
+          ]
+        ],
+        "readable": 1
+      },
+      {
+        "layer": "protocol",
+        "included": 0,
+        "hits": [],
+        "readable": 0
+      },
+      {
+        "layer": "raw",
+        "included": 1,
+        "hits": [
+          [
+            "function_call_output",
+            ""
+          ]
+        ],
+        "readable": 1
+      }
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "otherCell": {
+    "tools": 2,
+    "checked": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "code_mode_operation",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          3,
+          4
+        ],
+        "detail": [],
+        "phases": 1
+      },
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "completed",
+        "turn": "unset",
+        "lines": [
+          5,
+          6
+        ],
+        "detail": [
+          "returned-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "returned-marker": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "attachments": {
+    "tools": 1,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "fold": {
+          "narrative": "expanded",
+          "conversation": "expanded",
+          "changes": "collapsed",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "collapsed",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "user_message",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          3
+        ],
+        "detail": [
+          "caption-marker"
+        ]
+      },
+      {
+        "fold": {
+          "narrative": "collapsed",
+          "conversation": "hidden",
+          "changes": "hidden",
+          "debug": "hidden",
+          "planning": "collapsed",
+          "search": "hidden",
+          "compact": "collapsed"
+        },
+        "layer": "main",
+        "kind": "other_tool_call",
+        "status": "success",
+        "turn": "first",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "image-marker"
+        ]
+      }
+    ],
+    "hits": {
+      "caption-marker": [
+        1,
+        0,
+        1
+      ],
+      "transcript-marker": [
+        0,
+        0,
+        0
+      ],
+      "image-marker": [
+        1,
+        0,
+        1
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  },
+  "unknown": {
+    "tools": 0,
+    "checked": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "events": [
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          3
+        ],
+        "detail": [
+          "fixture-unknown"
+        ]
+      },
+      {
+        "layer": "protocol",
+        "kind": "protocol",
+        "status": "",
+        "turn": "unset",
+        "lines": [
+          4
+        ],
+        "detail": [
+          "fixture-unknown"
+        ]
+      }
+    ],
+    "hits": {
+      "fixture-unknown": [
+        0,
+        2,
+        2
+      ]
+    },
+    "cache": [
+      [],
+      [],
+      [],
+      []
+    ],
+    "reused": 1,
+    "leaseHit": 1
+  }
+}

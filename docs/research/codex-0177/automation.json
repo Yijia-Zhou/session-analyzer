@@ -1,0 +1,586 @@
+{
+  "scans": {
+    "older.sessions.zstd.cli.paginated.gt256K": {
+      "files": 153,
+      "bytes": 457469215,
+      "lines": 124578,
+      "valid": 124578,
+      "eof": 153
+    },
+    "older.sessions.zstd.cli.paginated.gt1M": {
+      "files": 97,
+      "bytes": 1481047584,
+      "lines": 296742,
+      "valid": 296742,
+      "eof": 97
+    },
+    "unknown.sessions.zstd.vscode.paginated.gt64K": {
+      "files": 9,
+      "bytes": 5976343,
+      "lines": 1296,
+      "valid": 1296,
+      "eof": 9
+    },
+    "older.sessions.zstd.cli.paginated.gt8M": {
+      "files": 15,
+      "bytes": 497647774,
+      "lines": 95266,
+      "valid": 95266,
+      "eof": 15
+    },
+    "older.sessions.zstd.cli.paginated.gt64K": {
+      "files": 127,
+      "bytes": 113003345,
+      "lines": 47200,
+      "valid": 47200,
+      "eof": 127
+    },
+    "older.sessions.zstd.cli.paginated.le64K": {
+      "files": 30,
+      "bytes": 5136817,
+      "lines": 1933,
+      "valid": 1933,
+      "eof": 30
+    },
+    "older.sessions.zstd.spawn.paginated.gt256K": {
+      "files": 136,
+      "bytes": 456633140,
+      "lines": 65246,
+      "valid": 65246,
+      "eof": 136
+    },
+    "older.sessions.zstd.spawn.paginated.gt64K": {
+      "files": 275,
+      "bytes": 219943002,
+      "lines": 50175,
+      "valid": 50175,
+      "eof": 275
+    },
+    "older.sessions.zstd.spawn.paginated.le64K": {
+      "files": 44,
+      "bytes": 12067592,
+      "lines": 2931,
+      "valid": 2931,
+      "eof": 44
+    },
+    "older.sessions.zstd.spawn.paginated.gt1M": {
+      "files": 37,
+      "bytes": 509344669,
+      "lines": 71924,
+      "valid": 71924,
+      "eof": 37
+    },
+    "older.sessions.zstd.spawn.paginated.gt8M": {
+      "files": 4,
+      "bytes": 79032135,
+      "lines": 2878,
+      "valid": 2878,
+      "eof": 4
+    },
+    "older.sessions.zstd.review.paginated.le64K": {
+      "files": 40,
+      "bytes": 7063448,
+      "lines": 1937,
+      "valid": 1937,
+      "eof": 40
+    },
+    "older.sessions.zstd.review.paginated.gt64K": {
+      "files": 171,
+      "bytes": 90089898,
+      "lines": 19090,
+      "valid": 19090,
+      "eof": 171
+    },
+    "older.sessions.zstd.vscode.paginated.gt1M": {
+      "files": 3,
+      "bytes": 23872125,
+      "lines": 5043,
+      "valid": 5043,
+      "eof": 3
+    },
+    "older.sessions.zstd.review.paginated.gt256K": {
+      "files": 45,
+      "bytes": 52750077,
+      "lines": 11820,
+      "valid": 11820,
+      "eof": 45
+    },
+    "unknown.sessions.zstd.vscode.paginated.gt32M": {
+      "files": 4,
+      "bytes": 629483149,
+      "lines": 28933,
+      "valid": 28933,
+      "eof": 4
+    },
+    "older.sessions.zstd.review.paginated.gt1M": {
+      "files": 3,
+      "bytes": 14888749,
+      "lines": 2660,
+      "valid": 2660,
+      "eof": 3
+    },
+    "unknown.sessions.zstd.spawn.paginated.gt256K": {
+      "files": 57,
+      "bytes": 93319282,
+      "lines": 23636,
+      "valid": 23636,
+      "eof": 57
+    },
+    "unknown.sessions.zstd.spawn.paginated.gt1M": {
+      "files": 13,
+      "bytes": 112204410,
+      "lines": 20918,
+      "valid": 20918,
+      "eof": 13
+    },
+    "unknown.sessions.zstd.spawn.paginated.gt64K": {
+      "files": 60,
+      "bytes": 43927103,
+      "lines": 11866,
+      "valid": 11866,
+      "eof": 60
+    },
+    "unknown.sessions.zstd.vscode.paginated.gt1M": {
+      "files": 9,
+      "bytes": 82356364,
+      "lines": 24511,
+      "valid": 24511,
+      "eof": 9
+    },
+    "unknown.sessions.zstd.otherSub.paginated.gt64K": {
+      "files": 62,
+      "bytes": 39157199,
+      "lines": 8298,
+      "valid": 8298,
+      "eof": 62
+    },
+    "unknown.sessions.zstd.otherSub.paginated.le64K": {
+      "files": 51,
+      "bytes": 7478059,
+      "lines": 1169,
+      "valid": 1169,
+      "eof": 51
+    },
+    "older.sessions.zstd.otherSub.paginated.le64K": {
+      "files": 105,
+      "bytes": 23410996,
+      "lines": 4240,
+      "valid": 4240,
+      "eof": 105
+    },
+    "older.sessions.zstd.otherSub.paginated.gt64K": {
+      "files": 136,
+      "bytes": 109219745,
+      "lines": 24085,
+      "valid": 24085,
+      "eof": 136
+    },
+    "unknown.sessions.zstd.vscode.paginated.gt256K": {
+      "files": 12,
+      "bytes": 26607473,
+      "lines": 6187,
+      "valid": 6187,
+      "eof": 12
+    },
+    "older.sessions.zstd.otherSub.paginated.gt256K": {
+      "files": 11,
+      "bytes": 28394040,
+      "lines": 6248,
+      "valid": 6248,
+      "eof": 11
+    },
+    "unknown.sessions.zstd.vscode.paginated.gt8M": {
+      "files": 1,
+      "bytes": 130977118,
+      "lines": 3547,
+      "valid": 3547,
+      "eof": 1
+    },
+    "unknown.sessions.zstd.vscode.paginated.le64K": {
+      "files": 2,
+      "bytes": 127392,
+      "lines": 26,
+      "valid": 26,
+      "eof": 2
+    },
+    "unknown.sessions.zstd.otherSub.paginated.gt256K": {
+      "files": 6,
+      "bytes": 12572715,
+      "lines": 2738,
+      "valid": 2738,
+      "eof": 6
+    },
+    "older.sessions.zstd.vscode.paginated.gt8M": {
+      "files": 1,
+      "bytes": 38152003,
+      "lines": 2316,
+      "valid": 2316,
+      "eof": 1
+    },
+    "older.sessions.zstd.exec.paginated.le64K": {
+      "files": 1,
+      "bytes": 136591,
+      "lines": 11,
+      "valid": 11,
+      "eof": 1
+    },
+    "older.sessions.zstd.exec.paginated.gt256K": {
+      "files": 1,
+      "bytes": 1477304,
+      "lines": 167,
+      "valid": 167,
+      "eof": 1
+    },
+    "older.sessions.zstd.exec.paginated.gt64K": {
+      "files": 1,
+      "bytes": 1103540,
+      "lines": 119,
+      "valid": 119,
+      "eof": 1
+    },
+    "older.sessions.zstd.otherSub.paginated.gt1M": {
+      "files": 1,
+      "bytes": 11382437,
+      "lines": 669,
+      "valid": 669,
+      "eof": 1
+    },
+    "base.sessions.zstd.cli.paginated.gt8M": {
+      "files": 1,
+      "bytes": 84374601,
+      "lines": 29787,
+      "valid": 29787,
+      "eof": 1
+    },
+    "base.sessions.zstd.otherSub.paginated.gt64K": {
+      "files": 49,
+      "bytes": 21285278,
+      "lines": 4400,
+      "valid": 4400,
+      "eof": 49
+    },
+    "base.sessions.zstd.spawn.paginated.gt256K": {
+      "files": 74,
+      "bytes": 138845119,
+      "lines": 37005,
+      "valid": 37005,
+      "eof": 74
+    },
+    "base.sessions.zstd.otherSub.paginated.le64K": {
+      "files": 22,
+      "bytes": 3738564,
+      "lines": 606,
+      "valid": 606,
+      "eof": 22
+    },
+    "base.sessions.zstd.spawn.paginated.gt64K": {
+      "files": 83,
+      "bytes": 67778085,
+      "lines": 13329,
+      "valid": 13329,
+      "eof": 83
+    },
+    "base.sessions.zstd.spawn.paginated.gt1M": {
+      "files": 17,
+      "bytes": 102160025,
+      "lines": 34345,
+      "valid": 34345,
+      "eof": 17
+    },
+    "base.sessions.zstd.otherSub.paginated.gt256K": {
+      "files": 16,
+      "bytes": 22142797,
+      "lines": 7163,
+      "valid": 7163,
+      "eof": 16
+    },
+    "base.sessions.zstd.spawn.paginated.le64K": {
+      "files": 3,
+      "bytes": 963196,
+      "lines": 110,
+      "valid": 110,
+      "eof": 3
+    },
+    "base.sessions.zstd.review.paginated.le64K": {
+      "files": 2,
+      "bytes": 435397,
+      "lines": 54,
+      "valid": 54,
+      "eof": 2
+    },
+    "base.sessions.zstd.review.paginated.gt64K": {
+      "files": 4,
+      "bytes": 2662156,
+      "lines": 467,
+      "valid": 467,
+      "eof": 4
+    },
+    "base.sessions.zstd.review.paginated.gt256K": {
+      "files": 15,
+      "bytes": 28050310,
+      "lines": 4777,
+      "valid": 4777,
+      "eof": 15
+    },
+    "base.sessions.zstd.cli.paginated.gt1M": {
+      "files": 4,
+      "bytes": 35944350,
+      "lines": 12987,
+      "valid": 12987,
+      "eof": 4
+    },
+    "base.sessions.zstd.cli.paginated.gt64K": {
+      "files": 3,
+      "bytes": 2020268,
+      "lines": 420,
+      "valid": 420,
+      "eof": 3
+    },
+    "base.sessions.zstd.cli.paginated.gt256K": {
+      "files": 4,
+      "bytes": 7665203,
+      "lines": 2090,
+      "valid": 2090,
+      "eof": 4
+    },
+    "base.sessions.zstd.cli.paginated.le64K": {
+      "files": 1,
+      "bytes": 164718,
+      "lines": 76,
+      "valid": 76,
+      "eof": 1
+    },
+    "unknown.sessions.plain.vscode.paginated.gt256K": {
+      "files": 2,
+      "bytes": 849089,
+      "lines": 185,
+      "valid": 185,
+      "eof": 2
+    },
+    "target.sessions.zstd.cli.paginated.gt256K": {
+      "files": 5,
+      "bytes": 12316507,
+      "lines": 3398,
+      "valid": 3398,
+      "eof": 5
+    },
+    "target.sessions.zstd.spawn.paginated.gt64K": {
+      "files": 20,
+      "bytes": 16681239,
+      "lines": 2593,
+      "valid": 2593,
+      "eof": 20
+    },
+    "target.sessions.zstd.otherSub.paginated.gt64K": {
+      "files": 9,
+      "bytes": 6538161,
+      "lines": 1821,
+      "valid": 1821,
+      "eof": 9
+    },
+    "target.sessions.zstd.otherSub.paginated.le64K": {
+      "files": 2,
+      "bytes": 393581,
+      "lines": 93,
+      "valid": 93,
+      "eof": 2
+    },
+    "target.sessions.zstd.cli.paginated.gt1M": {
+      "files": 5,
+      "bytes": 25745679,
+      "lines": 8252,
+      "valid": 8252,
+      "eof": 5
+    },
+    "target.sessions.zstd.otherSub.paginated.gt256K": {
+      "files": 1,
+      "bytes": 1065188,
+      "lines": 292,
+      "valid": 292,
+      "eof": 1
+    },
+    "target.sessions.zstd.spawn.paginated.gt256K": {
+      "files": 7,
+      "bytes": 9836260,
+      "lines": 2090,
+      "valid": 2090,
+      "eof": 7
+    },
+    "unknown.sessions.plain.vscode.paginated.gt1M": {
+      "files": 7,
+      "bytes": 21418296,
+      "lines": 6890,
+      "valid": 6890,
+      "eof": 7
+    },
+    "target.sessions.plain.cli.paginated.gt1M": {
+      "files": 4,
+      "bytes": 10141561,
+      "lines": 3699,
+      "valid": 3699,
+      "eof": 4
+    },
+    "target.sessions.plain.otherSub.paginated.gt64K": {
+      "files": 7,
+      "bytes": 1167122,
+      "lines": 166,
+      "valid": 166,
+      "eof": 7
+    },
+    "target.sessions.plain.cli.paginated.gt256K": {
+      "files": 2,
+      "bytes": 1321905,
+      "lines": 325,
+      "valid": 325,
+      "eof": 2
+    },
+    "target.sessions.plain.spawn.paginated.gt1M": {
+      "files": 13,
+      "bytes": 18147365,
+      "lines": 4971,
+      "valid": 4971,
+      "eof": 13
+    },
+    "unknown.sessions.plain.spawn.paginated.gt256K": {
+      "files": 5,
+      "bytes": 4239875,
+      "lines": 1171,
+      "valid": 1171,
+      "eof": 5
+    },
+    "unknown.sessions.plain.spawn.paginated.gt1M": {
+      "files": 14,
+      "bytes": 27027258,
+      "lines": 9125,
+      "valid": 9125,
+      "eof": 14
+    },
+    "unknown.sessions.plain.otherSub.paginated.gt64K": {
+      "files": 4,
+      "bytes": 594420,
+      "lines": 102,
+      "valid": 102,
+      "eof": 4
+    },
+    "unknown.sessions.plain.otherSub.paginated.gt256K": {
+      "files": 5,
+      "bytes": 3725054,
+      "lines": 1003,
+      "valid": 1003,
+      "eof": 5
+    },
+    "target.sessions.plain.vscode.paginated.gt8M": {
+      "files": 1,
+      "bytes": 14647752,
+      "lines": 3363,
+      "valid": 3363,
+      "eof": 1
+    },
+    "target.sessions.plain.otherSub.paginated.gt256K": {
+      "files": 14,
+      "bytes": 6688467,
+      "lines": 1196,
+      "valid": 1196,
+      "eof": 14
+    },
+    "target.sessions.plain.vscode.paginated.gt1M": {
+      "files": 5,
+      "bytes": 21263788,
+      "lines": 6643,
+      "valid": 6643,
+      "eof": 5
+    },
+    "target.sessions.plain.spawn.paginated.gt256K": {
+      "files": 12,
+      "bytes": 9353768,
+      "lines": 2328,
+      "valid": 2328,
+      "eof": 12
+    },
+    "older.archived_sessions.zstd.cli.paginated.le64K": {
+      "files": 4,
+      "bytes": 305769,
+      "lines": 104,
+      "valid": 104,
+      "eof": 4
+    },
+    "older.archived_sessions.zstd.cli.paginated.gt64K": {
+      "files": 6,
+      "bytes": 4759149,
+      "lines": 1274,
+      "valid": 1274,
+      "eof": 6
+    },
+    "older.archived_sessions.zstd.vscode.paginated.gt1M": {
+      "files": 1,
+      "bytes": 6010000,
+      "lines": 312,
+      "valid": 312,
+      "eof": 1
+    },
+    "unknown.archived_sessions.zstd.vscode.paginated.le64K": {
+      "files": 1,
+      "bytes": 252192,
+      "lines": 42,
+      "valid": 42,
+      "eof": 1
+    },
+    "older.archived_sessions.zstd.cli.paginated.gt1M": {
+      "files": 1,
+      "bytes": 6254498,
+      "lines": 873,
+      "valid": 873,
+      "eof": 1
+    },
+    "older.archived_sessions.zstd.spawn.paginated.gt64K": {
+      "files": 2,
+      "bytes": 1965681,
+      "lines": 237,
+      "valid": 237,
+      "eof": 2
+    },
+    "older.archived_sessions.zstd.spawn.paginated.gt256K": {
+      "files": 1,
+      "bytes": 6303167,
+      "lines": 297,
+      "valid": 297,
+      "eof": 1
+    },
+    "older.archived_sessions.zstd.spawn.paginated.gt1M": {
+      "files": 1,
+      "bytes": 2956816,
+      "lines": 104,
+      "valid": 104,
+      "eof": 1
+    },
+    "older.archived_sessions.zstd.spawn.paginated.le64K": {
+      "files": 1,
+      "bytes": 345281,
+      "lines": 27,
+      "valid": 27,
+      "eof": 1
+    },
+    "unknown.archived_sessions.zstd.vscode.paginated.gt64K": {
+      "files": 1,
+      "bytes": 308434,
+      "lines": 22,
+      "valid": 22,
+      "eof": 1
+    }
+  },
+  "inventory": {
+    "files": 2186,
+    "nonSelfThreads": 2177
+  },
+  "hits": {
+    "args.limit": 0,
+    "automation.envelope": 0,
+    "field.imageMetadata.object": 0,
+    "mail.opaque": {
+      "records": 10881,
+      "files": 1096,
+      "threads": 1093
+    },
+    "automation.typed": 0
+  }
+}

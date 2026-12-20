@@ -1,0 +1,141 @@
+{
+  "count": [
+    3,
+    1034
+  ],
+  "paths": 4065,
+  "fourModules": 110,
+  "touchingCommits": 102,
+  "transient": [],
+  "steps": [
+    {
+      "tag": "rust-v0.172.0",
+      "commit": "3d86e43b075adeba2193ec5c22ac92f55afd82e6",
+      "date": "2026-11-23",
+      "paths": 0,
+      "fourModules": 0,
+      "changes": []
+    },
+    {
+      "tag": "rust-v0.173.0",
+      "commit": "fcff6f6317b59220fa4a928b10c8f75cc706960d",
+      "date": "2026-12-01",
+      "paths": 752,
+      "fourModules": 36,
+      "changes": [
+        "+7fcb825b46433c4417c8ebdc5b5d0d08a4dc682e Persist Guardian retention limits in thread settings (#62827)",
+        "+076ac7856b1235947f271930bd7437bae54a0dfc Link agent tool calls to delivered messages in rollout traces (#62709)",
+        "+10ca17496f5c934b9cf4baacda95c4a785f95630 Pass inherited history visibility to the thread store (#62644)",
+        "+7642e80723386d113ee5c95647164f72e3d68d6d Release persisted MCP tool results from active-turn memory (#62641)",
+        "+30c69e60a36897a74dd5a5ca1c7747eb613ed0ad Remove cumulative MCP attribution from requests and rollouts (#62589)"
+      ]
+    },
+    {
+      "tag": "rust-v0.174.0",
+      "commit": "2d42293d1d32079068f1e4ed8aa70fdbf146ec01",
+      "date": "2026-12-03",
+      "paths": 2303,
+      "fourModules": 69,
+      "changes": [
+        "+9f02599a9a6cd6c8f5b5fc87aa1a224225521607 Add `stop_agent` for multi-agent V3 (#65061)",
+        "+214b9007dd7e957532820137d670bad2f07414e2 Restore token usage after compaction on paginated thread resume (#65035)",
+        "+18cf9ef6e741ffacfcc70dc9787289641e3fadd7 Let V3 workers stop after their tool calls finish (#65025)",
+        "+aadf113445c7d94ba8c5956332fd99a9d917a017 Wait for V3 workers to release their slots when stopped (#65008)",
+        "+b26c32c84315c0a103ca619843d90fc015987458 Record model attribution in persisted token usage (#64804)",
+        "+31d8ed6d0fa087fad0bb3adf0b7882449ec8bd4a Resume idle V3 workers with `send_message` (#64750)",
+        "+ae78265f08244e7543e783f217a8b07102653208 Streamline rollout history handling for thread forks (#64704)",
+        "+6bf1e3e68765e1c91e031f692e2b918dcd10365c Persist command completions when approval is declined or fails (#64341)",
+        "+61369c4e95c37ebd3a8cbe8437e3c060d132bc5d Verify manual approval provenance in Guardian transcripts (#64160)",
+        "+ff146c344d1f103e47da9722cbe5c456fce73e96 Support structured dynamic tool results in Code Mode (#63766)",
+        "+77acaa207f59e0f9ecfabdf14a557ff74bee26a2 Keep rejected audio file IDs out of protocol events (#63667)",
+        "+113e0c6d5e1559d7aa68caafc28203479f879788 Allow per-subagent service tiers in `spawn_agent` (#63376)",
+        "+177c406276b6757ffaf49da9de52cd7a64c97dd5 Include completed audio transcripts in Guardian review context (#63368)",
+        "+ca891cecdc76347e58702b1e4237737b8db5b0ad Wake idle root threads on persisted agent messages (#63312)",
+        "+ae6c0c8ac164bdead234d8cdc794dbcdc5b37d28 Exclude per-item usage attribution by default (#63219)",
+        "+0bfb8467da6ace1d0628f36fcda905084d3e0e96 Preserve per-image metadata in app-server image generation items (#62871)"
+      ]
+    },
+    {
+      "tag": "rust-v0.175.0",
+      "commit": "e238de1bcd1053af0d24da373a37391f5dd4df63",
+      "date": "2026-12-08",
+      "paths": 1215,
+      "fourModules": 27,
+      "changes": [
+        "+50372d4b24e7237949b9567b9a3be506e7c87101 Preserve client turn IDs across queueing and recovery (#65369)",
+        "+a5d572b651efd0f61c613b5822e8ac22d015e17a Record Guardian token usage on the requesting turn (#65312)",
+        "+7131f15461cac46fa1f49ba4ac9e44a34d6d7a01 Include the host subagent roster in initial environment context (#65118)",
+        "+b9cbe0d97702c210f54e79583b2eb7811a890e61 Require V3 workers to report results with `send_message` (#65076)"
+      ]
+    },
+    {
+      "tag": "rust-v0.176.0",
+      "commit": "131c5624e2f3e6f26b062c41594b1a53d8eb1981",
+      "date": "2026-12-10",
+      "paths": 1798,
+      "fourModules": 47,
+      "changes": [
+        "+7d49c4a50090a4a68d62b70090586b02e7ac2b73 Capture inline audio transcripts for Guardian approvals (#66512)",
+        "+e8cb6d112c69cc4a1a5f867f68b9145eb64d079e Compact audio history to fit the Responses input limit (#66469)",
+        "+06e3d9bbb00953e87a7c53742c8ed4055f1626c7 Support output schemas for dynamic tools in Code Mode (#66371)",
+        "+80151a56d8274430bae6334b5b494cb304a4be03 Preserve scheduled automation prompts in turn history (#66370)",
+        "+dd9b0cdca7cfc05d12c4b9700e602f7abe8f83b3 Retain delivered async messages in Guardian review history (#66314)",
+        "+55011d8d92a1d145c6ee4031960991b13a2108e2 Expose caller-supplied turn IDs in app-server notifications and history (#66236)",
+        "+5d62ee3f3025880bfbcc0fd509ef8418ea84c72b Allow rollout compression to retry after interruption (#66215)",
+        "+e6944d088c925336f95bab7e9903c26674d58969 Include file-backed tool audio transcripts in Guardian context (#65817)",
+        "+32370a6b9c216215666ce45501d42438c9da1e0f Preserve client turn IDs in lifecycle events and history (#65807)"
+      ]
+    },
+    {
+      "tag": "rust-v0.176.1",
+      "commit": "75de2b373cf20b75481c3891b40188a36838e73b",
+      "date": "2026-12-11",
+      "paths": 3,
+      "fourModules": 0,
+      "changes": []
+    },
+    {
+      "tag": "rust-v0.177.0",
+      "commit": "bc9a4ef2a0554de1e1f8f31733098cf4879efcab",
+      "date": "2026-12-10",
+      "paths": 444,
+      "fourModules": 12,
+      "changes": [
+        "+9b04ebb905d6774c86919479957717e61e03d994 Send queued steers in the first request after auto-compaction (#66531)",
+        "+0861c8e3c48f330876110607552f5af486013f7f Bound MCP tool call arguments and errors in paginated history (#66519)"
+      ]
+    },
+    {
+      "tag": "rust-v0.177.1",
+      "commit": "68bee04c62461278e97c4b88a9b04770aaa8539b",
+      "date": "2026-12-11",
+      "paths": 10,
+      "fourModules": 0,
+      "changes": []
+    },
+    {
+      "tag": "rust-v0.177.2",
+      "commit": "50f488a05be806686c5a512dd32044d8ded0b3ac",
+      "date": "2026-12-11",
+      "paths": 30,
+      "fourModules": 0,
+      "changes": []
+    },
+    {
+      "tag": "rust-v0.177.3",
+      "commit": "58a34cdec07973026e933ce8ee6d436df11d22b9",
+      "date": "2026-12-11",
+      "paths": 3,
+      "fourModules": 0,
+      "changes": []
+    },
+    {
+      "tag": "rust-v0.177.4",
+      "commit": "50c90d2e9294930c2a5ee77eb106498f1e2a096e",
+      "date": "2026-12-12",
+      "paths": 9,
+      "fourModules": 0,
+      "changes": []
+    }
+  ]
+}
