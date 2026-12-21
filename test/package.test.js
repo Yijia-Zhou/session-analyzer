@@ -232,6 +232,7 @@ test('packaged third-party notice preserves the Highlight.js and KaTeX licenses 
   assert.match(notice, /KaTeX 0\.19\.1/u);
   assert.match(notice, /public\/vendor\/katex\/katex\.min\.css/u);
   assert.match(notice, /public\/vendor\/katex\/fonts\/\*\.woff2/u);
+  assert.match(notice, /public\/assets\/app\.js/u);
   assert.ok(notice.includes(katexLicense));
 
   const vendorKatexCss = fs.readFileSync(path.join(repoRoot, 'public', 'vendor', 'katex', 'katex.min.css'), 'utf8');

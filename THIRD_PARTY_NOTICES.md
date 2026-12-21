@@ -45,6 +45,7 @@ Session Analyzer redistributes prebuilt portions of KaTeX 0.19.1 in the followin
 
 - `public/vendor/katex/katex.min.css`
 - `public/vendor/katex/fonts/*.woff2`
+- `public/assets/app.js` (bundled KaTeX runtime for static publisher-overlay math rendering)
 
 KaTeX is available from <https://github.com/KaTeX/KaTeX> and is distributed under the MIT License reproduced below.
 

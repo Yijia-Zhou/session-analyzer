@@ -7,7 +7,7 @@ const { historyMessageSource } = require('./history-presentation');
 const { compareText, sha256 } = require('./static-export-files');
 const { stableJson } = require('./shared/static-projection');
 
-const OVERLAY_REVISION = 2;
+const OVERLAY_REVISION = 3;
 const KINDS = ['turning-point', 'dead-end', 'verification', 'retraction'];
 const FILENAMES = ['annotations.json', 'translations.json', 'sessions.json'];
 const TITLE_LOCALES = ['en', 'zh'];
@@ -146,9 +146,16 @@ function markdownNodes(source) {
         stack.push(node.children);
       } else if (token.type === 'fence' || token.type === 'code_block') {
         children.push({ tag: 'pre', children: [{ tag: 'code', children: [token.content] }] });
-      } else if (token.type === 'math_block') children.push({ tag: 'p', children: [token.meta?.raw ?? token.content] });
-      else if (token.type === 'math_inline') children.push(token.meta?.raw ?? token.content);
-      else if (token.type === 'code_inline') children.push({ tag: 'code', children: [token.content] });
+      } else if (token.type === 'math_block') {
+        children.push({ tag: 'math-block', tex: token.content, raw: token.meta?.raw ?? token.content });
+      } else if (token.type === 'math_inline') {
+        children.push({
+          tag: 'math-inline',
+          tex: token.content,
+          raw: token.meta?.raw ?? token.content,
+          ...(token.meta?.displayMode ? { displayMode: true } : {}),
+        });
+      } else if (token.type === 'code_inline') children.push({ tag: 'code', children: [token.content] });
       else if (token.type === 'hardbreak' || token.type === 'softbreak') children.push({ tag: 'br' });
       else if (token.type === 'hr') children.push({ tag: 'hr' });
       else if (token.type === 'image') children.push(token.content);

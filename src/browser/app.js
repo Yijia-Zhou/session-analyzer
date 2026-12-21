@@ -7166,7 +7166,13 @@ function renderProjectSearchView() {
   el.sessionHeader.innerHTML = `<h2>${escapeHtml(t('projectSearchTitle'))}</h2>`;
   el.analysisPanel.innerHTML = '';
   const progressAttributes = state.projectSearchLoading ? ' data-project-search-progress' : '';
-  replaceTimelineRoot(`<div class="projectSearchState"><p${progressAttributes}>${escapeHtml(message)}</p></div>`, 'non-main');
+  const returnBtn = !active && state.selectedSessionId
+    ? `<button class="smallBtn" type="button" data-return-to-session>${escapeHtml(t('returnToActiveSession'))}</button>`
+    : '';
+  replaceTimelineRoot(`<div class="projectSearchState"><p${progressAttributes}>${escapeHtml(message)}</p>${returnBtn}</div>`, 'non-main');
+  el.timeline.querySelector('[data-return-to-session]')?.addEventListener('click', () => {
+    setSearchScope('session', { mobileView: false }).catch(showError);
+  });
   el.detail.innerHTML = '';
   state.searchSurfaceContexts.timeline = '';
   state.searchSurfaceContexts.detail = '';

@@ -2270,6 +2270,11 @@ body[data-project-mode='selecting'] .searchAssist {
   width: 100%;
 }
 
+.sessionRow.hasSessionChildren .sessionItem {
+  max-height: 11rem;
+  padding-bottom: 1.5rem;
+}
+
 .sessionChildrenToggle {
   align-items: center;
   background: var(--panel);

@@ -15,4 +15,5 @@ require('../shared/folding');
 require('./navigation');
 require('./event-chips');
 require('./detail-presentation');
+require('./overlay-math');
 require('./app');
