@@ -48,6 +48,9 @@ test('exported viewer runs from a subpath with only static files', { timeout: 12
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await openPage(t, browser, site);
+  const diagnostics = page.locator('#sourceDiagnostics');
+  assert.match(await diagnostics.textContent(), /inferred from the available files/);
+  assert.doesNotMatch(await diagnostics.textContent(), /Some source files could not be read/);
   const { events } = await site.transport.request(`/api/sessions/${first.id}/timeline?limit=500`);
   assert.equal(await page.locator('#projectSwitchControl').isDisabled(), true);
   assert.equal(await page.locator('#projectRefreshBtn').isDisabled(), true);
@@ -138,6 +141,7 @@ test('exported viewer runs from a subpath with only static files', { timeout: 12
 
   await page.locator('#localeSelect').selectOption('zh-CN');
   await page.waitForFunction(() => window.sessionAnalyzerLocale === 'zh-CN');
+  assert.match(await diagnostics.textContent(), /已根据现有文件推断当前会话文件/);
   assert.equal(await page.locator('#projectRefreshBtn').isDisabled(), true);
 
   const other = fixture.sessions.find(({ id }) => id !== first.id);

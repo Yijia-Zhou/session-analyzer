@@ -7100,10 +7100,11 @@ async function prepareCodexHistoryCandidates(candidates, inspections, discovered
   const confirmedSingleFiles = new Set();
   plans.archivedDependencyFileCount = inspectedArchiveCount;
   const invalidHints = new Set(pointer.evidence.entries.filter((entry) => entry.status === 'invalid').map((entry) => entry.sessionId));
-  for (const diagnostic of resolved.diagnostics) if (affectedIds.includes(diagnostic.sessionId)) onDiagnostic({
+  const affectedSet = new Set(affectedIds);
+  for (const diagnostic of resolved.diagnostics) if (affectedSet.has(diagnostic.sessionId)) onDiagnostic({
     code: diagnostic.code, path: diagnostic.sourceFile, message: 'The explicit Codex rollout history could not be resolved completely.' });
   for (const plan of resolved.plans) {
-    if (!affectedIds.includes(plan.sessionId) || invalidHints.has(plan.sessionId)) continue;
+    if (!affectedSet.has(plan.sessionId) || invalidHints.has(plan.sessionId)) continue;
     // Only a proven same-owner replacement for a particular frozen edge can
     // account for its failed live file. Other unreadable heads stay unresolved.
     const recovered = new Set();
@@ -7142,7 +7143,6 @@ async function prepareCodexHistoryCandidates(candidates, inspections, discovered
       entry: structuredClone(pointer.evidence.entries.find((entry) => entry.sessionId === plan.sessionId) || null) };
     plans.set(headFile, plan);
   }
-  const affectedSet = new Set(affectedIds);
   const remainingCandidates = candidates.filter((file) => confirmedSingleFiles.has(file)
     || !affectedSet.has(inspections.get(file)?.leadingSessionId || codexSessionIdFromFilePath(file)));
   candidates.splice(0, candidates.length, ...remainingCandidates, ...plans.keys());
