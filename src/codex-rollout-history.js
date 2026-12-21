@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { logicalRolloutPath } = require('./codex-rollout-storage');
 
 // Pinned authority: rust-v0.162.1 rollout/src/recorder.rs, ordinal.rs,
 // and protocol/src/protocol.rs HistoryPosition. RolloutId is physical identity;
@@ -38,6 +39,11 @@ function safeSourceFile(file) {
   if (parts[0] === '..' && parts[1] === 'archived_sessions')
     return parts.slice(2).length > 0 && parts.slice(2).every((part) => part && part !== '.' && part !== '..');
   return !parts.includes('..');
+}
+
+function rolloutPathKey(file) {
+  // Only Windows folds path case and treats backslashes as separators.
+  return logicalRolloutPath(process.platform === 'win32' ? path.normalize(file).toLowerCase() : file);
 }
 
 function validateHistorySegmentBoundary(segment, physicalRecordCount, consumedBytes) {
@@ -111,9 +117,9 @@ function resolveRolloutHistoryPlans(artifacts, options = {}) {
     const currentPath = options.currentPaths?.get(sessionId);
     const relativeHint = currentPath && path.isAbsolute(currentPath) && options.sessionsRoot
       ? path.relative(options.sessionsRoot, currentPath) : currentPath;
-    const comparable = (value) => String(value || '').replace(/\\/gu, '/').toLowerCase().replace(/\.jsonl\.zst$/u, '.jsonl');
+    const pointerKey = currentPath && rolloutPathKey(relativeHint);
     const heads = currentPath
-      ? nodes.filter((node) => comparable(node.sourceFile) === comparable(relativeHint))
+      ? nodes.filter((node) => rolloutPathKey(node.sourceFile) === pointerKey)
       : nodes.filter((node) => !node.identity || !referenced.has(node.identity.rolloutId));
     if (heads.length !== 1) {
       for (const node of nodes) if (node.error === 'CODEX_HISTORY_BASE_INVALID') diagnose(node.error, sessionId, node.sourceFile);
