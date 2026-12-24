@@ -27,9 +27,14 @@ test('the plain export matches the frozen data and agent text snapshot', async (
   const { directory, codexHome, repo } = await createStaticExportFixture();
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const out = path.join(directory, 'site');
-  await exportStaticSite({ source: 'codex', codexHome, repo, projectPathSemantics: 'posix', agentText: true, out });
+  const report = await exportStaticSite({ source: 'codex', codexHome, repo, projectPathSemantics: 'posix', agentText: true, out });
+  assert.equal(report.sessionCount, 5);
+  assert.deepEqual(report.diagnosticCounts, {
+    CODEX_CURRENT_ROLLOUT_UNAVAILABLE: 1,
+    CODEX_HISTORY_HEAD_INFERRED: 5,
+  });
   const files = await readTree(out, { snapshot: true });
-  assert.equal(sha256(JSON.stringify(files)), '1b810b08ab8640075648dc40ac3ccf93e3733c9fb00dca5c7c983e82e36f83d1',
+  assert.equal(sha256(JSON.stringify(files)), 'cbc44eafe8b9da67227a5b89784071ef3a13946b72fe0871624f5464622bcf79',
     'Regenerate with node scripts/static-export-tree-hash.js --snapshot');
 });
 
