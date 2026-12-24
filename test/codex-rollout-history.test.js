@@ -122,6 +122,62 @@ async function historyFixture(t) {
   return { repoRoot, codexHome, sessionsRoot, firstRows, secondRows, options: { repoRoot, codexHome, currentRolloutPathsForTests: new Map([[ROOT, path.join(sessionsRoot, file(ONE))]]) } };
 }
 
+test('current rollout matching preserves native path case and logical Zstd siblings', () => {
+  const sourceFile = 'UPPER/' + file(ONE);
+  const artifacts = [node(ROOT), node(ONE, base(ROOT, 2, 100), { sourceFile })];
+  const select = (hint) => resolveRolloutHistoryPlans(artifacts, { currentPaths: new Map([[ROOT, hint]]) });
+  assert.equal(select(sourceFile + '.zst').plans[0].headSourceFile, sourceFile);
+  const differentCase = select(path.join('upper', file(ONE)));
+  if (process.platform === 'win32') {
+    assert.equal(differentCase.plans[0].headSourceFile, sourceFile);
+  } else {
+    assert.equal(differentCase.plans.length, 0);
+    assert.ok(codes(differentCase).has('CODEX_HISTORY_CURRENT_PATH_UNRESOLVED'));
+  }
+});
+
+test('SQLite cannot select a different rollout through a case-only directory mismatch', async (t) => {
+  const { DatabaseSync } = require('node:sqlite');
+  const { sessionsRoot, repoRoot, codexHome } = await historyFixture(t);
+  const upper = path.join(sessionsRoot, 'UPPER');
+  const lower = path.join(sessionsRoot, 'upper');
+  await fs.mkdir(upper);
+  const createdLower = await fs.mkdir(lower, { recursive: true });
+  if (process.platform === 'win32' || !createdLower) {
+    return t.skip('requires a case-sensitive POSIX filesystem');
+  }
+  const name = path.basename(file(ONE));
+  const target = path.join(upper, name);
+  await fs.rename(path.join(sessionsRoot, file(ONE)), target);
+  for (const pointer of [path.join(lower, name), target]) {
+    const db = new DatabaseSync(path.join(codexHome, 'state_5.sqlite'));
+    try {
+      db.exec('CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, rollout_path TEXT)');
+      db.prepare('INSERT OR REPLACE INTO threads VALUES (?, ?)').run(ROOT, pointer);
+    } finally {
+      db.close();
+    }
+    for (const build of [codex.buildIndex, codex.buildSourceBackedIndex]) {
+      const index = await build({ repoRoot, codexHome });
+      try {
+        if (pointer !== target) {
+          assert.equal(index.sessions.length, 0);
+          assert.equal(index.sourceDiagnostics.counts.CODEX_HISTORY_CURRENT_PATH_UNRESOLVED, 1);
+          continue;
+        }
+        assert.deepEqual(index.sessions.map((session) => session.sourceFile), [path.relative(sessionsRoot, target)]);
+        if (build === codex.buildSourceBackedIndex) {
+          await validateIndexOwnershipForCommit(index, 'codex');
+          const session = await materializeSessionForIndex(index, index.sessions[0]);
+          assert.ok(session.logicalEvents.some((event) => event.searchText.includes('current-head-message')));
+        }
+      } finally {
+        await disposeIndexResources(index);
+      }
+    }
+  }
+});
+
 test('paired audio at the same line of two rollouts is labeled with its physical file', async t => {
   const f = await historyFixture(t);
   const text = 'same submitted text';
