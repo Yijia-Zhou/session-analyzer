@@ -99,6 +99,70 @@ async function makeFileNavigationFixture(t) {
     lastEventId: session.logicalEvents.filter((event) => event.kind === 'patch').at(-1).id };
 }
 
+test('DeepSeek forks retain inherited context and only link to indexed parents', async (t) => {
+  const { buildDeepSeekIndex } = require('../src/deepseek-harness');
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'deepseek-fork-'));
+  t.after(() => fsp.rm(home, { recursive: true, force: true }));
+  const sourceHome = path.join(home, 'sessions');
+  const user = (seq, text) => ({
+    type: 'user/message', seq, time: seq + 1, surfaceOp: 'append',
+    data: { id: `u${seq}`, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] },
+  });
+  for (const [id, fields, prompt] of [
+    ['fork', {}, 'Continuation prompt'],
+    ['side', { origin: 'side', parentSession: 'missing' }, 'Side prompt'],
+    ['rewind', { origin: 'rewind', parentSession: 'absent' }, 'Rewind prompt'],
+    ['linked', { origin: 'side', parentSession: 'fork' }, 'Linked side prompt'],
+  ]) {
+    await writeJsonl(path.join(sourceHome, 'project', id, 'session.v4.jsonl'), [
+      { type: 'session', id, version: 4, cwd: home, createdAt: 2, delegationDepth: 0, isSeeded: true, ...fields },
+      user(0, 'Inherited prompt'),
+      { type: 'session/end-seed', seq: 1, time: 2, data: { inherited: true } },
+      user(2, prompt),
+    ]);
+  }
+  const index = await buildDeepSeekIndex({ sourceHome, repoRoot: home });
+  const { page } = await openApp(t, index, { locale: 'zh-CN', skipProjectReindex: true });
+  const card = id => page.locator(`[data-session-id="deepseek-harness:${id}"]`);
+  const context = page.locator('[data-inherited-context]');
+  const parentButton = context.locator('[data-inherited-parent-session]');
+  const header = page.locator('#sessionHeader');
+  await card('fork').click();
+  await context.filter({ hasText: '未记录父会话 ID' }).waitFor();
+  assert.equal(await parentButton.count(), 0);
+  assert.equal(await header.locator('[data-reading-session]').count(), 0);
+  assert.match(await context.innerText(), /seq 1/);
+  assert.equal(await header.locator('.sessionMetaChip').filter({ hasText: '物化式分叉' }).count(), 1);
+  assert.match(await card('fork').locator('.relationshipChip').innerText(), /物化式分叉/);
+  await context.locator('summary').click();
+  assert.match(await context.innerText(), /Inherited prompt/);
+  const events = page.locator('#timeline .event[data-event-id]');
+  await events.filter({ hasText: 'Continuation prompt' }).waitFor();
+  assert.equal(await events.count(), 1);
+
+  for (const [id, parent, label] of [['side', 'missing', /旁支会话.*missing/], ['rewind', 'absent', /回退分支.*absent/]]) {
+    await card(id).click();
+    await context.filter({ hasText: parent }).waitFor();
+    assert.equal(await parentButton.count(), 0);
+    assert.equal(await header.locator('[data-reading-session]').count(), 0);
+    assert.match(await header.innerText(), label);
+    assert.match(await card(id).locator('.relationshipChip').innerText(), label);
+  }
+
+  const toggle = page.locator('[data-session-children-toggle="deepseek-harness:fork"]');
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  const linked = card('linked');
+  assert.match(await linked.locator('.relationshipChip').innerText(), /旁支会话.*Continuation prompt/);
+  await linked.click();
+  await parentButton.waitFor();
+  assert.match(await header.innerText(), /旁支会话.*Continuation prompt/);
+  assert.equal(await header.locator('[data-reading-session="deepseek-harness:fork"]').count(), 1);
+  assert.equal(await parentButton.getAttribute('data-inherited-parent-session'), 'deepseek-harness:fork');
+  await parentButton.click();
+  await events.filter({ hasText: 'Continuation prompt' }).waitFor();
+  assert.equal(await card('fork').getAttribute('aria-current'), 'true');
+});
+
 test('DeepSeek workflow member evidence and raw owners navigate across layers with exact reading return', async (t) => {
   const { buildDeepSeekIndex } = require('../src/deepseek-harness');
   const index = await buildDeepSeekIndex({ sourceHome: path.join(__dirname, '../test/fixtures/deepseek-harness-phase2b/sessions'),

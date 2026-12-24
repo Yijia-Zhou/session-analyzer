@@ -10,7 +10,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { createTranscriptMarkdownRenderer } = require('./shared/transcript-markdown');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { sanitizeLogicalDetailValue } = require('./shared/logical-detail-sanitizer');
-const { isPathInsideOrSame, resolveFsPath } = require('./shared/fs-path');
+const { isPathInsideOrSame } = require('./shared/fs-path');
 const { createProjectPathContext, projectPathFor, projectSelection, projectContextIndexFields, projectPathMatches } = require('./project-path-context');
 const { projectPathContains } = require('./shared/project-path');
 const planFacet = require('./shared/plan-facet');
@@ -21,6 +21,7 @@ const {
 const { createSessionQuery } = require('./session-query');
 const { codeModePresentationContextMap } = require('./shared/code-mode-presentation-context');
 const storage = require('./deepseek-harness-storage');
+const sqlite = require('./deepseek-harness-sqlite');
 const { projectSearchJson } = require('./search-json');
 const { embeddedStreamFacts } = require('./deepseek-harness-stream');
 const { readSubagentCatalog, readSubagentMessage } = require('./deepseek-subagents');
@@ -44,6 +45,7 @@ const CODE_MODE_SCRIPT_OPERATION_KIND = 'code_mode_script_operation';
 const LLM_RETRY_EVENT_TYPES = new Set(['llm/retry', 'llm/retry-started']);
 const CODE_DISPATCH_START_TYPES = new Set(['tool/code-dispatch-start', 'tool/ptc-dispatch-start']);
 const CODE_DISPATCH_END_TYPES = new Set(['tool/code-dispatch', 'tool/ptc-dispatch']);
+const TOOL_EVENT_KINDS = new Set(['command', 'patch', 'other_tool_call', 'code_mode_operation']);
 const PERMISSION_EVENT_TYPES = new Set(['permission/preset', 'sandbox/mode', 'approval/policy']);
 const SANDBOX_MODES = new Set(['read-only', 'workspace-write', 'danger-full-access']);
 const APPROVAL_POLICIES = new Set(['ask', 'never']);
@@ -62,12 +64,10 @@ const DSH_FORK_SEGMENTS = Object.freeze([
 ]);
 
 
-// Union of the accepted v0 (b150a551…, 0.1.1-rc.2) and v4
-// (477b4f42…, 0.1.7-rc.2) types, with later format-4 records through
-// da0d9842… (0.2.3-alpha.4), including the RC Action Cards plugin record.
-// Known-but-unmodeled types
-// stay explicit Protocol fallback; anything outside this set is an unknown
-// plugin/third-party event and must never be silently dropped.
+// Union of accepted v0 and v4 event vocabularies through DSH 0.3.0-rc.5
+// (42235f1263, packages/core/session/src/known-event-types.ts).
+// Known but unmodeled events stay in Protocol. Preserve unknown records with
+// a warning so new and third-party events remain visible.
 const KNOWN_DS_EVENT_TYPES = new Set([
   'action-cards/decision',
   'agent-preset/selected',
@@ -371,6 +371,45 @@ function isShellTool(name) {
   return ['bash', 'pwsh'].includes(String(name || '').toLowerCase());
 }
 
+function hasPatchInput(args) {
+  return typeof args?.input === 'string' && args.input.trim().length > 0;
+}
+
+function directToolKind(data, version) {
+  if (isShellTool(data.name)) return 'command';
+  if (safeString(data.name).toLowerCase() === 'run_code') return 'code_mode_operation';
+  if (version === 4 && safeString(data.callId).trim()) {
+    if (data.name === 'apply_patch' && hasPatchInput(parseToolArguments(data.arguments))) return 'patch';
+    if (data.name === 'cua_run_code' && typeof parseToolArguments(data.arguments)?.code === 'string') return 'code_mode_operation';
+  }
+  return 'other_tool_call';
+}
+
+function settledToolStatus(kind, failed, shellStatus) {
+  if (failed) return 'failed';
+  // "Patch applied" requires positive result evidence from the unique owner.
+  if (kind === 'patch') return 'completed';
+  return shellStatus || 'success';
+}
+
+// DSH 42235f12, fs/tool-fs/src/apply-patch-output.ts. The request can
+// include skipped operations. Only recorded result hunks prove file effects;
+// creations and some removals have no hunk, even on a completed patch.
+function applyPatchResultMetadata(logical, meta) {
+  if (logical.status !== 'completed' || typeof meta?.stopped !== 'boolean'
+      || !Array.isArray(meta.diffs) || !meta.diffs.every(hunk => isPlainRecord(hunk)
+        && safeString(hunk.path).trim() && (hunk.oldText === null || typeof hunk.oldText === 'string')
+        && typeof hunk.newText === 'string')) return;
+  if (meta.stopped) {
+    // The writer can report cancellation, partial failure or unknown outcome
+    // through this single flag, even with a successful tool invocation.
+    logical.status = 'incomplete';
+    logical.severity = 'warning';
+  } else logical.status = 'success';
+  logical.touchedFiles = [...new Set(meta.diffs.map(hunk => hunk.path)
+    .filter(file => file === sanitizeLogicalDetailValue(file)))];
+}
+
 function commandTextForTool(name, argumentsText) {
   if (!isShellTool(name)) return '';
   const args = parseToolArguments(argumentsText);
@@ -625,7 +664,7 @@ function makeRawEvent(record, recordOrdinal, sourceFile, sessionId) {
     source: {
       file: sourceFile,
       recordOrdinal,
-      line: recordOrdinal + 1,
+      ...(sourceFile === sqlite.SOURCE_FILE ? {} : { line: recordOrdinal + 1 }),
     },
     sourceLocator: {
       type: storage.DEEPSEEK_STORAGE_LOCATOR_TYPE,
@@ -718,7 +757,7 @@ function codeModePhysicalRef(raw) {
 function attachCodeModeOperation(event, sessionId, call, resultRaw = null) {
   const callRef = codeModePhysicalRef(call.raw);
   const outputRef = resultRaw ? codeModePhysicalRef(resultRaw) : null;
-  const span = resultRaw && callRef.file === outputRef.file
+  const span = resultRaw && callRef.line !== null && outputRef.line !== null && callRef.file === outputRef.file
     ? {
       file: callRef.file,
       startLine: callRef.line,
@@ -919,8 +958,9 @@ function makeEmptySession(filePath, relFile, header, committedBytes) {
   const sourceParentSessionId = header.parentSession || '';
   const parentSessionId = sourceParentSessionId ? `${SOURCE_KIND}:${sourceParentSessionId}` : '';
   const subagent = header.origin === 'subagent';
-  // Side conversations and historical ordinary forks record their fork source
-  // in the header. Subagent fork lineage requires separate evidence below.
+  // Side conversations, rewind children and historical ordinary forks may
+  // name their source. New ordinary forks can inherit a prefix without an ID.
+  // Only an explicit subagent origin classifies the child as a subagent.
   const forkedFromSessionId = sourceParentSessionId && !subagent ? parentSessionId : '';
   const seedLength = Number.isSafeInteger(header.seedLength) ? header.seedLength : null;
   return {
@@ -1088,7 +1128,7 @@ function resolveApprovalToolRef(session, asked, askedFacts, toolCallsById, seedB
   if (call && call.eventSeq >= childStart) {
     for (const event of session.logicalEvents) {
       if (event.layer !== 'main'
-          || (event.kind !== 'command' && event.kind !== 'other_tool_call' && event.kind !== 'code_mode_operation')
+          || !TOOL_EVENT_KINDS.has(event.kind)
           || !event.rawRefs.some(ref => ref.rawId === call.raw.rawId)) continue;
       targets.set(event.id, event);
     }
@@ -1508,6 +1548,7 @@ function finalizeSession(session, repoRoot, repairOnlyTurnIds = new Set(), proje
   session.title = String(session.title || '').slice(0, 240);
   session.counts = emptyCounts();
   const toolUsage = new Map();
+  const patchCounts = new Map();
   const failedCommands = [];
   const timelineKinds = new Map();
   const protocolSubtypes = new Map();
@@ -1527,8 +1568,10 @@ function finalizeSession(session, repoRoot, repairOnlyTurnIds = new Set(), proje
     if (event.kind === 'user_message') session.counts.userMessages += 1;
     if (event.kind === 'assistant_message') session.counts.assistantMessages += 1;
     if (event.kind === 'reasoning') session.counts.reasoning += 1;
-    if (event.kind === 'command' || event.kind === 'other_tool_call' || event.kind === 'code_mode_operation') {
-      session.counts.toolCalls += 1;
+    if (TOOL_EVENT_KINDS.has(event.kind)) session.counts.toolCalls += 1;
+    if (event.kind === 'patch') {
+      session.counts.patches += 1;
+      for (const file of event.touchedFiles) patchCounts.set(file, (patchCounts.get(file) || 0) + 1);
     }
     if (event.toolName) toolUsage.set(event.toolName, (toolUsage.get(event.toolName) || 0) + 1);
     if (event.kind === 'command') {
@@ -1563,7 +1606,7 @@ function finalizeSession(session, repoRoot, repairOnlyTurnIds = new Set(), proje
     toolUsage: [...toolUsage.entries()].sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count })),
     failedCommands: failedCommands.slice(0, 100),
     slowCommands: [],
-    patchedFiles: [],
+    patchedFiles: [...patchCounts].sort((a, b) => b[1] - a[1]).map(([file, count]) => ({ file, count })),
     tokenStats: { maxObserved: 0 },
     timelineStats: [...timelineKinds.entries()].sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count })),
     protocolStats: [...protocolSubtypes.entries()].sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count })),
@@ -1577,20 +1620,12 @@ function finalizeSession(session, repoRoot, repairOnlyTurnIds = new Set(), proje
   return session;
 }
 
-function isStoppedNativePatch(name, args, metadata) {
-  return name === 'apply_patch' && typeof args?.input === 'string'
-    && metadata?.stopped === true && Array.isArray(metadata.diffs);
-}
-
 function addPendingToolResult(session, call, resultRaw, resultEvent) {
   const resultText = toolResultText(resultEvent);
   const failed = toolResultIsError(resultEvent);
   const outcomeUnknown = resultEvent.data?.message?.role === 'tool'
     && resultEvent.data?.error?.code === 'TOOL_OUTCOME_UNKNOWN';
-  const normalizedName = String(call.name || '').toLowerCase();
-  const kind = isShellTool(normalizedName)
-    ? 'command'
-    : (normalizedName === 'run_code' ? 'code_mode_operation' : 'other_tool_call');
+  const kind = call.kind;
   const command = commandTextForTool(call.name, call.arguments);
   const args = parseToolArguments(call.arguments);
   const nativeResult = resultEvent.data?.message?.role === 'tool';
@@ -1598,8 +1633,8 @@ function addPendingToolResult(session, call, resultRaw, resultEvent) {
     ? deepSeekShellResult(call.name, args, resultEvent.data.message.content, failed) : null;
   const shortHandoff = shellResult?.shortHandoff === true;
   const shellStatus = shortHandoff ? '' : shellResult?.status;
-  const status = outcomeUnknown ? 'incomplete' : (failed ? 'failed' : shellStatus || 'success');
-  const codeDescription = normalizedName === 'run_code' && typeof args?.description === 'string'
+  const status = outcomeUnknown ? 'incomplete' : settledToolStatus(kind, failed, shellStatus);
+  const codeDescription = kind === 'code_mode_operation' && typeof args?.description === 'string'
     ? args.description
     : '';
   const preview = kind === 'command'
@@ -1637,13 +1672,10 @@ function addPendingToolResult(session, call, resultRaw, resultEvent) {
 }
 
 function makeIncompleteToolEvent(session, call) {
-  const normalizedName = String(call.name || '').toLowerCase();
-  const kind = isShellTool(normalizedName)
-    ? 'command'
-    : (normalizedName === 'run_code' ? 'code_mode_operation' : 'other_tool_call');
+  const kind = call.kind;
   const command = commandTextForTool(call.name, call.arguments);
   const args = parseToolArguments(call.arguments);
-  const codeDescription = normalizedName === 'run_code' && typeof args?.description === 'string'
+  const codeDescription = kind === 'code_mode_operation' && typeof args?.description === 'string'
     ? args.description
     : '';
   const logical = makeLogicalEvent({
@@ -1866,10 +1898,10 @@ function makeCodeDispatchEvent(session, node, outerCall, formatVersion) {
   const shellResult = settled ? deepSeekShellResult(facts.name, args, settled.event.data.content, failed) : null;
   const nativeSettlement = formatVersion === 4 && settled?.event.type === 'tool/ptc-dispatch';
   const shellStatus = shellResult?.shortHandoff && !nativeSettlement ? '' : shellResult?.status;
-  const patchStopped = nativeSettlement
-    && isStoppedNativePatch(facts.name, args, settled.event.data.meta);
-  const status = settled ? (failed ? 'failed' : shellStatus || (patchStopped ? 'incomplete' : 'success')) : 'incomplete';
-  const kind = isShellTool(facts.name) ? 'command' : 'other_tool_call';
+  const nativeDispatch = formatVersion === 4 && start?.event.type === 'tool/ptc-dispatch-start';
+  const kind = isShellTool(facts.name) ? 'command'
+    : nativeDispatch && facts.name === 'apply_patch' && hasPatchInput(facts.arguments) ? 'patch' : 'other_tool_call';
+  const status = settled ? settledToolStatus(kind, failed, shellStatus) : 'incomplete';
   const rawRows = [start, settled]
     .filter(Boolean)
     .sort((left, right) => left.event.seq - right.event.seq);
@@ -1898,6 +1930,9 @@ function makeCodeDispatchEvent(session, node, outerCall, formatVersion) {
     rawRefs: rawRows.map((row) => dshRawRef(row.raw)),
     channels: rawRows.map((row) => row.event.type),
   });
+  if (kind === 'patch' && settled?.event.data.isError === false && !settled.event.data.error) {
+    applyPatchResultMetadata(logical, settled.event.data.meta);
+  }
   node.logical = logical;
   return logical;
 }
@@ -1934,6 +1969,12 @@ function projectCodeDispatches(session, rows, toolCallsById, formatVersion) {
     }
     const start = starts[0] || null;
     const settled = settlements[0] || null;
+    // Only legacy tool/code-dispatch permits a settlement without a start.
+    // Native v4 PTC requires an exact prior start before attributing effects.
+    if (!start && settled?.event.type === 'tool/ptc-dispatch') {
+      invalidRows.push({ row: settled, reason: `missing dispatch start for ${subCallId}` });
+      continue;
+    }
     if (start && settled && settled.event.seq < start.event.seq) {
       for (const row of group) invalidRows.push({ row, reason: `settlement precedes start for ${subCallId}` });
       continue;
@@ -1954,8 +1995,9 @@ function projectCodeDispatches(session, rows, toolCallsById, formatVersion) {
     if (node.invalidReason) return null;
     const { rootCallId, parentCallId, subCallId } = node.facts;
     const outerCall = toolCallsById.get(rootCallId);
-    if (!outerCall || String(outerCall.name || '').toLowerCase() !== 'run_code') {
-      node.invalidReason = `root ${rootCallId} is not an outer run_code call`;
+    if (outerCall?.kind !== 'code_mode_operation') {
+      node.invalidReason = `root ${rootCallId} is not an outer run_code call`
+        + (node.rows[0].event.type.startsWith('tool/ptc-dispatch') ? ' or cua_run_code call' : '');
       return null;
     }
     if (parentCallId === rootCallId) return 1;
@@ -3011,7 +3053,7 @@ function applyDeepSeekLineage(session) {
 }
 
 function deepSeekDerivedSessionKind(session) {
-  if (session?.primarySessionMetaKind) return session.primarySessionMetaKind;
+  if (session?.primarySessionMetaKind === 'side' || session?.primarySessionMetaKind === 'subagent') return session.primarySessionMetaKind;
   return '';
 }
 
@@ -3025,12 +3067,9 @@ async function parseSessionArtifact(filePath, relFile, repoRoot, signal, options
   const acceptedSnapshot = options.acceptedSnapshot || null;
   const committedRead = await observeMaterializationPhase(
     'deepseek_materialization_source_read',
-    () => storage.readCommittedArtifactPrefix(
-      filePath,
-      compression,
-      signal,
-      acceptedSnapshot,
-    ),
+    () => options.snapshot
+      ? sqlite.readSnapshot(filePath, options.sessionId, signal, null, options.snapshot)
+      : storage.readCommittedArtifactPrefix(filePath, compression, signal, acceptedSnapshot),
   );
   return observeMaterializationPhase(
     'deepseek_materialization_reconstruction',
@@ -3056,7 +3095,7 @@ async function reconstructSessionArtifact(
   const compression = options.compression || storage.compressionForArtifact(filePath);
   const prefix = committedRead.prefix;
   if (prefix.recordTexts.length === 0) throw storage.storageError('empty or header-less session log');
-  const header = storage.parseHeaderText(prefix.recordTexts[0], storage.parseSessionArtifactName(filePath)?.version);
+  const header = committedRead.header || storage.parseHeaderText(prefix.recordTexts[0], storage.parseSessionArtifactName(filePath)?.version);
   const session = makeEmptySession(filePath, relFile, header, prefix.committedBytes);
   if (header.version === 4) {
     let inheritedBoundary = null;
@@ -3073,6 +3112,7 @@ async function reconstructSessionArtifact(
       if (record.data?.inherited === true) inheritedBoundary = record.seq;
     }
     if (header.isSeeded !== (inheritedBoundary !== null)
+        || (committedRead.inheritedCount !== undefined && committedRead.inheritedCount !== (inheritedBoundary ?? 0))
         || (inheritedBoundary !== null && (!Number.isSafeInteger(inheritedBoundary) || inheritedBoundary < 0))) {
       throw storage.storageError('corrupt session log: isSeeded disagrees with the inherited seed marker');
     }
@@ -3080,7 +3120,7 @@ async function reconstructSessionArtifact(
   }
   session.lineCount = prefix.recordTexts.length;
   session._sourceIdentity = committedRead.fileIdentity;
-  session._committedPrefixDigest = storage.hashBuffer(
+  session._committedPrefixDigest = committedRead.digest || storage.hashBuffer(
     committedRead.buffer.subarray(0, prefix.committedBytes),
   );
   session._compression = compression;
@@ -3331,6 +3371,7 @@ async function reconstructSessionArtifact(
     } else if (event.type === 'tool/call') {
       const call = {
         callId: data.callId,
+        kind: directToolKind(data, header.version),
         name: data.name,
         arguments: data.arguments,
         turn: data.turn,
@@ -3504,7 +3545,8 @@ async function reconstructSessionArtifact(
       session.logicalEvents.push(logical);
     } else if (event.type === 'subagent/descriptor') {
       const descriptor = parseSubagentDescriptorData(data);
-      if (descriptor) session._subagentDescriptor = descriptor;
+      // An inherited descriptor belongs to the ancestor, including its label.
+      if (descriptor && event.seq >= childOwnedStartSeq) session._subagentDescriptor = descriptor;
       session.logicalEvents.push(makeProtocolEvent(session.id, event, raw, event.type, {
         label: descriptor ? 'Subagent descriptor' : 'Subagent descriptor (unsupported version)',
         role: 'system',
@@ -3613,10 +3655,10 @@ async function reconstructSessionArtifact(
   for (const { call, event, logical, shortHandoff } of originalToolResultsBySeq.values()) {
     throwIfAborted(signal);
     if (header.version !== 4 || event.surfaceOp !== 'append' || call.eventSeq < childOwnedStartSeq
-        || logical.status !== 'success' || toolCallsById.get(call.callId) !== call
-        || nativeAppendResultsByCall.get(call.callId) !== 1) continue;
-    if (shortHandoff || (call.name === 'apply_patch'
-        && isStoppedNativePatch(call.name, parseToolArguments(call.arguments), event.data.meta))) {
+        || toolCallsById.get(call.callId) !== call || nativeAppendResultsByCall.get(call.callId) !== 1) continue;
+    if (logical.kind === 'patch' && event.data.message.isError === false) {
+      applyPatchResultMetadata(logical, event.data.meta);
+    } else if (shortHandoff && logical.status === 'success') {
       logical.status = 'incomplete';
       logical.severity = 'warning';
     }
@@ -3681,19 +3723,16 @@ function reportArtifactFailure(error, filePath, onDiagnostic, signal) {
 async function discoverDeepSeekProjects({ sourceHome, signal, onDiagnostic, ...options }) {
   const context = createProjectPathContext({ ...options, sourceKind: SOURCE_KIND, sourceHome });
   const sessionsRoot = path.resolve(sourceHome);
-  const { files } = await collectArtifactFiles(sessionsRoot, signal, onDiagnostic);
+  return sqlite.withCatalog(sessionsRoot, signal, onDiagnostic, async catalog => {
+    const { records } = await collectSessionHeaders(sessionsRoot, signal, onDiagnostic, catalog);
+    return projectsFromHeaders(records, context, signal, onDiagnostic);
+  });
+}
+
+async function projectsFromHeaders(records, context, signal, onDiagnostic) {
   const projects = new Map();
-  for (const filePath of files) {
+  for (const { header, bytes, mtime, filePath } of records) {
     throwIfAborted(signal);
-    let header;
-    let stat;
-    try {
-      stat = await fsp.stat(filePath);
-      header = await storage.readSessionHeader(filePath, storage.compressionForArtifact(filePath), signal);
-    } catch (error) {
-      reportArtifactFailure(error, filePath, onDiagnostic, signal);
-      continue;
-    }
     if (!header.cwd) continue;
     const projectPath = projectPathFor(header.cwd, context, filePath, onDiagnostic);
     if (projectPath.status !== 'valid') continue;
@@ -3711,8 +3750,8 @@ async function discoverDeepSeekProjects({ sourceHome, signal, onDiagnostic, ...o
     project.legacyAssumption ||= projectPath.legacyAssumption;
     project.projectPathEvidence = [...new Set([...project.projectPathEvidence, projectPath.evidence])].sort();
     project.sessionCount += 1;
-    project.bytes += stat.size;
-    const updatedAt = safeIso(stat.mtime);
+    project.bytes += bytes;
+    const updatedAt = safeIso(mtime);
     if (updatedAt > project.updatedAt) project.updatedAt = updatedAt;
     projects.set(key, project);
   }
@@ -3764,7 +3803,7 @@ async function collectArtifactFiles(root, signal, onDiagnostic) {
         message: `DeepSeek session directory contains both encodings for format ${highestVersion}; keep only one encoding of the selected generation.` });
     } else if (selected.length) out.push(path.join(dir, selected[0].entry.name));
     for (const entry of entries) {
-      if (entry.isDirectory()) await walk(path.join(dir, entry.name));
+      if (entry.isDirectory() && !(dir === root && entry.name === '.segments')) await walk(path.join(dir, entry.name));
     }
   }
   await walk(root);
@@ -3912,6 +3951,34 @@ function buildMaterializationState(session, dependencySet, descriptorPayload) {
   return { descriptor, dependencySet, sourceSnapshotId };
 }
 
+// Discovery and indexing share exactly the same routing and header selection.
+// One SQLite Session is one candidate. Never charge every Session for the
+// entire database or inflate discovery by decoding event bodies.
+async function collectSessionHeaders(root, signal, onDiagnostic, catalog) {
+  const { files, fileCount, excludedFileCount } = await collectArtifactFiles(root, signal, onDiagnostic);
+  const records = [...catalog.sessions];
+  let skipped = excludedFileCount;
+  for (const filePath of files) {
+    throwIfAborted(signal);
+    const relFile = path.relative(root, filePath).replace(/\\/g, '/');
+    if (relFile.startsWith('..') || path.isAbsolute(relFile)) {
+      skipped++;
+      continue;
+    }
+    try {
+      const header = await storage.readSessionHeader(filePath, storage.compressionForArtifact(filePath), signal,
+        { skipSession: catalog.owns });
+      if (!header) { skipped++; continue; }
+      const stat = await fsp.stat(filePath);
+      records.push({ filePath, relFile, header, bytes: stat.size, mtime: stat.mtime, routingDigest: catalog.routingDigest });
+    } catch (error) {
+      reportArtifactFailure(error, filePath, onDiagnostic, signal);
+      skipped++;
+    }
+  }
+  return { records, fileCount: fileCount + catalog.sessions.length, skipped };
+}
+
 async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, onDiagnostic, ...options }) {
   const context = createProjectPathContext({ ...options, sourceKind: SOURCE_KIND, sourceHome });
   const resolvedRepo = projectSelection(repoRoot, undefined, options.projectPathSemantics).path;
@@ -3921,35 +3988,27 @@ async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, on
   const diagnostics = createSourceDiagnostics();
   const addDiagnostic = diagnostics.add;
   diagnostics.add = (value) => { addDiagnostic(value); onDiagnostic?.(value); };
-  const { files, fileCount, excludedFileCount } = await collectArtifactFiles(sessionsRoot, signal, diagnostics.add);
+  return sqlite.withCatalog(sessionsRoot, signal, diagnostics.add, async catalog => {
+    const headers = await collectSessionHeaders(sessionsRoot, signal, diagnostics.add, catalog);
+    return indexSessionHeaders(headers, { resolvedRepo, sessionsRoot, startedAt, diagnostics, signal, onProgress, context });
+  });
+}
+
+async function indexSessionHeaders({ records, fileCount, skipped }, { resolvedRepo, sessionsRoot, startedAt, diagnostics, signal, onProgress, context }) {
   const candidates = [];
-  let skippedFileCount = excludedFileCount;
+  let skippedFileCount = skipped;
   let unknownFileCount = 0;
   let candidateBytes = 0;
-  for (const filePath of files) {
+  for (const record of records) {
     throwIfAborted(signal);
-    const relFile = path.relative(sessionsRoot, filePath).replace(/\\/g, '/');
-    if (relFile.startsWith('..') || path.isAbsolute(relFile)) {
-      skippedFileCount += 1;
-      continue;
-    }
-    let header;
-    let stat;
-    try {
-      header = await storage.readSessionHeader(filePath, storage.compressionForArtifact(filePath), signal);
-      stat = await fsp.stat(filePath);
-    } catch (error) {
-      reportArtifactFailure(error, filePath, diagnostics.add, signal);
-      skippedFileCount += 1;
-      continue;
-    }
+    const { header, filePath } = record;
     if (!header.cwd || !projectPathContains(projectPathFor(header.cwd, context, filePath, diagnostics.add), projectSelection(resolvedRepo))) {
       if (!header.cwd) unknownFileCount += 1;
       else skippedFileCount += 1;
       continue;
     }
-    candidateBytes += stat.size;
-    candidates.push({ filePath, relFile, header, bytes: stat.size });
+    candidateBytes += record.bytes;
+    candidates.push(record);
   }
 
   const queryStoreBuilder = createProjectQueryStoreBuilder({
@@ -3972,13 +4031,18 @@ async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, on
     try {
       session = await parseSessionArtifact(
         candidate.filePath, candidate.relFile, resolvedRepo, signal,
-        { compression: storage.compressionForArtifact(candidate.filePath), projectPathContext: context.serialized },
+        {
+          projectPathContext: context.serialized,
+          compression: candidate.snapshot ? 'per-row' : storage.compressionForArtifact(candidate.filePath),
+          ...(candidate.snapshot ? { snapshot: candidate.snapshot, sessionId: candidate.header.id } : {}),
+        },
       );
     } catch (error) {
       reportArtifactFailure(error, candidate.filePath, diagnostics.add, signal);
       skippedFileCount += 1;
       continue;
     }
+    if (candidate.snapshot) candidateBytes += session.bytes;
     const summary = {
       topTools: session.analysis.toolUsage.slice(0, 5).map((item) => ({ ...item })),
       failedCommandCount: session.analysis.failedCommands.length,
@@ -4011,6 +4075,8 @@ async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, on
         directoryEntries: [],
         evidence: {
           compression,
+          ...(candidate.snapshot ? { sessionId: session.sourceSessionId } : {}),
+          ...(candidate.routingDigest ? { routingDigest: candidate.routingDigest } : {}),
           torn: session._torn === true,
           fileIdentity: session._sourceIdentity,
         },
@@ -4090,6 +4156,7 @@ async function materializeDeepSeekSession({
     projectPathContext: materializationContext.projectPathContext,
     compression: payload.compression,
     acceptedSnapshot: {
+      sessionsRoot, sessionId: indexedSession.sourceSessionId, routingDigest: entry.evidence.routingDigest,
       acceptedBytes: entry.acceptedBytes,
       digest: entry.digest,
       fileIdentity: entry.evidence.fileIdentity,
@@ -4145,7 +4212,7 @@ function validateDeepSeekMaterializationDescriptor({
       || path.isAbsolute(sourceFile)
       || sourceFile !== indexedSession.sourceFile
       || !isPathInsideOrSame(path.resolve(sessionsRoot, sourceFile), sessionsRoot)
-      || !['zstd', 'none'].includes(compression)
+      || (sourceFile === sqlite.SOURCE_FILE ? compression !== 'per-row' : !['zstd', 'none'].includes(compression))
       || !Number.isSafeInteger(storageRecordCount)
       || storageRecordCount !== indexedSession.lineCount
       || !Number.isSafeInteger(acceptedBytes)
@@ -4170,7 +4237,16 @@ function validateDeepSeekMaterializationDescriptor({
       || entry.directoryEntries.length !== 0) {
     throw new Error('DeepSeek transcript dependency is invalid');
   }
-  requireExactKeys(entry.evidence, ['compression', 'torn', 'fileIdentity'], 'DeepSeek transcript dependency evidence');
+  const evidenceFields = ['compression', 'torn', 'fileIdentity'];
+  if (compression === 'per-row') {
+    evidenceFields.push('sessionId');
+    if (entry.evidence.sessionId !== indexedSession.sourceSessionId || entry.evidence.torn !== false) {
+      throw new Error('DeepSeek SQLite Session identity is invalid');
+    }
+  } else if (/^[a-f0-9]{64}$/.test(entry.evidence.routingDigest)) {
+    evidenceFields.push('routingDigest');
+  }
+  requireExactKeys(entry.evidence, evidenceFields, 'DeepSeek transcript dependency evidence');
   requireExactKeys(entry.evidence.fileIdentity, ['device', 'inode', 'size', 'mtimeNs', 'ctimeNs'], 'DeepSeek file identity');
   for (const field of ['device', 'inode', 'size', 'mtimeNs', 'ctimeNs']) {
     if (typeof entry.evidence.fileIdentity[field] !== 'string') {

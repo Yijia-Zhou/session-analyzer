@@ -182,21 +182,29 @@ test('stopped native apply_patch reports an incomplete commit in direct and PTC 
     ...nested('nested-patch', 'apply_patch', args, stopped),
     ...nested('legacy-patch', 'apply_patch', args),
     call('completed', 'apply_patch', args), result('completed', { stopped: false, diffs: [] }),
-    call('invalid-meta', 'apply_patch', args), result('invalid-meta', { stopped: 'true', diffs: [] }),
+    call('absent', 'apply_patch', args), result('absent'),
+    call('invalid-meta', 'apply_patch', args), result('invalid-meta', { ...stopped, stopped: 'true' }),
+    call('broken', 'apply_patch', args), result('broken', { stopped: false, diffs: [...stopped.diffs, { path: '/invalid' }] }),
     call('other', 'other_patch', args), result('other', stopped),
+    call('wrong-name', 'Apply_patch', args), result('wrong-name', stopped),
+    call('malformed', 'apply_patch', { input: 3 }), result('malformed', stopped),
     call('rejected', 'apply_patch', args), rejected,
     call('unknown', 'apply_patch', args), unknown,
     call('duplicate-call', 'apply_patch', args), call('duplicate-call', 'apply_patch', args), result('duplicate-call', stopped),
     call('duplicate-result', 'apply_patch', args), result('duplicate-result', stopped), result('duplicate-result', stopped),
+    ...nested('ambiguous', 'apply_patch', args, stopped), nested('ambiguous', 'apply_patch', args, stopped)[1],
     result('outer'),
   ];
   const data = await fixture(t, records, true);
   const statusOf = id => data.session.logicalEvents.find(event => event.id.endsWith(`:${id}`))?.status;
+  assert.equal(data.session.counts.patches, 11);
+  assert.deepEqual(data.session.analysis.patchedFiles, [{ file: 'example.txt', count: 2 }]);
   for (const id of ['direct-patch', 'nested-patch', 'unknown']) assert.equal(statusOf(id), 'incomplete');
-  for (const id of ['legacy-patch', 'completed', 'invalid-meta', 'other']) assert.equal(statusOf(id), 'success');
+  for (const id of ['completed', 'other', 'wrong-name', 'malformed']) assert.equal(statusOf(id), 'success');
+  for (const id of ['legacy-patch', 'absent', 'invalid-meta', 'broken', 'duplicate-call', 'duplicate-result']) {
+    assert.equal(statusOf(id), 'completed', id);
+  }
   assert.equal(statusOf('rejected'), 'failed');
-  assert.equal(statusOf('duplicate-call'), 'success');
-  assert.equal(statusOf('duplicate-result'), 'success');
   assert.deepEqual(fallback(await data.detail('direct-patch')).value, stopped);
   assert.deepEqual(fallback(await data.detail('nested-patch')).value, stopped);
   await data.exactRaw();
@@ -218,5 +226,97 @@ test('duplicate call/result identities and ambiguous PTC metadata are not attrib
     assert.equal(provenance(detail), undefined);
     assert.equal(fallback(detail), undefined);
   }
+  await data.exactRaw();
+});
+
+// DSH 0.3.0-rc.5 (42235f12): fs/tool-fs/src/apply-patch-output.ts and
+// computer-use/cua/tests/run-code-composition.spec.ts. No real source files.
+const patch = { input: '*** Begin Patch\n*** Update File: requested.txt\n@@\n-before\n+after\n*** End Patch' };
+const hunk = { path: '/recorded/changed.txt', oldText: 'before', newText: 'after' };
+const stopped = { stopped: true, diffs: [hunk, { ...hunk, oldText: null, newText: 'inserted' }] };
+
+for (const compressed of [false, true]) {
+  test(`apply_patch distinguishes requested text from recorded effects and stopped commits (compressed=${compressed})`, async t => {
+    const records = [call('outer', 'run_code', { code: 'await tools.apply_patch(args)', description: 'Apply a patch' })];
+    for (const [id, meta] of [['complete', { stopped: false, diffs: [hunk] }], ['partial', stopped],
+      ['empty', { stopped: false, diffs: [] }], ['cancelled', { stopped: true, diffs: [] }]]) {
+      records.push(call('direct-' + id, 'apply_patch', patch), result('direct-' + id, meta),
+        ...nested('nested-' + id, 'apply_patch', patch, meta));
+    }
+    records.push(nested('nested-pending', 'apply_patch', patch)[0], result('outer'), call('direct-pending', 'apply_patch', patch));
+    const data = await fixture(t, records, compressed);
+    assert.equal(data.indexed.counts.patches, 10);
+    assert.equal(data.indexed.counts.toolCalls, 11);
+    assert.equal(data.indexed.counts.issueEvents, 6);
+    assert.deepEqual(data.session.analysis.patchedFiles, [{ file: hunk.path, count: 4 }]);
+    for (const event of data.session.logicalEvents.filter(event => event.kind === 'patch')) {
+      const incomplete = /-(partial|cancelled|pending)$/.test(event.id);
+      assert.equal(event.status, incomplete ? 'incomplete' : 'success', event.id);
+      assert.equal(event.severity, incomplete ? 'warning' : 'normal');
+      assert.deepEqual(event.touchedFiles, /-(partial|complete)$/.test(event.id) ? [hunk.path] : []);
+      assert.equal(event.rawRefs.length, event.id.endsWith('-pending') ? 1 : 2);
+    }
+    for (const id of ['direct-partial', 'nested-partial', 'direct-pending', 'nested-pending']) {
+      for (const locale of ['en', 'zh-CN']) {
+        const detail = await data.detail(id, locale);
+        assert.deepEqual(detail.timelineSections[0], { type: 'diff', purpose: 'request',
+          title: locale === 'en' ? 'Requested patch' : '请求的补丁', text: patch.input });
+        if (id.endsWith('-partial')) {
+          const resultTitle = id === 'direct-partial' ? ['Tool result', '工具结果'] : ['Nested tool result', '嵌套工具结果'];
+          assert.equal(detail.timelineSections.find(section => section.purpose === 'result')?.title,
+            resultTitle[locale === 'en' ? 0 : 1]);
+        }
+        if (locale === 'zh-CN' && id === 'direct-partial') {
+          assert.ok(detail.inspectorSections.some(section => section.title === '完整请求'));
+          assert.ok(detail.inspectorSections.some(section => section.title === '调用信息'));
+        }
+      }
+    }
+    const matches = await deepSeekAdapter.query.filterSessions(data.index,
+      { layer: 'main', kind: 'patch', status: 'incomplete', q: 'requested.txt' });
+    assert.equal(matches.matchingEventTotal, 6);
+    const changed = await deepSeekAdapter.query.filterSessions(data.index,
+      { layer: 'main', kind: 'patch', file: 'recorded/changed.txt' });
+    assert.equal(changed.matchingEventTotal, 4);
+    await data.exactRaw();
+  });
+}
+
+test('format 4 PTC settlement without a start keeps Protocol evidence without claiming a patch', async t => {
+  const orphan = nested('orphan', 'apply_patch', patch, { stopped: false, diffs: [hunk] })[1];
+  const data = await fixture(t, [call('outer', 'run_code', { code: 'return 1' }), orphan, result('outer')]);
+  assert.equal(data.indexed.counts.patches, 0);
+  assert.equal(data.indexed.counts.toolCalls, 1);
+  assert.deepEqual(data.session.analysis.patchedFiles, []);
+  const outer = data.session.logicalEvents.find(event => event.kind === 'code_mode_operation');
+  assert.deepEqual(outer.codeModeOperation.eventRefs, []);
+  const evidence = data.session.logicalEvents.find(event => event.subtype === 'tool/ptc-dispatch');
+  assert.equal(evidence.layer, 'protocol');
+  assert.equal(evidence.status, 'incomplete');
+  assert.deepEqual(evidence.touchedFiles, []);
+  assert.deepEqual(evidence.rawRefs.map(ref => ref.sourceLocator.seq), [1]);
+  await data.exactRaw();
+});
+
+test('cua_run_code owns native cua dispatches only through the exact PTC root identity', async t => {
+  const args = { code: 'await app.getState()', description: 'Read app state' };
+  const data = await fixture(t, [
+    call('outer', 'cua_run_code', args),
+    ...nested('outer:ptc:1', 'cua', { method: 'getState', params: {} }),
+    result('outer'), call('incomplete', 'cua_run_code', args),
+    call('other', 'other_run_code', args), result('other'),
+    call('malformed', 'cua_run_code', { code: 2 }), result('malformed'),
+  ]);
+  const programs = data.session.logicalEvents.filter(event => event.kind === 'code_mode_operation');
+  assert.equal(programs.length, 2);
+  const child = data.session.logicalEvents.find(event => event.toolName === 'cua');
+  assert.deepEqual(programs[0].codeModeOperation.eventRefs, [child.id]);
+  assert.equal(programs[1].status, 'incomplete');
+  assert.deepEqual(programs[0].rawRefs.map(ref => ref.sourceLocator.seq), [0, 3]);
+  assert.deepEqual(child.rawRefs.map(ref => ref.sourceLocator.seq), [1, 2]);
+  assert.equal((await data.detail('outer')).timelineSections[0].code, args.code);
+  const incomplete = await data.detail('incomplete');
+  assert.match(incomplete.timelineSections.find(section => section.type === 'notice').text, /cua_run_code/);
+  assert.equal(data.session.counts.toolCalls, 5);
   await data.exactRaw();
 });

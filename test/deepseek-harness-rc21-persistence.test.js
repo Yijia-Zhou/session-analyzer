@@ -84,6 +84,32 @@ for (const compressed of [false, true]) {
     }
   });
 
+  // DSH 0.3.0-rc.5 (42235f12), working-directory and latest-reminder writers.
+  test(`rc.5 workspace hosts and reminder snapshots keep Protocol ownership (compressed=${compressed})`, async t => {
+    const text = '2026-12-24 Thursday Linux zh-CN';
+    const reminder = { kind: 'latest-reminder', form: 'snapshot', sections: [{ name: 'latest-reminder', text }] };
+    const rows = [
+      row('workspace-root/change', 0, { cwd: '/local', host: { id: 'remote-host', cwd: '/remote/work' } }),
+      message(1, reminder, `<system-reminder>\n${text}\n</system-reminder>`),
+    ];
+    const { index, session, repoRoot } = await fixture(t, rows, compressed);
+    assert.deepEqual(session.cwdSet, [repoRoot]);
+    assert.equal(session.counts.userMessages, 0);
+    assert.equal(session.counts.protocol, 2);
+    const [workspace, context] = session.logicalEvents;
+    assert.equal(context.subtype, 'user/message');
+    assert.match(context.preview, /Thursday/);
+    const detail = await buildEventDetailForSession(index, session, workspace.id, 'protocol');
+    assert.deepEqual(Object.fromEntries(detail.timelineSections.flatMap(section => section.entries || [])
+      .map(({ key, value }) => [key, value])), {
+      'Local workspace directory': '/local', 'Tool environment': 'remote-host', 'Environment directory': '/remote/work',
+    });
+    for (const q of ['remote-host', '/remote/work', 'Thursday']) {
+      const result = await deepSeekAdapter.query.filterSessions(index, { layer: 'protocol', q });
+      assert.equal(result.matchingEventTotal, 1, q);
+    }
+  });
+
   test(`mixed RC and Alpha Protocol records retain exact evidence (compressed=${compressed})`, async t => {
     const rows = [
       row('working-directory/change', 0, { cwd: '/synthetic/rc' }),

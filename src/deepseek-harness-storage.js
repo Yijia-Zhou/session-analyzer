@@ -164,6 +164,16 @@ function sameFileIdentity(left, right) {
     && left.ctimeNs === right.ctimeNs);
 }
 
+function busyError() {
+  const error = storageError(
+    'DeepSeek session artifact changed repeatedly while reading. Retry when the session has paused writing.',
+    'DEEPSEEK_SOURCE_BUSY',
+  );
+  error.statusCode = 503;
+  error.retryAfterSeconds = 1;
+  return error;
+}
+
 async function readStableFile(filePath, signal) {
   const startedAt = performance.now();
   try {
@@ -181,13 +191,7 @@ async function readStableFile(filePath, signal) {
         return { buffer, identity: fileIdentity(after) };
       }
     }
-    const error = storageError(
-      'DeepSeek session artifact changed repeatedly while reading. Retry when the session has paused writing.',
-      'DEEPSEEK_SOURCE_BUSY',
-    );
-    error.statusCode = 503;
-    error.retryAfterSeconds = 1;
-    throw error;
+    throw busyError();
   } catch (error) {
     throwIfAborted(signal);
     throw error;
@@ -264,7 +268,7 @@ function decompressFrame(buffer, start, end) {
 
 // Parse the immutable header record. Future versions fail explicitly before
 // any event interpretation is attempted.
-function parseHeaderLine(text, expectedVersion) {
+function parseHeaderLine(text, expectedVersion, skipSession) {
   let parsed;
   try {
     parsed = JSON.parse(text);
@@ -274,6 +278,9 @@ function parseHeaderLine(text, expectedVersion) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.type !== 'session') {
     throw storageError('corrupt session log: first line is not a session header');
   }
+  // DSH retains the original generation (including v3) on SQLite import.
+  // Only check the version of the artifact that still owns this Session.
+  if (typeof parsed.id === 'string' && skipSession?.(parsed.id)) return null;
   if (typeof parsed.version !== 'number' || !Number.isSafeInteger(parsed.version)) {
     throw storageError('corrupt session log: header version is invalid');
   }
@@ -318,7 +325,7 @@ function parseHeaderLine(text, expectedVersion) {
     throw storageError('corrupt session log: header seedLength is invalid');
   }
   if (Object.hasOwn(parsed, 'origin') && parsed.origin !== 'subagent'
-      && !(parsed.version === 4 && parsed.origin === 'side')) {
+      && !(parsed.version === 4 && (parsed.origin === 'side' || parsed.origin === 'rewind'))) {
     throw storageError('corrupt session log: header origin is invalid');
   }
   if (Object.hasOwn(parsed, 'agentPreset')
@@ -512,7 +519,7 @@ async function* firstFrameChunks(handle, signal) {
 // separate plain/compressed/decoded processing and cancellable I/O. maxChars is
 // a test seam for the runtime JSON-string capacity, never a byte budget.
 async function readSessionHeader(filePath, compression = compressionForArtifact(filePath), signal,
-  { maxChars = bufferConstants.MAX_STRING_LENGTH } = {}) {
+  { maxChars = bufferConstants.MAX_STRING_LENGTH, skipSession } = {}) {
   throwIfAborted(signal);
   const expectedVersion = parseSessionArtifactName(filePath)?.version;
   if (!['none', 'zstd'].includes(compression)) {
@@ -542,7 +549,7 @@ async function readSessionHeader(filePath, compression = compressionForArtifact(
       text = await collectHeaderText(firstLineChunks(handle, signal), signal, maxChars);
     }
     throwIfAborted(signal);
-    return parseHeaderText(text, expectedVersion);
+    return parseHeaderLine(text, expectedVersion, skipSession);
   } catch (error) {
     throwIfAborted(signal);
     if (['ERR_STRING_TOO_LONG', 'ERR_BUFFER_TOO_LARGE', 'ENOMEM', 'ZSTD_error_memory_allocation'].includes(error?.code)
@@ -568,6 +575,9 @@ async function readSessionHeader(filePath, compression = compressionForArtifact(
 // before any physical record is exposed.
 async function readCommittedArtifactPrefix(filePath, compression, signal, acceptedSnapshot = null) {
   throwIfAborted(signal);
+  if (compression === 'per-row' && acceptedSnapshot?.sessionId) {
+    return require('./deepseek-harness-sqlite').readSnapshot(filePath, acceptedSnapshot.sessionId, signal, acceptedSnapshot);
+  }
   let stable;
   try {
     stable = await readStableFile(filePath, signal);
@@ -579,6 +589,7 @@ async function readCommittedArtifactPrefix(filePath, compression, signal, accept
   }
   let buffer = stable.buffer;
   if (acceptedSnapshot) {
+    await require('./deepseek-harness-sqlite').assertNotImported(acceptedSnapshot, signal);
     const expectedIdentity = acceptedSnapshot.fileIdentity;
     const acceptedBytes = acceptedSnapshot.acceptedBytes;
     const digest = acceptedSnapshot.digest;
@@ -907,11 +918,12 @@ function sourceEventSeqsMatch(sourceEventSeqs, expected) {
 
 function inferDescriptorPayload(session) {
   const sourceFile = session?.sourceFile || '';
-  const compression = String(sourceFile).endsWith('.jsonl.zstd')
+  const compression = sourceFile === require('./deepseek-harness-sqlite').SOURCE_FILE ? 'per-row'
+    : String(sourceFile).endsWith('.jsonl.zstd')
     ? 'zstd'
     : (String(sourceFile).endsWith('.jsonl') ? 'none' : '');
   if (!sourceFile
-      || !['zstd', 'none'].includes(compression)
+      || !['zstd', 'none', 'per-row'].includes(compression)
       || !Number.isSafeInteger(session?.lineCount)
       || !Number.isSafeInteger(session?.bytes)) {
     return null;
@@ -971,6 +983,7 @@ function materializationEvidenceForSession(index, session) {
     sourceFile: payload.sourceFile,
     compression: payload.compression,
     acceptedSnapshot: {
+      sessionsRoot, sessionId: session.sourceSessionId, routingDigest: entry.evidence.routingDigest,
       acceptedBytes: entry.acceptedBytes,
       digest: entry.digest,
       fileIdentity: entry.evidence.fileIdentity,
@@ -983,6 +996,9 @@ module.exports = {
   DEEPSEEK_SUPPORTED_FORMAT_VERSIONS,
   DEEPSEEK_SOURCE_KIND,
   DEEPSEEK_STORAGE_LOCATOR_TYPE,
+  STABLE_READ_MAX_ATTEMPTS,
+  STABLE_READ_BUDGET_MS,
+  busyError,
   committedArtifactPrefix,
   compressionForArtifact,
   decodePackedStorageRecordFacts,

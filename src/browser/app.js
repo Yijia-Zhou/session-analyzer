@@ -3845,9 +3845,11 @@ function sessionRelationshipLabel(session, relationships = sessionRelationshipIn
     const parentLabel = shortSessionTitle(earlierBranch.title) || shortId(earlierBranch.id);
     return t('continuesFromEarlierBranch', { parent: parentLabel });
   }
-  if (session.derivedKind === 'side') {
-    const parent = shortSessionTitle(session.parentSessionTitle) || shortId(session.parentSessionId);
-    return parent ? t('derivedFrom', { kind: t('sideConversationKind'), nickname: '', parent }) : t('sideConversationKind');
+  if (session.derivedKind === 'side' || session.forkEvidence?.origin === 'rewind') {
+    const kind = t(session.derivedKind === 'side' ? 'sideConversationKind' : 'rewindKind');
+    const parent = shortSessionTitle(session.parentSessionTitle || session.forkedFromSessionTitle)
+      || shortId(session.forkEvidence?.sourceSessionId || session.derivedRelationship?.sourceParentSessionId || session.parentSessionId);
+    return parent ? t('derivedFrom', { kind, nickname: '', parent }) : kind;
   }
   if (session.isDerivedSession) {
     const parent = shortId(session.parentSessionId);
@@ -3863,10 +3865,15 @@ function sessionRelationshipLabel(session, relationships = sessionRelationshipIn
     if (parentLabel) return t('derivedFrom', { kind, nickname, parent: parentLabel });
     return t('derivedSession', { kind, nickname });
   }
-  const forkedFrom = shortId(session.forkedFromSessionId);
+  const forkedFrom = shortId(session.forkEvidence?.sourceSessionId || session.forkedFromSessionId);
   const forkedFromLabel = shortSessionTitle(session.forkedFromSessionTitle) || forkedFrom;
   if (forkedFromLabel) return t('forkFrom', { parent: forkedFromLabel });
   return '';
+}
+
+function sessionListRelationshipLabel(session, relationships) {
+  return sessionRelationshipLabel(session, relationships)
+    || (session.forkStorageMode === 'materialized' ? t('materializedFork') : '');
 }
 
 function sessionRelationshipTitle(session, fallback = '', relationships = sessionRelationshipIndex()) {
@@ -7049,7 +7056,7 @@ function renderProjectResultSnippet(text) {
 
 function renderProjectResultCard(session, relationships = sessionRelationshipIndex()) {
   const latest = session.searchMatch?.latestEvent || {};
-  const relationship = sessionRelationshipLabel(session, relationships);
+  const relationship = sessionListRelationshipLabel(session, relationships);
   return `<button class="sessionItem projectResultCard" type="button" data-project-result-session-id="${escapeHtml(session.id)}">
     <span class="sessionTitle">${escapeHtml(session.sourceKind === 'pi' ? piSessionTitle(session) : session.title)}</span>
     ${session.sourceKind === 'pi' ? `<span class="chip piBranchLabel">${escapeHtml(t('piBranchLeaf', { leaf: session.sourceDerivedId || session.id }))}</span>` : ''}
@@ -7090,7 +7097,7 @@ function renderSessions() {
     : '';
   const renderSessionBranch = (session) => {
     const active = session.id === state.selectedSessionId;
-    const relationship = sessionRelationshipLabel(session, relationships);
+    const relationship = sessionListRelationshipLabel(session, relationships);
     const relationshipTitle = sessionRelationshipTitle(session, relationship, relationships);
     const children = hierarchy.childrenByParentId.get(session.id) || [];
     const expanded = children.length > 0 && state.expandedSessionGroups.has(session.id);
@@ -7191,10 +7198,15 @@ function renderInheritedContextCard() {
   const context = session?.inheritedContext;
   if (!context) return '';
   const sourceSessionId = context.sourceSessionId || context.ownerSessionId || session.forkedFromSessionId;
-  const canOpenSource = sourceSessionId && (session.derivedKind !== 'side' || session.parentSessionTitle
+  const isDeepSeek = session.sourceKind === 'deepseek-harness';
+  const canOpenSource = sourceSessionId && (!isDeepSeek || session.forkedFromSessionTitle
     || state.sessions.some((candidate) => candidate.id === sourceSessionId));
-  const parentLabel = shortSessionTitle(session.forkedFromSessionTitle) || shortId(sourceSessionId);
+  const parentLabel = shortSessionTitle(session.forkedFromSessionTitle)
+    || shortId(session.forkEvidence?.sourceSessionId || sourceSessionId);
   const forkTime = fmtDate(session.forkedAt || session.startedAt);
+  const forkPoint = Number.isSafeInteger(context.seedBoundarySeq)
+    ? `seq ${context.seedBoundarySeq}`
+    : shortId(context.forkPointUuid || context.forkPointRawId);
   const previewEvents = Array.isArray(context.previewEvents) ? context.previewEvents : [];
   const previewItems = previewEvents.map((event) => `<li class="inheritedContextEvent">
     <div class="inheritedContextEventHeader">
@@ -7218,7 +7230,7 @@ function renderInheritedContextCard() {
         <strong>${escapeHtml(t('inheritedContextTitle'))}</strong>
         <p>${escapeHtml(sourceSessionId
           ? t('inheritedContextFrom', { parent: parentLabel, time: forkTime })
-          : t('inheritedContextAt', { time: forkTime }))}</p>
+          : t(isDeepSeek ? 'inheritedContextNoParent' : 'inheritedContextAt', { time: forkTime }))}</p>
       </div>
       <span class="chip inheritedContextOwner">${escapeHtml(t('inheritedContextSource'))}</span>
     </div>
@@ -7229,7 +7241,7 @@ function renderInheritedContextCard() {
     }))}</p>
     ${preview}
     <div class="inheritedContextActions">
-      <span>${escapeHtml(t('inheritedContextForkPoint', { id: shortId(context.forkPointUuid || context.forkPointRawId) }))}</span>
+      <span>${escapeHtml(t('inheritedContextForkPoint', { id: forkPoint }))}</span>
       ${canOpenSource ? `<button class="smallBtn" type="button" data-inherited-parent-session="${escapeHtml(sourceSessionId)}" data-inherited-target-layer="${escapeHtml(context.forkPointTarget?.layer || '')}" data-inherited-target-event="${escapeHtml(context.forkPointTarget?.eventId || '')}" data-inherited-target-index="${escapeHtml(context.forkPointTarget?.timelineIndex ?? '')}">${escapeHtml(t('openParentSession'))}</button>` : ''}
     </div>
   </aside>`;
