@@ -77,10 +77,13 @@ function parsePiDocument(snapshot) {
   const entries = rows.slice(1);
   const byId = new Map();
   const children = new Set();
+  const loose = [];
+  let resumedLeafId = '';
   let invalidTree = false;
   for (const row of entries) {
     const entry = row.parsed;
-    if (!entry || typeof entry.id !== 'string' || !entry.id) continue;
+    if (!entry || typeof entry.id !== 'string' || !entry.id) { loose.push(row); continue; }
+    resumedLeafId = entry.id;
     if (byId.has(entry.id) || !(entry.parentId === null || typeof entry.parentId === 'string')) invalidTree = true;
     byId.set(entry.id, row);
     if (typeof entry.parentId === 'string') children.add(entry.parentId);
@@ -91,8 +94,7 @@ function parsePiDocument(snapshot) {
     if (parent !== null && (!byId.has(parent) || byId.get(parent).line >= row.line)) invalidTree = true;
   }
   const leaves = [...byId.values()].filter((row) => !children.has(row.parsed.id));
-  const resumedLeafId = entries.at(-1)?.parsed?.id || '';
-  return { ...snapshot, rows, header, entries, byId, leaves, invalidTree, resumedLeafId };
+  return { ...snapshot, rows, header, entries, byId, loose, leaves, invalidTree, resumedLeafId };
 }
 
 async function collectPiFiles(root, signal, onDiagnostic) {

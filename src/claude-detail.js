@@ -186,21 +186,24 @@ function toolRows(raws, event) {
   let resultBlock = null;
   for (const raw of raws) {
     for (const candidate of raw.toolCalls || []) {
-      if ((event.callId && candidate.id === event.callId)
-          || (!event.callId && candidate.name === event.toolName)) {
+      // The block identifies the request even when sibling calls repeat
+      // an ID or have no usable ID and therefore cannot own a result.
+      if (raw.recordType === 'assistant' && candidate.blockIndex === event.blockIndex
+          && candidate.id === (event.callId || '')) {
         callRaw = raw;
         call = candidate;
         break;
       }
     }
-    for (const candidate of raw.toolResults || []) {
-      if ((event.callId && candidate.id === event.callId)
-          || (!event.callId && candidate.id === call?.id)) {
-        resultRaw = raw;
-        result = candidate;
-        resultBlock = raw.contentBlocks[candidate.blockIndex];
-        break;
-      }
+    // A referenced request row can itself contain ambiguous result blocks.
+    // Only use the exact match selected by the session-wide correlation.
+    if (raw.rawId !== event.resultRef?.rawId) continue;
+    const candidate = raw.toolResults.find(item => item.blockIndex === event.resultRef.blockIndex
+      && item.id === event.callId);
+    if (candidate) {
+      resultRaw = raw;
+      result = candidate;
+      resultBlock = raw.contentBlocks[candidate.blockIndex];
     }
   }
   return { callRaw, call, resultRaw, result, resultBlock };

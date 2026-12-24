@@ -195,7 +195,13 @@ test('stopped native apply_patch reports an incomplete commit in direct and PTC 
   for (const id of ['direct-patch', 'nested-patch', 'unknown']) assert.equal(statusOf(id), 'incomplete');
   for (const id of ['legacy-patch', 'completed', 'invalid-meta', 'other']) assert.equal(statusOf(id), 'success');
   assert.equal(statusOf('rejected'), 'failed');
-  assert.equal(statusOf('duplicate-call'), 'success');
+  const pending = data.session.logicalEvents.filter(event => event.id.endsWith(':duplicate-call'));
+  assert.deepEqual(pending.map(event => [event.status, event.rawRefs.length]),
+    [['incomplete', 1], ['incomplete', 1]]);
+  const unassigned = data.session.logicalEvents.find(event => event.layer === 'protocol'
+    && event.subtype === 'tool/result' && event.rawRefs[0].sourceLocator.seq === records.findIndex(record =>
+      record.type === 'tool/result' && record.data.message.toolCallId === 'duplicate-call'));
+  assert.equal(unassigned.status, 'incomplete');
   assert.equal(statusOf('duplicate-result'), 'success');
   assert.deepEqual(fallback(await data.detail('direct-patch')).value, stopped);
   assert.deepEqual(fallback(await data.detail('nested-patch')).value, stopped);

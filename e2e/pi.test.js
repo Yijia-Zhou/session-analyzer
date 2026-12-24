@@ -1,6 +1,7 @@
 'use strict';
 
 const test = require('node:test');
+const { LARGE_VALUE_MARKER } = require('../src/shared/logical-detail-sanitizer');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -31,6 +32,10 @@ for (const width of [1440, 390]) test(`pi branch default compact handoff, detail
     msg('answer', 'result', 'assistant', [{ type: 'text', text: 'BETA_FINAL: implementation B is ready.' }]),
     { type: 'future_type', id: 'future', parentId: 'answer' },
     { type: 'future_type ', id: 'future-spaced', parentId: 'future' },
+    msg('shell', 'future-spaced', 'bashExecution', undefined, {
+      command: 'example', output: 'x'.repeat(100_001) + 'PI_RECORDED_TAIL',
+      cancelled: false, truncated: false, exitCode: 0,
+    }),
   ].map((row, i) => ({ timestamp: new Date(1790000000000 + i * 1000).toISOString(), ...row }));
   const file = path.join(directory, 'synthetic.jsonl');
   const original = rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
@@ -46,7 +51,7 @@ for (const width of [1440, 390]) test(`pi branch default compact handoff, detail
   const page = await browser.newPage({ locale: 'en-US', viewport: { width, height: 900 } });
   page.setDefaultTimeout(10000);
   const errors = []; page.on('pageerror', (error) => errors.push(error.message));
-  const open = async (search, expectedText) => {
+  const open = async (search, expectedText, projectionText = expectedText) => {
     const [hit] = search.items;
     assert.equal(search.presentation, 'compact');
     assert.match(hit.ref, /^hr1\./u);
@@ -55,7 +60,7 @@ for (const width of [1440, 390]) test(`pi branch default compact handoff, detail
     });
     assert.equal(read.presentation, 'compact');
     const [item] = read.items;
-    assert.ok(item.parts.some((part) => part.part === 'projection' && part.text.includes(expectedText)));
+    assert.ok(item.parts.some((part) => part.part === 'projection' && part.text.includes(projectionText)));
     assert.match(item.evidenceRef, /^er2\./u);
     const handoff = await requestHistory(running.endpoint, 'open', { refs: [item.evidenceRef] });
     assert.equal(handoff.evidenceRef, item.evidenceRef);
@@ -82,6 +87,20 @@ for (const width of [1440, 390]) test(`pi branch default compact handoff, detail
   await page.locator('#detail [data-detail-action="raw"]').click();
   await page.waitForFunction(() => document.querySelector('#detail .rawRefsView')?.textContent.includes('BETA_TOOL_OUTPUT'));
   assert.match(await page.locator('#detail .rawRefsView').innerText(), /lookup-1/);
+  if (width < 760) await page.locator('button[data-mobile-view="events"]').click();
+  const shell = await requestHistory(running.endpoint, 'search', { query: 'PI_RECORDED_TAIL' });
+  assert.equal(shell.items.length, 1);
+  await open(shell, 'Open Raw', 'example');
+  // The linked search excerpt can include the tail outside the terminal.
+  const shown = await page.locator('#timeline article.selected .terminalBlock pre').textContent();
+  assert.ok(shown === 'x'.repeat(100_000) + '\n' + LARGE_VALUE_MARKER);
+  assert.ok(!shown.includes('PI_RECORDED_TAIL'));
+  if (width < 760) await page.getByRole('button', { name: 'Detail', exact: true }).click();
+  const context = page.locator('#detail .kvTable tr');
+  assert.equal(await context.filter({ hasText: 'Truncated by source' }).locator('td').innerText(), 'false');
+  assert.equal(await context.filter({ hasText: 'Clipped by viewer' }).locator('td').innerText(), 'true');
+  await page.locator('#detail [data-detail-action="raw"]').click();
+  await page.waitForFunction(() => document.querySelector('#detail .rawRefsView')?.textContent.includes('PI_RECORDED_TAIL'));
   if (width < 760) await page.locator('button[data-mobile-view="events"]').click();
   await page.locator('[data-main-presentation="trajectory"]').click();
   await page.waitForFunction(() => document.body.dataset.mainPresentation === 'trajectory');

@@ -13,14 +13,14 @@ const {
 
 const artifactPath = '/synthetic/session.jsonl';
 const content = Buffer.from('{"type":"session"}\n');
-const stat = (revision) => ({ dev: 1n, ino: 2n, size: BigInt(content.length), mtimeNs: BigInt(revision), ctimeNs: BigInt(revision) });
+const stat = (revision) => ({ isFile: () => true, dev: 1n, ino: 2n, size: BigInt(content.length), mtimeNs: BigInt(revision), ctimeNs: BigInt(revision) });
 
 // Tests in this file run sequentially; per-test mocks are restored by node:test.
 function mockReads(t, { stableAttempt = Infinity, afterStat, readFile } = {}) {
   let stats = 0;
   let reads = 0;
   t.mock.method(fsp, 'readdir', async () => [{ name: 'session.jsonl', isFile: () => true }]);
-  t.mock.method(fsp, 'stat', async () => {
+  t.mock.method(fsp, 'lstat', async () => {
     stats += 1;
     const attempt = Math.ceil(stats / 2);
     if (stats % 2 === 0) afterStat?.(attempt);
@@ -111,7 +111,7 @@ test('cancellation after the final stat wins over a successful stable read', asy
   await assert.rejects(readStableFile(artifactPath, controller.signal), (error) => error === reason);
 });
 
-for (const operation of ['stat', 'readFile']) {
+for (const operation of ['lstat', 'readFile']) {
   test(`cancellation wins over an underlying ${operation} failure`, async (t) => {
     const controller = new AbortController();
     const reason = new Error('cancelled by caller');
@@ -123,6 +123,16 @@ for (const operation of ['stat', 'readFile']) {
     await assert.rejects(readStableFile(artifactPath, controller.signal), (error) => error === reason);
   });
 }
+
+test('non-regular artifacts are rejected before reading, stale when previously indexed', async t => {
+  const calls = mockReads(t);
+  t.mock.method(fsp, 'lstat', async () => ({ isFile: () => false }));
+  await assert.rejects(readStableFile(artifactPath), { code: 'SOURCE_ARTIFACT_UNREADABLE' });
+  await assert.rejects(readCommittedArtifactPrefix(artifactPath, 'none', undefined, {
+    fileIdentity: fileIdentity(stat(2)), acceptedBytes: content.length, digest: hashBuffer(content),
+  }), { code: 'INDEXED_SOURCE_STALE' });
+  assert.equal(calls.reads(), 0);
+});
 
 test('committed-prefix reads propagate busy failures even with an accepted snapshot', async (t) => {
   const calls = mockReads(t);

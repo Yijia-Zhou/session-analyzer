@@ -3,14 +3,16 @@
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
+const { jsonExceedsDepth, projectSearchJson } = require('./search-json');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { sameRecordedPath } = require('./shared/fs-path');
-const { DATA_URL_MARKER, sanitizeLogicalDetailValue } = require('./shared/logical-detail-sanitizer');
+const { DATA_URL_MARKER, redactEmbeddedDataUrls, sanitizeLogicalDetailValue } = require('./shared/logical-detail-sanitizer');
 
 const CLAUDE_SOURCE_KIND = 'claude-code';
 const JSONL_LINE_LOCATOR_TYPE = 'jsonl_line';
 const TEXT_LIMIT = 16000;
 const PREVIEW_LIMIT = 240;
+const DISPLAY_DEPTH = 32;
 
 function safeIso(value) {
   if (!value) return '';
@@ -109,9 +111,21 @@ const isOpaqueSearchNode = value => value && typeof value === 'object'
   && OPAQUE_SEARCH_TYPES.has(value.type);
 const opaqueSearchMarker = value => value.type === 'base64' || value.source?.type === 'base64'
   ? '[embedded base64 payload omitted; see raw refs]' : '[opaque content omitted]';
+const embeddedData = (key, parent) => key === 'data' && typeof parent.type === 'string'
+  && parent.type.toLowerCase() === 'base64' && typeof parent.data === 'string';
 
 function stringifySearchValue(value) {
   if (value == null) return '';
+  // Preserve ordinary pretty-printed search text. For deep input, iterative
+  // compact encoding avoids both recursive traversal and quadratic indentation.
+  if (jsonExceedsDepth(value, DISPLAY_DEPTH)) {
+    return projectSearchJson(value, {
+      excludedKeys: OPAQUE_SEARCH_KEYS,
+      opaqueTypes: OPAQUE_SEARCH_TYPES,
+      omitEntry: embeddedData,
+      redactString: redactEmbeddedDataUrls,
+    });
+  }
   const safe = sanitizeLogicalDetailValue(value, {
     omitObjectKeys: OPAQUE_SEARCH_KEYS,
   });
@@ -138,7 +152,7 @@ function blockSearchText(block) {
     const preferred = ['text', 'thinking', 'content', 'message', 'stdout', 'stderr', 'error', 'reason', 'description', 'query', 'url'];
     const keys = [...preferred.filter((key) => Object.hasOwn(value, key)),
       ...Object.keys(value).filter((key) => !preferred.includes(key)
-        && !OPAQUE_SEARCH_KEYS.has(key) && !(key === 'type' && isTextBlock(value)))];
+        && !OPAQUE_SEARCH_KEYS.has(key) && !embeddedData(key, value) && !(key === 'type' && isTextBlock(value)))];
     for (let index = keys.length - 1; index >= 0; index -= 1) pending.push(value[keys[index]]);
   }
   return parts.filter(Boolean).join('\n');
@@ -303,6 +317,15 @@ function claudeBashEditDiff(structuredResult) {
   return { touchedFiles: [...changedFiles], text: pieces.join('\n'), textOmitted };
 }
 
+function exactToolId(original, displayed) {
+  return typeof original === 'string' && original === displayed && original === original.trim() ? original : '';
+}
+
+function recordedExitCode(value) {
+  if (typeof value === 'string' && /^-?\d+$/u.test(value)) value = Number(value);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
 function toolResultStatus(record, block, ownsRecordResultMetadata) {
   if (ownsRecordResultMetadata && record?.toolDenialKind) return 'declined';
   if (block?.is_error === true) return 'failed';
@@ -325,7 +348,7 @@ function rawPreview(record, blocks, payloadType) {
   return truncate(collectText(record, 4000) || payloadType || record.type);
 }
 
-function exactPlanFingerprint(value) {
+function exactTextFingerprint(value) {
   if (typeof value !== 'string') return '';
   return `${value.length}:${crypto.createHash('sha256').update(value, 'utf16le').digest('hex')}`;
 }
@@ -340,10 +363,10 @@ function exactPlanEvidence(record) {
   const requestByBlock = {};
   normalizedContentBlocks(record).forEach((block, blockIndex) => {
     if (block.type !== 'tool_use' || block.name !== 'ExitPlanMode') return;
-    const fingerprint = exactPlanFingerprint(block.input?.plan);
+    const fingerprint = exactTextFingerprint(block.input?.plan);
     if (fingerprint) requestByBlock[blockIndex] = fingerprint;
   });
-  const result = exactPlanFingerprint(record.toolUseResult?.plan);
+  const result = exactTextFingerprint(record.toolUseResult?.plan);
   if (!Object.keys(requestByBlock).length && !result) return null;
   return Object.freeze({
     requestByBlock: Object.freeze(requestByBlock),
@@ -351,11 +374,59 @@ function exactPlanEvidence(record) {
   });
 }
 
+function singleTagValue(text, tag) {
+  const open = `<${tag}>`;
+  const close = `</${tag}>`;
+  const start = text.indexOf(open);
+  if (start < 0 || text.indexOf(open, start + open.length) >= 0) return null;
+  const end = text.indexOf(close, start + open.length);
+  if (end < 0 || text.indexOf(close, end + close.length) >= 0) return null;
+  return text.slice(start + open.length, end);
+}
+
+function exactNotificationEvidence(record) {
+  const text = record?.type === 'queue-operation' ? record.content
+    : record?.type === 'user' ? record.message?.content : null;
+  if (typeof text !== 'string' || !text.includes('<task-id>')) return null;
+  // Workflow, MCP and Monitor require identical source text. Agent and
+  // Bash compare normalized fields, ignoring whitespace between tags.
+  const fields = ['summary', 'output-file', 'result', 'recovery']
+    .map(tag => exactTextFingerprint((singleTagValue(text, tag) || '').trim()));
+  return Object.freeze({ source: exactTextFingerprint(text), fields: Object.freeze(fields) });
+}
+
+// Only exceptional records need a second projection. Keep redacted text by
+// source block so a sibling's input/result can never enter the wrong event.
+function deepSearchEvidence(record, blocks) {
+  if (!jsonExceedsDepth(record, DISPLAY_DEPTH)) return null;
+  const result = record.toolUseResult;
+  return {
+    blocks: blocks.map(block => {
+      // Protocol can own a whole tool_use block, including in mixed user
+      // content. Main and Raw consume only the separate argument projection.
+      const search = { text: blockSearchText(block), structured: stringifySearchValue(block) };
+      if (block.type === 'tool_use') {
+        search.input = stringifySearchValue(block.input && typeof block.input === 'object' ? block.input : {});
+      }
+      return search;
+    }),
+    result: result && typeof result === 'object' ? stringifySearchValue(result) : '',
+    // Accepted Bash diffs have their own projection in the Logical Event.
+    withoutDiff: result?.bashEditDiff == null ? undefined : stringifySearchValue(
+      Object.fromEntries(Object.entries(result).filter(([key]) => key !== 'bashEditDiff')),
+    ),
+  };
+}
+
 function makeClaudeRawEvent(record, lineNumber, relFile, analyzerSessionId, sourceSessionId, options = {}) {
   const parseError = String(options.parseError || '');
   const rawText = parseError ? String(options.rawText || '').slice(0, TEXT_LIMIT) : '';
   const planEvidence = parseError ? null : exactPlanEvidence(record);
-  const parsed = parseError ? null : sanitizeLogicalDetailValue(record);
+  const notificationEvidence = parseError ? null : exactNotificationEvidence(record);
+  const originalBlocks = normalizedContentBlocks(record);
+  const deepSearch = parseError ? null : deepSearchEvidence(record, originalBlocks);
+  const parsed = parseError ? null : sanitizeLogicalDetailValue(record, { maxDepth: DISPLAY_DEPTH });
+  const searchRecord = deepSearch ? record : parsed;
   record = parsed;
   const hasPlainRecord = isPlainObject(record);
   record = hasPlainRecord ? record : {};
@@ -370,7 +441,7 @@ function makeClaudeRawEvent(record, lineNumber, relFile, analyzerSessionId, sour
     .filter(({ block }) => block.type === 'tool_use')
     .map(({ block, blockIndex }) => ({
       blockIndex,
-      id: String(block.id || ''),
+      id: exactToolId(originalBlocks[blockIndex]?.id, block.id),
       name: String(block.name || ''),
       input: block.input && typeof block.input === 'object' ? block.input : {},
       caller: block.caller && typeof block.caller === 'object' ? block.caller : null,
@@ -382,7 +453,7 @@ function makeClaudeRawEvent(record, lineNumber, relFile, analyzerSessionId, sour
   const toolResults = toolResultBlocks
     .map(({ block, blockIndex }) => ({
       blockIndex,
-      id: String(block.tool_use_id || ''),
+      id: exactToolId(originalBlocks[blockIndex]?.tool_use_id, block.tool_use_id),
       content: block.content,
       isError: block.is_error === true,
       status: toolResultStatus(record, block, ownsRecordResultMetadata),
@@ -409,18 +480,19 @@ function makeClaudeRawEvent(record, lineNumber, relFile, analyzerSessionId, sour
   const searchText = [
     parseError,
     rawText,
-    ...blocks.filter((block) => ['text', 'thinking', 'tool_result'].includes(block.type)).map(blockSearchText),
+    ...blocks.map((block, i) => ['text', 'thinking', 'tool_result'].includes(block.type)
+      ? deepSearch?.blocks[i].text ?? blockSearchText(block) : ''),
     commandText,
-    ...toolCalls.map((call) => `${call.name}\n${stringifySearchValue(call.input)}`),
-    firstToolResult ? blockSearchText(blocks[firstToolResult.blockIndex]) : '',
-    stringifySearchValue(structuredResult),
+    ...toolCalls.map((call) => `${call.name}\n${deepSearch?.blocks[call.blockIndex].input ?? stringifySearchValue(call.input)}`),
+    firstToolResult ? deepSearch?.blocks[firstToolResult.blockIndex].text ?? blockSearchText(blocks[firstToolResult.blockIndex]) : '',
+    deepSearch?.result ?? stringifySearchValue(structuredResult),
     record.type === 'system' ? stringifySearchValue({
-      subtype: record.subtype,
-      content: record.content,
-      level: record.level,
-      compactMetadata: record.compactMetadata,
+      subtype: searchRecord.subtype,
+      content: searchRecord.content,
+      level: searchRecord.level,
+      compactMetadata: searchRecord.compactMetadata,
     }) : '',
-    record.type === 'attachment' ? stringifySearchValue(record.attachment) : '',
+    record.type === 'attachment' ? stringifySearchValue(searchRecord.attachment) : '',
     record.type === 'queue-operation' ? String(record.content || '') : '',
     record.type === 'last-prompt' ? String(record.lastPrompt || '') : '',
     record.type === 'custom-title' ? String(record.customTitle || '') : '',
@@ -470,11 +542,9 @@ function makeClaudeRawEvent(record, lineNumber, relFile, analyzerSessionId, sour
     stderr,
     aggregatedOutput: toolResultText,
     output: toolResultText,
-    exitCode: ownsRecordResultMetadata && Number.isFinite(Number(structuredResult?.exitCode))
-      ? Number(structuredResult.exitCode)
-      : ownsRecordResultMetadata && Number.isFinite(Number(structuredResult?.exit_code))
-        ? Number(structuredResult.exit_code)
-        : null,
+    exitCode: ownsRecordResultMetadata
+      ? recordedExitCode(structuredResult?.exitCode) ?? recordedExitCode(structuredResult?.exit_code)
+      : null,
     durationMs: ownsRecordResultMetadata
       ? recordedDuration(structuredResult?.durationMs, structuredResult?.duration_ms)
       : null,
@@ -504,6 +574,13 @@ function makeClaudeRawEvent(record, lineNumber, relFile, analyzerSessionId, sour
       value: planEvidence,
     });
   }
+  if (notificationEvidence) {
+    Object.defineProperty(raw, '_exactNotificationEvidence', { value: notificationEvidence });
+  }
+  if (deepSearch) {
+    Object.defineProperty(raw, '_depthLimited', { value: true });
+    Object.defineProperty(raw, '_deepSearch', { value: deepSearch });
+  }
   return raw;
 }
 
@@ -531,6 +608,7 @@ module.exports = {
   safeIso,
   sameRecordedCommand,
   singleToolResultText,
+  singleTagValue,
   stringifyValue,
   stringifySearchValue,
   taskStopReceiptEchoesResult,
