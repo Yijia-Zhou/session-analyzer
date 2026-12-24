@@ -30,9 +30,18 @@ test('CLI distinguishes frozen source paths, explicit scope and output options',
   assert.equal(options.raw, false);
   assert.equal(options.force, true);
   assert.equal(parseStaticExportArgs([...values, '--overlay', './overlay']).overlay, './overlay');
-  const homeOptions = parseStaticExportArgs([...values, '--home-url', '../', '--home-label', 'Portal']);
+  const homeOptions = parseStaticExportArgs([...values, '--home-url', '../', '--home-label', 'Portal',
+    '--description', 'Synthetic trace archive', '--canonical-url', 'https://example.test/case/']);
   assert.equal(homeOptions.homeUrl, '../');
   assert.equal(homeOptions.homeLabel, 'Portal');
+  assert.equal(homeOptions.description, 'Synthetic trace archive');
+  assert.equal(homeOptions.canonicalUrl, 'https://example.test/case/');
+  assert.throws(() => parseStaticExportArgs([...values, '--description', 'line1\nline2']), /without control characters/);
+  assert.throws(() => parseStaticExportArgs([...values, '--canonical-url', '/relative/path']), /absolute HTTP\(S\) URL/);
+  assert.throws(() => parseStaticExportArgs([...values, '--canonical-url', 'https://user:pass@example.test/']), /without credentials/);
+  assert.throws(() => parseStaticExportArgs([...values, '--canonical-url', 'https://example.test/case/#ref=1']), /fragments/);
+  assert.throws(() => parseStaticExportArgs([...values, '--canonical-url', 'https://example.test/case/#']), /fragments/);
+  assert.throws(() => parseStaticExportArgs([...values, '--canonical-url', 'https://example.test/case/?a=1#']), /fragments/);
   assert.throws(() => parseStaticExportArgs([...values, '--home-label', 'Portal']), /--home-label requires --home-url/);
   assert.throws(() => parseStaticExportArgs([...values, '--home-url', 'javascript:alert(1)']), /relative URL or an absolute HTTP\(S\) URL/);
   assert.throws(() => parseStaticExportArgs([...values, '--home-url', 'https://user:pass@example.test/']), /without credentials/);
@@ -150,21 +159,35 @@ test('export replacement guards source data and a failed rebuild preserves an ex
   const defaultConfig = JSON.parse(await fs.readFile(path.join(out, 'static-config.json'), 'utf8'));
   assert.equal(defaultConfig.siteLabel, undefined);
   assert.equal(defaultConfig.home, undefined);
+  const firstHtml = await fs.readFile(path.join(out, 'index.html'), 'utf8');
+  assert.doesNotMatch(firstHtml, /og:title|twitter:card|rel="canonical"|name="description"/);
   const beforeFailure = await readTree(out);
   await assert.rejects(exportStaticSite(optionsFor(fixture, out, { force: true, repo: '/no-matching-project' })), /No sessions matched/);
   assert.deepEqual(await readTree(out), beforeFailure);
   const second = await exportStaticSite(optionsFor(fixture, out, {
-    force: true, raw: false, locales: ['zh-CN'], title: 'Scoped traces', maxFileBytes: 40_000,
-    homeUrl: '../', homeLabel: 'Portal',
+    force: true, raw: false, locales: ['zh-CN'], title: "Scoped 'traces' \"v1\" $& <tag>", maxFileBytes: 40_000,
+    homeUrl: '../', homeLabel: 'Portal & Co',
+    description: "Audit of 'PBE' \"C6\" $& <Q_s>", canonicalUrl: 'https://example.test/pbe/?a=1&b=2',
   }));
   assert.notEqual(second.dataVersion, first.dataVersion);
   const files = await readTree(out);
   assert.ok(files.every((file) => !file.path.includes(`/${first.dataVersion}/`) && !/\/s\/[^/]+\/raw\//.test(file.path)));
   assert.ok(second.warnings.some((entry) => entry.code === 'FILE_ABOVE_CHUNK_TARGET'));
-  assert.match(await fs.readFile(path.join(out, 'index.html'), 'utf8'), /<title>Scoped traces<\/title>/);
+  const secondHtml = await fs.readFile(path.join(out, 'index.html'), 'utf8');
+  assert.ok(secondHtml.includes(`<title>Scoped 'traces' "v1" $&amp; &lt;tag&gt;</title>`));
+  assert.ok(secondHtml.includes('<meta name="description" content="Audit of &#39;PBE&#39; &quot;C6&quot; $&amp; &lt;Q_s&gt;">'));
+  assert.ok(secondHtml.includes('<link rel="canonical" href="https://example.test/pbe/?a=1&amp;b=2">'));
+  assert.ok(secondHtml.includes('<meta property="og:type" content="website">'));
+  assert.ok(secondHtml.includes('<meta property="og:site_name" content="Portal &amp; Co">'));
+  assert.ok(secondHtml.includes('<meta property="og:title" content="Scoped &#39;traces&#39; &quot;v1&quot; $&amp; &lt;tag&gt;">'));
+  assert.ok(secondHtml.includes('<meta property="og:description" content="Audit of &#39;PBE&#39; &quot;C6&quot; $&amp; &lt;Q_s&gt;">'));
+  assert.ok(secondHtml.includes('<meta property="og:url" content="https://example.test/pbe/?a=1&amp;b=2">'));
+  assert.ok(secondHtml.includes('<meta name="twitter:card" content="summary">'));
+  assert.ok(secondHtml.includes('<meta name="twitter:title" content="Scoped &#39;traces&#39; &quot;v1&quot; $&amp; &lt;tag&gt;">'));
+  assert.ok(secondHtml.includes('<meta name="twitter:description" content="Audit of &#39;PBE&#39; &quot;C6&quot; $&amp; &lt;Q_s&gt;">'));
   const secondConfig = JSON.parse(await fs.readFile(path.join(out, 'static-config.json'), 'utf8'));
-  assert.equal(secondConfig.siteLabel, 'Scoped traces');
-  assert.deepEqual(secondConfig.home, { url: '../', label: 'Portal' });
+  assert.equal(secondConfig.siteLabel, "Scoped 'traces' \"v1\" $& <tag>");
+  assert.deepEqual(secondConfig.home, { url: '../', label: 'Portal & Co' });
 });
 
 test('dataVersion reacts to each content option independently', async (t) => {
@@ -195,6 +218,8 @@ test('dataVersion reacts to each content option independently', async (t) => {
     chineseOnly: { locales: ['zh-CN'] },
     maxFileBytes: { maxFileBytes: 32_768 },
     title: { title: 'Synthetic version check' },
+    description: { description: 'Synthetic trace summary' },
+    canonicalUrl: { canonicalUrl: 'https://example.test/synthetic/' },
     homeUrl: { homeUrl: '../' },
     homeLabel: { homeUrl: '../', homeLabel: 'Portal' },
     pathConfig: { pathConfig },
@@ -207,6 +232,14 @@ test('dataVersion reacts to each content option independently', async (t) => {
     versions.set(name, changed.dataVersion);
   }
   assert.notEqual(versions.get('homeUrl'), versions.get('homeLabel'));
+  assert.notEqual(versions.get('description'), versions.get('canonicalUrl'));
+  const descOnlyHtml = await fs.readFile(path.join(directory, 'description', 'index.html'), 'utf8');
+  assert.match(descOnlyHtml, /<meta name="description" content="Synthetic trace summary">/);
+  assert.doesNotMatch(descOnlyHtml, /rel="canonical"|og:url|og:site_name/);
+  const canonOnlyHtml = await fs.readFile(path.join(directory, 'canonicalUrl', 'index.html'), 'utf8');
+  assert.match(canonOnlyHtml, /<link rel="canonical" href="https:\/\/example\.test\/synthetic\/">/);
+  assert.match(canonOnlyHtml, /<meta property="og:url" content="https:\/\/example\.test\/synthetic\/">/);
+  assert.doesNotMatch(canonOnlyHtml, /name="description"|og:description|twitter:description|og:site_name/);
   const reordered = await exportStaticSite(optionsFor(fixture, path.join(directory, 'reordered-locales'), { locales: ['zh-CN', 'en'] }));
   assert.equal(reordered.dataVersion, baseline.dataVersion);
   await fs.appendFile(transcript, `${JSON.stringify(message('Additional record in the frozen input'))}\n`);

@@ -222,3 +222,30 @@ test('clearing expires handles without reusing their identities', () => {
   assert.notEqual(after, before);
   assert.throws(() => p.resolve(before, 'hc1.clear'), { code: 'INVALID_REFERENCE' });
 });
+
+test('message read part includes Main reasoning summaries while excluding Protocol empty reasoning and tool notices', () => {
+  const { historyDetailPurpose, historyMessageSource, historyReadTextParts } = require('../src/history-presentation');
+  assert.equal(historyDetailPurpose('main', 'user_message', 'message'), 'content');
+  assert.equal(historyDetailPurpose('main', 'assistant_message', 'message'), 'content');
+  assert.equal(historyDetailPurpose('main', 'reasoning', 'message'), 'content');
+  assert.equal(historyDetailPurpose('protocol', 'reasoning', 'message'), null);
+  assert.equal(historyDetailPurpose('main', 'command', 'message'), null);
+  assert.equal(historyDetailPurpose('raw', 'reasoning', 'message'), null);
+
+  const mainReasoning = { layer: 'main', kind: 'reasoning' };
+  const detail = {
+    timelineSections: [withMarkdownSource({ type: 'markdown', purpose: 'content', title: 'Reasoning', html: '<p><strong>Plan</strong></p>' }, '**Plan**\n\\(Q_s > 0\\)')],
+    inspectorSections: [],
+  };
+  assert.deepEqual(historyReadTextParts(mainReasoning, detail), [
+    { part: 'message', text: '[Reasoning]\n**Plan**\n\\(Q_s > 0\\)' },
+  ]);
+  assert.equal(historyMessageSource(mainReasoning, detail), undefined);
+
+  const protocolReasoning = { layer: 'protocol', kind: 'reasoning' };
+  const emptyDetail = {
+    timelineSections: [{ type: 'notice', purpose: 'content', title: 'Reasoning', level: 'warning', text: 'This reasoning record did not contain any text.' }],
+    inspectorSections: [],
+  };
+  assert.deepEqual(historyReadTextParts(protocolReasoning, emptyDetail), []);
+});
