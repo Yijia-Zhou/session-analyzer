@@ -341,6 +341,128 @@ test('DeepSeek repeated run_code calls own their distinct dispatches independent
   assert.deepEqual(f.commands.map(e => [e.turnId, seqs(e)]), [['turn:1', [1, 2]], ['turn:2', [5, 6]]]);
 });
 
+// The v0 (b150a55) and v4 (9c2670d, da0d984) writers restart the counter
+// on each run_code. Analyzer reads the native log directly, before DSH restore.
+function repeatedRuns(version, split = false) {
+  const rows = [row('turn/start', { turn: 1 })];
+  const kind = version === 0 ? 'code' : 'ptc';
+  for (const step of [1, 2]) {
+    const coordinates = { turn: 1, step };
+    const args = { command: split ? 'exit 2' : `exit ${step}`, description: 'synthetic' };
+    const data = { rootCallId: 'r', parentCallId: 'r', subCallId: `r:${kind}:1`, name: 'bash', arguments: args };
+    rows.push(row('step/start', coordinates));
+    const done = result(1, step, rows.length, 'r', 'done');
+    if (version === 0) {
+      done.data.message = { id: `out-${step}`, role: 'user', source: { kind: 'tool', callId: 'r' },
+        content: [{ type: 'tool-result', toolCallId: 'r', isError: false, content: text('done') }] };
+    }
+    rows.push(row('tool/call', { ...coordinates, callId: 'r', name: 'run_code',
+      arguments: JSON.stringify({ code: `await tools.bash(${JSON.stringify(args)}); return "done"`, description: 'synthetic' }) }));
+    if (!split || step === 1) rows.push(row(`tool/${kind}-dispatch-start`, data));
+    if (!split || step === 2) rows.push(row(`tool/${kind}-dispatch`, { ...data, isError: false,
+      content: text(`nested-output-${step}\n[exit code: ${step}]`) }));
+    rows.push(done, row('step/end', coordinates));
+  }
+  return [...rows, row('turn/end', { turn: 1, reason: { kind: 'completed' } })];
+}
+
+for (const version of [0, 4]) {
+  test(`DeepSeek v${version} resolves a repeated subCallId within each completed run_code step`, async t => {
+    const f = await fixture(t, repeatedRuns(version), { version });
+    const roots = f.session.logicalEvents.filter(e => e.kind === 'code_mode_operation');
+    assert.equal(f.session.counts.failedCommands, 2);
+    assert.deepEqual(roots.map(seqs), [[2, 5], [8, 11]]);
+    assert.deepEqual(f.commands.map(e => [e.status, e.outputStats.exitCode, seqs(e)]),
+      [['failed', 1, [3, 4]], ['failed', 2, [9, 10]]]);
+    assert.equal(new Set([...roots, ...f.commands].map(e => e.id)).size, 4);
+    for (const [i, root] of roots.entries()) {
+      const command = f.commands[i];
+      assert.deepEqual(root.codeModeOperation.eventRefs, [command.id]);
+      const detail = await f.detail(command);
+      assert.deepEqual(detail.rawRefs, command.rawRefs);
+      assert.equal(detail.inspectorSections.find(s => s.type === 'event_refs').items[0].id, root.id);
+      const needle = `nested-output-${i + 1}`;
+      assert.ok(detail.timelineSections.some(s => s.text?.includes(needle)));
+      assert.equal(await f.hits(needle, 'main'), 1);
+      assert.equal(await f.hits(needle, 'protocol'), 0);
+      assert.equal(await f.hits(needle, 'raw'), 1);
+    }
+  });
+
+  test(`DeepSeek v${version} rejects a dispatch split across two run_code instances`, async t => {
+    const f = await fixture(t, repeatedRuns(version, true), { version });
+    assert.equal(f.commands.length, 0);
+    await f.verifyFallback(3);
+    await f.verifyFallback(8);
+  });
+
+  test(`DeepSeek v${version} never redirects a rejected dispatch's approval to an earlier command`, async t => {
+    const rows = repeatedRuns(version);
+    const callId = rows[9].data.subCallId;
+    rows[10].data.arguments = { command: 'conflicting settlement' };
+    rows.splice(10, 0, row('approval/asked', { id: 'ask', toolName: 'bash', callId }));
+    const f = await fixture(t, rows, { version });
+    assert.deepEqual(f.commands.map(seqs), [[3, 4]]);
+    await f.verifyFallback(9);
+    await f.verifyFallback(11);
+    const approval = f.session.logicalEvents.find(e => e.approvalLifecycle).approvalLifecycle;
+    assert.equal(approval.callId, callId);
+    assert.equal(approval.toolRef, undefined);
+  });
+}
+
+test('DeepSeek repeated PTC pairs within a single root stay in Protocol and Raw', async t => {
+  const f = await fixture(t, [call('', 1, 'root', 'run_code'), start, finish, start, finish,
+    result(1, 1, 0, 'root', 'done')]);
+  assert.equal(f.commands.length, 0);
+  for (const seq of [1, 2, 3, 4]) await f.verifyFallback(seq);
+});
+
+test('DeepSeek PTC rejects a reused subCallId that changes its root ID', async t => {
+  const f = await fixture(t, [
+    call('', 1, 'root', 'run_code'), start, finish, result(1, 1, 0, 'root', 'done'),
+    call('', 2, 'other', 'run_code'), ...dispatch('other', start.data.subCallId), result(2, 1, 4, 'other', 'done'),
+  ]);
+  assert.equal(f.commands.length, 0);
+  for (const seq of [1, 2, 5, 6]) await f.verifyFallback(seq);
+});
+
+test('DeepSeek PTC restart preserves the previous failure without claiming an ambiguous approval', async t => {
+  const prefix = repeatedRuns(4).slice(0, 10);
+  const f = await fixture(t, [...prefix, row('approval/asked', { id: 'ask', toolName: 'bash', callId: 'r:ptc:1' })]);
+  assert.deepEqual(f.commands.map(e => [e.status, seqs(e)]), [['failed', [3, 4]], ['incomplete', [9]]]);
+  assert.equal(f.session.counts.failedCommands, 1);
+  const approval = f.session.logicalEvents.find(e => e.approvalLifecycle).approvalLifecycle;
+  assert.equal(approval.callId, 'r:ptc:1');
+  assert.equal(approval.toolRef, undefined);
+});
+
+test('DeepSeek step boundary without a run_code receipt cannot prove PTC ID reuse', async t => {
+  const f = await fixture(t, [
+    call('', 1, 'root', 'run_code'), start, finish, row('step/end', { turn: 1, step: 1 }),
+    call('', 2, 'root', 'run_code'), start, finish, result(2, 1, 4, 'root', 'done'),
+  ]);
+  assert.equal(f.commands.length, 0);
+  for (const seq of [1, 2, 5, 6]) await f.verifyFallback(seq);
+});
+
+test('DeepSeek structural PTC ancestry resolves repeated parent IDs within each root', async t => {
+  const child = dispatch('root', 'root:ptc:2');
+  for (const event of child) event.data.parentCallId = start.data.subCallId;
+  const f = await fixture(t, [
+    call('', 1, 'root', 'run_code'), start, ...child, finish, result(1, 1, 0, 'root', 'done'),
+    call('', 2, 'root', 'run_code'), start, ...child, finish, result(2, 1, 6, 'root', 'done'),
+  ]);
+  const roots = f.session.logicalEvents.filter(e => e.kind === 'code_mode_operation');
+  assert.equal(f.commands.length, 4);
+  for (const [i, root] of roots.entries()) {
+    const [parent, nested] = root.codeModeOperation.dispatches;
+    assert.equal(parent.parentEventId, root.id);
+    assert.equal(nested.parentEventId, f.commands[2 * i].id);
+    assert.equal(nested.eventId, f.commands[2 * i + 1].id);
+  }
+});
+
 test('DeepSeek configuration text beyond the display prefix stays searchable', async t => {
   const f = await fixture(t, [row('request/header', { reason: 'initial',
     header: { config: { model: 'x'.repeat(17000) + 'CONFIG_TAIL', provider: 'provider' } } })]);

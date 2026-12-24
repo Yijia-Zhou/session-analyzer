@@ -1097,12 +1097,15 @@ function markApprovalFallback(row) {
   }
 }
 
-function resolveApprovalToolRef(session, asked, askedFacts, toolCallsById, seedBoundary) {
+function resolveApprovalToolRef(session, asked, askedFacts, tools, seedBoundary) {
   if (!Object.hasOwn(askedFacts, 'callId')) return null;
   const childStart = Number.isSafeInteger(seedBoundary) ? seedBoundary : 0;
   if (asked.event.seq < childStart) return null;
+  // A rejected dispatch can still own this approval. Filtering it out of
+  // Main must not make a different command with the same ID look unique.
+  if (tools.unresolvedDispatchIds.has(askedFacts.callId)) return null;
   const targets = new Map();
-  const call = toolCallsById.get(askedFacts.callId);
+  const call = tools.callsById.get(askedFacts.callId);
   if (call && call.eventSeq >= childStart) {
     for (const event of session.logicalEvents) {
       if (event.layer !== 'main'
@@ -1130,7 +1133,7 @@ function resolveApprovalToolRef(session, asked, askedFacts, toolCallsById, seedB
   return { callId: askedFacts.callId, eventId: [...targets.keys()][0] };
 }
 
-function makeApprovalLifecycleEvent(session, asked, decided, askedFacts, decidedFacts, toolCallsById, seedBoundary) {
+function makeApprovalLifecycleEvent(session, asked, decided, askedFacts, decidedFacts, tools, seedBoundary) {
   const complete = Boolean(decided && decidedFacts);
   const outcome = complete ? decidedFacts.outcome : '';
   const unavailable = outcome === 'unavailable';
@@ -1162,7 +1165,7 @@ function makeApprovalLifecycleEvent(session, asked, decided, askedFacts, decided
     rawRefs,
     channels: complete ? ['approval/asked', 'approval/decided'] : ['approval/asked'],
   });
-  const toolRef = resolveApprovalToolRef(session, asked, askedFacts, toolCallsById, seedBoundary);
+  const toolRef = resolveApprovalToolRef(session, asked, askedFacts, tools, seedBoundary);
   logical.approvalLifecycle = {
     requestId: askedFacts.requestId,
     toolName: askedFacts.toolName,
@@ -1180,7 +1183,7 @@ function makeApprovalLifecycleEvent(session, asked, decided, askedFacts, decided
   return logical;
 }
 
-function projectApprovalLifecycles(session, rows, toolCallsById, seedBoundary) {
+function projectApprovalLifecycles(session, rows, tools, seedBoundary) {
   const childStart = Number.isSafeInteger(seedBoundary) ? seedBoundary : 0;
   const grouped = new Map();
   for (const row of rows) {
@@ -1221,7 +1224,7 @@ function projectApprovalLifecycles(session, rows, toolCallsById, seedBoundary) {
       decided,
       asked.facts,
       decided?.facts || null,
-      toolCallsById,
+      tools,
       seedBoundary,
     ));
   }
@@ -1601,7 +1604,7 @@ function isStoppedNativePatch(name, args, metadata) {
 }
 
 function createToolScope() {
-  return { pending: new Map(), callsById: new Map(), dispatchRows: [] };
+  return { pending: new Map(), callsById: new Map(), dispatchRows: [], unresolvedDispatchIds: new Set() };
 }
 
 function finishOpenToolCalls(session, scope) {
@@ -1903,10 +1906,11 @@ function makeCodeDispatchEvent(session, node, formatVersion) {
   const rawRows = [start, settled]
     .filter(Boolean)
     .sort((left, right) => left.event.seq - right.event.seq);
+  const prefix = node.anchorSeq < (session._seedLength ?? 0) ? 'inherited-code-dispatch' : 'code-dispatch';
   const logical = makeLogicalEvent({
-    id: node.anchorSeq < (session._seedLength ?? 0)
-      ? `${session.id}:logical:inherited-code-dispatch:${facts.subCallId}`
-      : `${session.id}:logical:code-dispatch:${facts.subCallId}`,
+    id: node.repeated
+      ? `${session.id}:logical:${prefix}-instance:${node.anchorSeq}:${facts.subCallId}`
+      : `${session.id}:logical:${prefix}:${facts.subCallId}`,
     timestamp: safeIso((start || settled).event.time),
     turnId: outerCall.turn ? `turn:${outerCall.turn}` : '',
     kind,
@@ -1934,7 +1938,26 @@ function makeCodeDispatchEvent(session, node, formatVersion) {
   return logical;
 }
 
-function projectCodeDispatches(session, rows, formatVersion) {
+function dispatchInstances(rows) {
+  if (rows.every(row => row.roots === rows[0].roots)) return [rows];
+
+  // Both writers restart the dispatch counter in each run_code. Split only
+  // after an observed settlement and outer receipt, with a fresh local start.
+  // In particular, a v0 settlement alone cannot complete another root's start.
+  const instances = [...Map.groupBy(rows, row => row.roots).values()];
+  const separate = instances.every((group, index) => {
+    const { roots, facts, event } = group[0];
+    const operation = roots?.length === 1 && roots[0].logical?.codeModeOperation;
+    if (!operation || facts.rootCallId !== rows[0].facts.rootCallId
+        || !CODE_DISPATCH_START_TYPES.has(event.type)) return false;
+    return index === instances.length - 1 || (operation.evidenceState === 'output_observed'
+      && group.length === 2 && CODE_DISPATCH_END_TYPES.has(group[1].event.type));
+  });
+  return separate ? instances : [rows];
+}
+
+function projectCodeDispatches(session, tools, formatVersion) {
+  const rows = tools.dispatchRows;
   if (!rows.length) return;
   const rowsBySubCall = new Map();
   const invalidRows = [];
@@ -1944,13 +1967,13 @@ function projectCodeDispatches(session, rows, formatVersion) {
       invalidRows.push({ row, reason: 'missing durable dispatch identity' });
       continue;
     }
-    const group = rowsBySubCall.get(facts.subCallId) || [];
-    group.push({ ...row, facts });
-    rowsBySubCall.set(facts.subCallId, group);
+    appendGroupedRow(rowsBySubCall, facts.subCallId, { ...row, facts });
   }
 
   const nodes = new Map();
-  for (const [subCallId, group] of rowsBySubCall) {
+  const nodeKey = (outerCall, subCallId) => `${outerCall.eventSeq}:${subCallId}`;
+  for (const group of [...rowsBySubCall.values()].flatMap(dispatchInstances)) {
+    const { subCallId } = group[0].facts;
     const starts = group.filter((row) => CODE_DISPATCH_START_TYPES.has(row.event.type));
     const settlements = group.filter((row) => CODE_DISPATCH_END_TYPES.has(row.event.type));
     const firstFacts = group[0].facts;
@@ -1982,8 +2005,9 @@ function projectCodeDispatches(session, rows, formatVersion) {
       for (const row of group) invalidRows.push({ row, reason: `settlement precedes start for ${subCallId}` });
       continue;
     }
-    nodes.set(subCallId, {
+    nodes.set(nodeKey(outerCall, subCallId), {
       outerCall,
+      repeated: rowsBySubCall.get(subCallId)[0] !== group[0],
       facts: firstFacts,
       start,
       settled,
@@ -2007,8 +2031,8 @@ function projectCodeDispatches(session, rows, formatVersion) {
       node.invalidReason = `dispatch ancestry exceeds the supported depth for ${subCallId}`;
       return null;
     }
-    const parent = nodes.get(parentCallId);
-    if (!parent || parent.anchorSeq >= node.anchorSeq || parent.outerCall !== node.outerCall) {
+    const parent = nodes.get(nodeKey(node.outerCall, parentCallId));
+    if (!parent || parent.anchorSeq >= node.anchorSeq) {
       node.invalidReason = `parent ${parentCallId} is not an earlier dispatch in root ${rootCallId}`;
       return null;
     }
@@ -2031,6 +2055,8 @@ function projectCodeDispatches(session, rows, formatVersion) {
     }
   }
   for (const { row, reason } of invalidRows.sort((left, right) => left.row.event.seq - right.row.event.seq)) {
+    const subCallId = safeString(row.event.data?.subCallId);
+    if (subCallId) tools.unresolvedDispatchIds.add(subCallId);
     makeDispatchFallback(session, row, reason);
   }
 
@@ -2048,7 +2074,7 @@ function projectCodeDispatches(session, rows, formatVersion) {
       subCallId: node.facts.subCallId,
       parentEventId: node.facts.parentCallId === node.facts.rootCallId
         ? outer.id
-        : nodes.get(node.facts.parentCallId)?.logical?.id || '',
+        : nodes.get(nodeKey(node.outerCall, node.facts.parentCallId))?.logical?.id || '',
       depth: node.depth,
       startSeq: node.start?.event.seq ?? null,
       settledSeq: node.settled?.event.seq ?? null,
@@ -3662,14 +3688,14 @@ async function reconstructSessionArtifact(
   applyDeepSeekLineage(session);
   const seedBoundary = resolveSeedBoundary(session, expectedSeq);
   finishOpenToolCalls(session, ownedTools);
-  projectCodeDispatches(session, inheritedTools.dispatchRows, header.version);
-  projectCodeDispatches(session, ownedTools.dispatchRows, header.version);
+  projectCodeDispatches(session, inheritedTools, header.version);
+  projectCodeDispatches(session, ownedTools, header.version);
   projectWorkflowRuns(session, workflowRows);
   projectRetryLifecycles(session, retryRows);
   projectGoalState(session, goalRows);
   projectTodoSnapshots(session, todoRows);
   projectCommandLifecycles(session, commandRows, seedBoundary);
-  projectApprovalLifecycles(session, approvalRows, ownedTools.callsById, seedBoundary);
+  projectApprovalLifecycles(session, approvalRows, ownedTools, seedBoundary);
   sortProjectedLogicalEventsByRawOrder(session);
   applyDeepSeekSeedOwnership(session, seedBoundary, expectedSeq);
   projectToolResultPrunes(
