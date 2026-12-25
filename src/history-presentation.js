@@ -246,10 +246,11 @@ function detailText(sections, countJsonSection, { labels = true } = {}) {
   }).join('\n\n');
 }
 
-function historyDetailPurpose(layer, kind, part) {
+function historyDetailPurpose(layer, kind, part, hasReadableReasoning) {
   if (layer === 'raw') return null;
   if (part === 'message') {
-    return ['user_message', 'assistant_message'].includes(kind) || (layer === 'main' && kind === 'reasoning')
+    return ['user_message', 'assistant_message'].includes(kind)
+      || (layer === 'main' && kind === 'reasoning' && hasReadableReasoning !== false)
       ? 'content'
       : null;
   }
@@ -291,7 +292,7 @@ function historyMessageSource(event, detail) {
 function historyReadTextParts(event, detail, countJsonSection) {
   const parts = [];
   for (const part of DETAIL_READ_PARTS) {
-    const purpose = historyDetailPurpose(event.layer, event.kind, part);
+    const purpose = historyDetailPurpose(event.layer, event.kind, part, event.hasReadableReasoning);
     if (!purpose) continue;
     const text = historyDetailPart(detail, purpose, 'text', countJsonSection);
     if (text !== undefined) parts.push({ part, text });
