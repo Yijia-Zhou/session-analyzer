@@ -6,7 +6,7 @@ const { sanitizeLogicalDetailValue, redactEmbeddedDataUrls } = require('./shared
 const { projectSearchJson } = require('./search-json');
 
 const SOURCE_KIND = 'opencode';
-const MAPPER_VERSION = '4';
+const MAPPER_VERSION = '5';
 const string = (value) => typeof value === 'string' ? value : '';
 const finite = (value) => typeof value === 'number' && Number.isFinite(value) ? value : null;
 const nonnegative = (value) => finite(value) !== null && value >= 0 ? value : 0;
@@ -421,12 +421,15 @@ function sessionFromOpenCodeSnapshot(snapshot, options = {}) {
         }
         if (block?.type === 'text' || block?.type === 'reasoning') {
           const reasoning = block.type === 'reasoning';
+          const text = string(block.text);
+          const emptyReasoning = reasoning && !text.trim();
           session.logicalEvents.push(eventFor(session, evidence, 'content:' + blockIndex, {
             kind: reasoning ? 'reasoning' : 'assistant_message', role: 'assistant',
-            label: reasoning ? 'Reasoning' : 'Assistant', preview: string(block.text), searchText: search(block.text),
+            label: reasoning ? 'Reasoning' : 'Assistant', preview: text, searchText: search(reasoning ? text : block.text),
+            ...(emptyReasoning ? { layer: 'protocol', subtype: 'reasoning', label: 'Empty reasoning' } : {}),
             status: message.error ? 'failed' : message.time?.completed != null ? 'success' : 'incomplete',
-            hasReadableReasoning: reasoning && Boolean(block.text),
-            opencode: { pointer, text: safe(string(block.text)),
+            hasReadableReasoning: reasoning && !emptyReasoning,
+            opencode: { pointer, text: safe(text),
               model: safe(message.model ?? {}), agent: string(message.agent), finish: string(message.finish),
               completedAt: iso(message.time?.completed) },
           }));

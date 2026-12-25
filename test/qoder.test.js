@@ -324,11 +324,15 @@ test('history read exposes readable Qoder thinking and marks empty thinking unav
   ])]);
   const service = await createHistoryService({ repo: f.repoRoot, source: 'qoder', qoderHome: f.sourceHome });
   t.after(() => service.close());
-  const found = await service.execute('search', { layer: 'main', kind: 'reasoning', limit: 10, retrievalArtifacts: 'include' });
-  assert.equal(found.items.length, 2);
-  const readable = found.items.find((item) => item.eventId.endsWith(':thinking:0'));
-  const empty = found.items.find((item) => item.eventId.endsWith(':thinking:1'));
-  assert.ok(readable && empty);
+  const search = (layer) => service.execute('search', { layer, kind: 'reasoning', limit: 10, retrievalArtifacts: 'include' });
+  const { items: main } = await search('main');
+  const { items: protocol } = await search('protocol');
+  assert.equal(main.length, 1);
+  assert.equal(protocol.length, 1);
+  const [readable] = main;
+  const [empty] = protocol;
+  assert.ok(readable.eventId.endsWith(':thinking:0'));
+  assert.ok(empty.eventId.endsWith(':thinking:1'));
   for (const extra of [{ textFormat: 'text' }, {}]) {
     const read = await service.execute('read', { refs: [readable.ref, empty.ref], parts: ['message'], ...extra });
     assert.equal(read.items[0].parts[0].available, true);

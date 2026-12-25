@@ -668,7 +668,14 @@ function logicalDetailSections(event, raws, locale) {
   if (['user_message', 'assistant_message', 'reasoning'].includes(event.kind)) {
     const raw = raws[0];
     const block = raw?.contentBlocks?.[event.blockIndex ?? 0];
-    const text = blockText(block) || raw?.messageText || event.searchText;
+    // A parent message can contain other answers and search-only attribution.
+    if (event.kind === 'reasoning' && !event.hasReadableReasoning) {
+      return {
+        timelineSections: [noticeSection('', 'No readable reasoning text was recorded.', 'info', 'context')],
+        inspectorSections: [],
+      };
+    }
+    const text = block ? blockText(block) : raw?.messageText || event.searchText;
     return {
       timelineSections: [markdownSection(eventTitle(event, locale), text, { hideTitle: true, purpose: 'content' })].filter(Boolean),
       inspectorSections: [],

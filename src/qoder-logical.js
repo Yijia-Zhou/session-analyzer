@@ -419,8 +419,10 @@ function makeQoderSession(document, sourceFile, desktopTitle) {
             toolDenialKind: string(receiptRow?.toolDenialKind), requestedToolName: ['mcp_call', 'mcp__qw-builtin__qw_mcp_call'].includes(block.name)
               ? string(native.arguments?.toolName) : '' } }));
       } else if (row.type === 'assistant' && block.type === 'thinking' && typeof block.thinking === 'string') {
+        const readable = Boolean(block.thinking.trim());
         session.logicalEvents.push(eventFor(session, raw, `thinking:${blockIndex}`, { kind: 'reasoning', role: 'assistant', preview: block.thinking,
-          searchText: redactEmbeddedDataUrls(block.thinking), hasReadableReasoning: Boolean(block.thinking), qoder: { text: safe(block.thinking), blockIndex } }));
+          ...(readable ? {} : { layer: 'protocol', subtype: 'thinking', label: 'Empty reasoning' }),
+          searchText: redactEmbeddedDataUrls(block.thinking), hasReadableReasoning: readable, qoder: { text: safe(block.thinking), blockIndex } }));
       } else if (block.type === 'text' && typeof block.text === 'string' && classification.kind !== 'tool_results') {
         const text = redactEmbeddedDataUrls(block.text);
         const kind = classification.kind;
