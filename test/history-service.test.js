@@ -1189,3 +1189,82 @@ test('existing Codex, Claude Code and DeepSeek sources support history search/co
     }
   }
 });
+
+test('Claude Code empty thinking blocks never leak sibling answers or attributionSkill into history read', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'history-claude-empty-thinking-'));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const repo = path.join(home, 'repo');
+  const claudeHome = path.join(home, 'claude');
+  const project = path.join(claudeHome, 'projects', '-empty-thinking');
+  await fs.mkdir(repo, { recursive: true });
+  await fs.mkdir(project, { recursive: true });
+  const sessionId = '91919191-9191-4191-8191-919191919191';
+  const rows = [
+    { type: 'user', sessionId, cwd: repo, uuid: 'u-1', timestamp: '2026-08-11T10:00:00.000Z',
+      message: { role: 'user', content: 'Exercise Claude empty thinking cases.' } },
+    { type: 'assistant', sessionId, cwd: repo, uuid: 'a-normal', parentUuid: 'u-1', timestamp: '2026-08-11T10:00:01.000Z',
+      message: { id: 'm-normal', role: 'assistant', content: [
+        { type: 'thinking', thinking: 'Readable thinking body.', signature: 'sig-normal' },
+        { type: 'text', text: 'Visible answer after normal thinking.' },
+      ] } },
+    { type: 'assistant', sessionId, cwd: repo, uuid: 'a-empty-answer', parentUuid: 'a-normal', timestamp: '2026-08-11T10:00:02.000Z',
+      message: { id: 'm-empty-answer', role: 'assistant', content: [
+        { type: 'thinking', thinking: '', signature: 'synthetic-signature' },
+        { type: 'text', text: 'Visible assistant response must not leak.' },
+      ] } },
+    { type: 'assistant', sessionId, cwd: repo, uuid: 'a-empty-skill', parentUuid: 'a-empty-answer', timestamp: '2026-08-11T10:00:03.000Z',
+      attributionSkill: 'synthetic-reasoning-skill',
+      message: { id: 'm-empty-skill', role: 'assistant', content: [
+        { type: 'thinking', thinking: '', signature: 'sig-skill' },
+      ] } },
+    { type: 'assistant', sessionId, cwd: repo, uuid: 'a-mixed', parentUuid: 'a-empty-skill', timestamp: '2026-08-11T10:00:04.000Z',
+      message: { id: 'm-mixed', role: 'assistant', content: [
+        { type: 'thinking', thinking: '', signature: 'sig-mixed-empty' },
+        { type: 'thinking', thinking: 'Sibling readable thinking.', signature: 'sig-mixed-readable' },
+        { type: 'text', text: 'Sibling visible answer.' },
+      ] } },
+    { type: 'assistant', sessionId, cwd: repo, uuid: 'a-standalone', parentUuid: 'a-mixed', timestamp: '2026-08-11T10:00:05.000Z',
+      message: { id: 'm-standalone', role: 'assistant', content: [
+        { type: 'thinking', thinking: '', signature: 'sig-standalone' },
+      ] } },
+  ];
+  await fs.writeFile(path.join(project, `${sessionId}.jsonl`), rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+
+  const service = await createHistoryService({ source: 'claude-code', repo, claudeHome });
+  t.after(() => service.close());
+
+  const reasoningHits = await service.execute('search', { layer: 'main', kind: 'reasoning', limit: 20, retrievalArtifacts: 'include' });
+  assert.equal(reasoningHits.items.length, 6);
+  const bySuffix = new Map(reasoningHits.items.map((item) => [item.eventId.split(':logical:reasoning:')[1], item]));
+  assert.deepEqual([...bySuffix.keys()].sort(), ['2:0', '3:0', '4:0', '5:0', '5:1', '6:0']);
+
+  const orderedKeys = ['2:0', '3:0', '4:0', '5:0', '5:1', '6:0'];
+  const refs = orderedKeys.map((key) => bySuffix.get(key).ref);
+  const readText = await service.execute('read', { refs, parts: ['message'], textFormat: 'text' });
+  const readStructured = await service.execute('read', { refs, parts: ['message'] });
+  const textByKey = new Map(orderedKeys.map((key, index) => [key, readText.items[index].parts[0]]));
+  const structuredByKey = new Map(orderedKeys.map((key, index) => [key, readStructured.items[index].parts[0]]));
+
+  assert.equal(textByKey.get('2:0').available, true);
+  assert.equal(textByKey.get('2:0').text, '[Reasoning]\nReadable thinking body.');
+  assert.equal(structuredByKey.get('2:0').available, true);
+  assert.match(structuredByKey.get('2:0').text, /Readable thinking body\./u);
+  assert.doesNotMatch(structuredByKey.get('2:0').text, /Visible answer after normal thinking\./u);
+
+  assert.equal(textByKey.get('5:1').available, true);
+  assert.equal(textByKey.get('5:1').text, '[Reasoning]\nSibling readable thinking.');
+  assert.equal(structuredByKey.get('5:1').available, true);
+  assert.match(structuredByKey.get('5:1').text, /Sibling readable thinking\./u);
+  assert.doesNotMatch(structuredByKey.get('5:1').text, /Sibling visible answer\./u);
+
+  for (const emptyKey of ['3:0', '4:0', '5:0', '6:0']) {
+    assert.deepEqual(textByKey.get(emptyKey), { part: 'message', available: false }, `text ${emptyKey}`);
+    assert.deepEqual(structuredByKey.get(emptyKey), { part: 'message', available: false }, `structured ${emptyKey}`);
+  }
+
+  const answerHit = await service.execute('search', { query: 'Visible assistant response must not leak.', layer: 'main', kind: 'assistant_message' });
+  assert.equal(answerHit.items.length, 1);
+  const answerRead = await service.execute('read', { refs: [answerHit.items[0].ref], parts: ['message'], textFormat: 'text' });
+  assert.equal(answerRead.items[0].parts[0].available, true);
+  assert.match(answerRead.items[0].parts[0].text, /Visible assistant response must not leak\./u);
+});

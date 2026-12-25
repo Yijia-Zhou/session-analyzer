@@ -714,7 +714,7 @@ async function createHistoryService(options = {}) {
           text = JSON.stringify(await readIndexedRawRecord(index, hydrated, event.rawId));
           representation = 'raw_record_json';
         } else {
-          const purpose = historyDetailPurpose(r.l, event.kind, part);
+          const purpose = historyDetailPurpose(r.l, event.kind, part, event.hasReadableReasoning);
           if (!purpose) {
             values.push({ part, available: false }); continue;
           }

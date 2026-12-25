@@ -222,3 +222,40 @@ test('clearing expires handles without reusing their identities', () => {
   assert.notEqual(after, before);
   assert.throws(() => p.resolve(before, 'hc1.clear'), { code: 'INVALID_REFERENCE' });
 });
+
+test('message read part includes readable Main reasoning summaries while excluding unreadable, Protocol and tool records', () => {
+  const { historyDetailPurpose, historyMessageSource, historyReadTextParts } = require('../src/history-presentation');
+  assert.equal(historyDetailPurpose('main', 'user_message', 'message'), 'content');
+  assert.equal(historyDetailPurpose('main', 'assistant_message', 'message'), 'content');
+  assert.equal(historyDetailPurpose('main', 'reasoning', 'message'), 'content');
+  assert.equal(historyDetailPurpose('main', 'reasoning', 'message', true), 'content');
+  assert.equal(historyDetailPurpose('main', 'reasoning', 'message', false), null);
+  assert.equal(historyDetailPurpose('protocol', 'reasoning', 'message'), null);
+  assert.equal(historyDetailPurpose('protocol', 'reasoning', 'message', true), null);
+  assert.equal(historyDetailPurpose('main', 'command', 'message'), null);
+  assert.equal(historyDetailPurpose('raw', 'reasoning', 'message'), null);
+
+  const mainReasoning = { layer: 'main', kind: 'reasoning', hasReadableReasoning: true };
+  const detail = {
+    timelineSections: [withMarkdownSource({ type: 'markdown', purpose: 'content', title: 'Reasoning', html: '<p><strong>Plan</strong></p>' }, '**Plan**\n\\(Q_s > 0\\)')],
+    inspectorSections: [],
+  };
+  assert.deepEqual(historyReadTextParts(mainReasoning, detail), [
+    { part: 'message', text: '[Reasoning]\n**Plan**\n\\(Q_s > 0\\)' },
+  ]);
+  assert.equal(historyMessageSource(mainReasoning, detail), undefined);
+
+  const unreadableMainReasoning = { layer: 'main', kind: 'reasoning', hasReadableReasoning: false };
+  const fallbackDetail = {
+    timelineSections: [withMarkdownSource({ type: 'markdown', purpose: 'content', title: 'Reasoning', html: '<p>Fallback answer</p>' }, 'Fallback answer')],
+    inspectorSections: [],
+  };
+  assert.deepEqual(historyReadTextParts(unreadableMainReasoning, fallbackDetail), []);
+
+  const protocolReasoning = { layer: 'protocol', kind: 'reasoning', hasReadableReasoning: false };
+  const emptyDetail = {
+    timelineSections: [{ type: 'notice', purpose: 'content', title: 'Reasoning', level: 'warning', text: 'This reasoning record did not contain any text.' }],
+    inspectorSections: [],
+  };
+  assert.deepEqual(historyReadTextParts(protocolReasoning, emptyDetail), []);
+});

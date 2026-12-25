@@ -8,7 +8,7 @@ const { LARGE_VALUE_MARKER } = require('./shared/logical-detail-sanitizer');
 function failure(code, message) { throw Object.assign(new Error(message), { code }); }
 const HANDLE_LIMIT = 50000;
 const DETAIL_READ_PARTS = ['message', 'request', 'result'];
-const HISTORY_DETAIL_TEXT_REVISION = 3;
+const HISTORY_DETAIL_TEXT_REVISION = 4;
 
 // Handles belong to one fixed service context. They never authorize file access.
 function createHistoryPresentation(contextRef) {
@@ -246,9 +246,15 @@ function detailText(sections, countJsonSection, { labels = true } = {}) {
   }).join('\n\n');
 }
 
-function historyDetailPurpose(layer, kind, part) {
-  if (layer === 'raw' || (part === 'message' && !['user_message', 'assistant_message'].includes(kind))) return null;
-  return part === 'message' ? 'content' : part;
+function historyDetailPurpose(layer, kind, part, hasReadableReasoning) {
+  if (layer === 'raw') return null;
+  if (part === 'message') {
+    return ['user_message', 'assistant_message'].includes(kind)
+      || (layer === 'main' && kind === 'reasoning' && hasReadableReasoning !== false)
+      ? 'content'
+      : null;
+  }
+  return part;
 }
 
 function historyDetailPart(detail, purpose, textFormat, countJsonSection) {
@@ -275,6 +281,7 @@ function historyDetailPart(detail, purpose, textFormat, countJsonSection) {
 }
 
 function historyMessageSource(event, detail) {
+  if (!['user_message', 'assistant_message'].includes(event.kind)) return undefined;
   const purpose = historyDetailPurpose(event.layer, event.kind, 'message');
   if (!purpose) return undefined;
   const sections = [...(detail?.timelineSections || []), ...(detail?.inspectorSections || [])]
@@ -285,7 +292,7 @@ function historyMessageSource(event, detail) {
 function historyReadTextParts(event, detail, countJsonSection) {
   const parts = [];
   for (const part of DETAIL_READ_PARTS) {
-    const purpose = historyDetailPurpose(event.layer, event.kind, part);
+    const purpose = historyDetailPurpose(event.layer, event.kind, part, event.hasReadableReasoning);
     if (!purpose) continue;
     const text = historyDetailPart(detail, purpose, 'text', countJsonSection);
     if (text !== undefined) parts.push({ part, text });

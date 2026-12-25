@@ -37,19 +37,21 @@ const imageRoute = /^\/api\/sessions\/([^/?#]+)\/events\/([^/?#]+)\/image-previe
 
 const help = `Usage: session-analyzer export-static --source codex --codex-home <path> --repo <recorded project root> --out <directory>
   [--project-path-semantics posix|windows] [--path-config <file>] [--locales en,zh-CN]
-  [--max-file-bytes <bytes>] [--no-raw] [--title <text>] [--force] [--overlay <dir>]
-  [--home-url <URL> [--home-label <text>]]
+  [--max-file-bytes <bytes>] [--no-raw] [--title <text>] [--description <text>] [--canonical-url <URL>]
+  [--force] [--overlay <dir>] [--home-url <URL> [--home-label <text>]]
   [--agent-text [--agent-cases <JSON file>] [--package-url <URL> --package-sha256 <digest>]]
 
 Build the browser assets before exporting from a source checkout. Serve the result over HTTP.
 --force replaces a previous export. --no-raw omits Raw routes and files; it does not redact transcripts.
-An explicit --title also labels the viewer header. --home-url adds a link back to a publisher page.`;
+An explicit --title also labels the viewer header. --home-url adds a link back to a publisher page.
+--description and --canonical-url add Open Graph, Twitter Card and canonical metadata to index.html.`;
 
 function parseStaticExportArgs(argv) {
   const options = { ...defaults };
   const values = { '--source': 'source', '--codex-home': 'codexHome', '--repo': 'repo', '--out': 'out',
     '--project-path-semantics': 'projectPathSemantics', '--path-config': 'pathConfig', '--locales': 'locales',
-    '--max-file-bytes': 'maxFileBytes', '--title': 'title', '--agent-cases': 'agentCases',
+    '--max-file-bytes': 'maxFileBytes', '--title': 'title', '--description': 'description',
+    '--canonical-url': 'canonicalUrl', '--agent-cases': 'agentCases',
     '--package-url': 'packageUrl', '--package-sha256': 'packageSha256', '--overlay': 'overlay',
     '--home-url': 'homeUrl', '--home-label': 'homeLabel' };
   const seen = new Set();
@@ -88,6 +90,21 @@ function validateOptions(options) {
   }
   if (!options.agentText && (options.agentCases || options.packageUrl !== undefined || options.packageSha256 !== undefined)) {
     throw new Error('--agent-cases and package metadata require --agent-text.');
+  }
+  if (options.description !== undefined) {
+    const value = typeof options.description === 'string' ? options.description.trim() : '';
+    if (!value || /[\u0000-\u001f\u007f]/u.test(value)) {
+      throw new Error('--description must be nonempty text without control characters.');
+    }
+    options = { ...options, description: value };
+  }
+  if (options.canonicalUrl !== undefined) {
+    const value = typeof options.canonicalUrl === 'string' ? options.canonicalUrl.trim() : '';
+    const url = value && !/[\u0000-\u001f\u007f\\]/u.test(value) ? URL.parse(value) : null;
+    if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash || value.includes('#')) {
+      throw new Error('--canonical-url must be an absolute HTTP(S) URL without credentials or fragments.');
+    }
+    options = { ...options, canonicalUrl: url.href };
   }
   if (options.homeLabel !== undefined && options.homeUrl === undefined) throw new Error('--home-label requires --home-url.');
   if (options.homeUrl !== undefined) {
@@ -139,7 +156,31 @@ async function checkBrowserAssets() {
   }
 }
 
-async function copyBrowserAssets(writer, title, overlay) {
+function escapeHtmlText(value) {
+  return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function escapeHtmlAttr(value) {
+  return escapeHtmlText(value).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function staticMetadataTags({ title, description, canonicalUrl, siteName }) {
+  if (!description && !canonicalUrl) return '';
+  const lines = [];
+  if (description) lines.push(`<meta name="description" content="${escapeHtmlAttr(description)}">`);
+  if (canonicalUrl) lines.push(`<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}">`);
+  lines.push('<meta property="og:type" content="website">');
+  if (siteName) lines.push(`<meta property="og:site_name" content="${escapeHtmlAttr(siteName)}">`);
+  lines.push(`<meta property="og:title" content="${escapeHtmlAttr(title)}">`);
+  if (description) lines.push(`<meta property="og:description" content="${escapeHtmlAttr(description)}">`);
+  if (canonicalUrl) lines.push(`<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}">`);
+  lines.push('<meta name="twitter:card" content="summary">');
+  lines.push(`<meta name="twitter:title" content="${escapeHtmlAttr(title)}">`);
+  if (description) lines.push(`<meta name="twitter:description" content="${escapeHtmlAttr(description)}">`);
+  return `\n${lines.map((line) => `    ${line}`).join('\n')}`;
+}
+
+async function copyBrowserAssets(writer, title, overlay, pageMeta = {}) {
   async function copy(relative) {
     const filename = path.join(publicRoot, relative);
     const stat = await fs.stat(filename);
@@ -149,12 +190,13 @@ async function copyBrowserAssets(writer, title, overlay) {
     }
     let contents = await fs.readFile(filename);
     if (relative === 'index.html') {
-      const htmlTitle = String(title).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const htmlTitle = escapeHtmlText(title);
+      const metaTags = staticMetadataTags({ title, ...pageMeta });
       contents = contents.toString('utf8')
         .replace(/<head>/i, `<head>\n    <meta name="${STATIC_EXPORT_MARKER}" content="1">`)
         .replace(/<body\b([^>]*)>/i, (match, attrs) => (/\bdata-static-export=/i.test(attrs) ? match : `<body${attrs} data-static-export="1">`))
         .replace(/\b(src|href)="\/(?!\/)/g, '$1="./')
-        .replace(/<title>[^<]*<\/title>/, () => `<title>${htmlTitle}</title>`)
+        .replace(/<title>[^<]*<\/title>/, () => `<title>${htmlTitle}</title>${metaTags}`)
         .replace('<span id="projectTitle">Select project</span>', () => `<span id="projectTitle">${htmlTitle}</span>`)
         .replace('>Reading local sessions...</p>', '>Loading exported sessions…</p>');
       if (overlay) contents = contents.replace('</head>', '<link rel="stylesheet" href="./assets/publisher-overlay.css">\n  </head>')
@@ -425,6 +467,8 @@ async function exportFrozenSite(input) {
   const dataVersion = sha256(stableJson({ format: EXPORT_FORMAT, packageVersion, dataRevision: DATA_REVISION,
     inputDigest, project: project.path, projectKey: project.key,
     portableRules, locales: options.locales, raw: options.raw, maxFileBytes: options.maxFileBytes, title: options.title,
+    ...(options.description && { description: options.description }),
+    ...(options.canonicalUrl && { canonicalUrl: options.canonicalUrl }),
     ...(home && { home }),
     ...(options.agentText && { agentText: { version: AGENT_TEXT_REVISION, textRevision: HISTORY_DETAIL_TEXT_REVISION, cases, packageInfo } }),
     ...(overlay && { overlay: overlay.fingerprint }) }));
@@ -468,7 +512,11 @@ async function exportFrozenSite(input) {
       const agentText = options.agentText ? createStaticAgentText({ writer, dataVersion, maxFileBytes: options.maxFileBytes,
         title: options.title, packageInfo, cases, project, projectPathRules: portableRules, sessionKeys, publisherOverlay: Boolean(overlay),
         publisherTitles: overlay?.sessionTitles }) : null;
-      await copyBrowserAssets(writer, options.title, overlay);
+      await copyBrowserAssets(writer, options.title, overlay, {
+        description: options.description,
+        canonicalUrl: options.canonicalUrl,
+        siteName: options.homeLabel,
+      });
       await writer.json('static-config.json', config, 'config', { data: false });
       let eventCount = 0;
       await withViewerSnapshot(service, async (get) => {
