@@ -83,9 +83,11 @@ test('DeepSeek committed replies own only visible text while retaining tool, usa
     validateStructuredLogicalDetailDto(detail);
     assert.ok(detail.inspectorSections.some(section => section.type === 'token_usage'));
     if (event.id.endsWith(':3')) {
+      assert.equal(event.preview, 'Visible reply');
       assert.equal(historyMessageSource(event, detail), '  Visible reply  ');
       continue;
     }
+    assert.equal(event.preview, '');
     assert.equal(historyMessageSource(event, detail), undefined);
     assert.deepEqual(historyReadTextParts(event, detail), []);
     assert.equal(detail.timelineSections[0].purpose, 'context');

@@ -275,7 +275,7 @@ test('indexing/materialization keep large packed rows structural and never invok
     const partial = materialized.logicalEvents.find((event) => event.subtype === 'partial_assistant_stream');
     assert.ok(partial);
     assert.equal(partial.searchText.length, memberCount);
-    assert.doesNotMatch(partial.preview, /xxx/);
+    assert.equal(partial.preview, '');
     const detail = await buildEventDetailForSession(index, materialized, partial.id, 'main');
     assert.deepEqual(historyReadTextParts(partial, detail), []);
     assert.equal(expansionCalls, 0);

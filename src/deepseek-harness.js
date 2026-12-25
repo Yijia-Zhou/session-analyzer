@@ -210,9 +210,6 @@ function reasoningText(content) {
     .join('');
 }
 
-function toolCallBlocks(content) {
-  return textContentBlocks(content).filter((block) => block && block.type === 'tool-call');
-}
 function isAppendSurfaceOp(value) {
   return value === 'append';
 }
@@ -841,10 +838,6 @@ function makeAssistantMessageEvent(sessionId, event, raw) {
   const content = event.data?.message?.content || [];
   const visible = visibleText(content);
   const reasoning = reasoningText(content);
-  const calls = toolCallBlocks(content);
-  let preview;
-  if (visible.trim()) preview = truncatePreview(visible);
-  else preview = calls.length ? truncatePreview(`Tool request: ${calls.map((call) => call.name || 'tool').join(', ')}`) : '';
   return makeLogicalEvent({
     id: `${sessionId}:logical:assistant_message:${event.seq}`,
     timestamp: safeIso(event.time),
@@ -854,7 +847,7 @@ function makeAssistantMessageEvent(sessionId, event, raw) {
     layer: 'main',
     role: 'assistant',
     label: 'Assistant message',
-    preview,
+    preview: truncatePreview(visible),
     // A committed message has a separate Main event for readable reasoning.
     searchText: visible,
     hasReadableReasoning: Boolean(reasoning.trim()),
@@ -898,7 +891,7 @@ function makePartialAssistantEvent(sessionId, stepState, status = 'incomplete') 
     layer: 'main',
     role: 'assistant',
     label: 'Partial assistant output',
-    preview: truncatePreview(visible.trim() ? visible : 'Partial assistant stream'),
+    preview: truncatePreview(visible),
     searchText: ['text-delta', 'reasoning-delta'].map(kind =>
       (stepState.blockSearchRuns.get(kind) || []).join('')).filter(Boolean).join('\n'),
     severity: status === 'failed' ? 'error' : 'warning',
