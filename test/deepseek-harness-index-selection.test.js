@@ -40,14 +40,14 @@ async function fixture(t) {
     fs.writeFileSync(file, Buffer.concat(compressed ? buffers.map(buf => zstdCompressSync(buf)) : buffers));
     return file;
   }
-  async function build(onProgress) {
-    const index = await buildDeepSeekIndex({ sourceHome, repoRoot, onProgress });
+  async function build(onProgress, onDiagnostic) {
+    const index = await buildDeepSeekIndex({ sourceHome, repoRoot, onProgress, onDiagnostic });
     t.after(() => disposeProjectQueryStore(index.projectQueryStore));
     await validateIndexOwnershipForCommit(index);
     return index;
   }
   write('healthy', 'good', 'independent');
-  return { write, build, other };
+  return { write, build, other, sourceHome };
 }
 
 async function verifyHealthy(index) {
@@ -153,6 +153,54 @@ for (const change of ['project', 'identity', 'same-header', 'successor', 'direct
       ? { SOURCE_ARTIFACT_UNREADABLE: 1 } : { DEEPSEEK_SOURCE_BUSY: 1 });
   });
 }
+
+test('DeepSeek isolates a busy header in another project during discovery and indexing', async t => {
+  const f = await fixture(t);
+  const file = f.write('foreign', 'other', 'unselected', { cwd: f.other });
+  const open = fsp.open;
+  const busy = t.mock.method(fsp, 'open', async (target, ...args) => {
+    if (target === file) throw Object.assign(new Error('Busy artifact'), { code: 'EBUSY' });
+    return open(target, ...args);
+  });
+  const diagnostics = [];
+  const onDiagnostic = value => diagnostics.push(value);
+  const expected = { code: 'SOURCE_ARTIFACT_UNREADABLE', path: file, message: 'Busy artifact' };
+  const discover = () => deepSeekAdapter.discoverProjects({ sourceHome: f.sourceHome, onDiagnostic });
+  const projects = await discover();
+  assert.equal(projects.length, 1);
+  assert.equal(projects[0].sessionCount, 1);
+  assert.deepEqual(diagnostics, [expected]);
+  const index = await f.build(undefined, onDiagnostic);
+  await verifyHealthy(index);
+  assert.equal(index.totals.skippedFileCount, 1);
+  assert.deepEqual(index.sourceDiagnostics.samples, [expected]);
+  assert.deepEqual(diagnostics, [expected, expected]);
+  busy.mock.restore();
+  assert.equal((await discover()).length, 2);
+  assert.equal((await f.build()).sourceDiagnostics.totalCount, 0);
+});
+
+test('DeepSeek isolates a busy body after admission without retrying duplicate ID claims', async t => {
+  const f = await fixture(t);
+  const file = f.write('busy', 'live', 'unselected');
+  const first = f.write('a', 'duplicate', 'unselected first');
+  const second = f.write('b', 'duplicate', 'unselected second');
+  const readFile = fsp.readFile;
+  const busy = t.mock.method(fsp, 'readFile', async (target, options) => {
+    if (target === file || target === first) throw Object.assign(new Error('Busy artifact'), { code: 'EBUSY' });
+    return readFile(target, options);
+  });
+  const index = await f.build();
+  await verifyHealthy(index);
+  assert.equal(index.totals.candidateFileCount, 4);
+  assert.equal(index.totals.skippedFileCount, 3);
+  assert.deepEqual(index.sourceDiagnostics.counts, { DEEPSEEK_SESSION_ID_AMBIGUOUS: 2, SOURCE_ARTIFACT_UNREADABLE: 1 });
+  assert.deepEqual(index.sourceDiagnostics.samples.map(sample => sample.path).sort(), [first, second, file].sort());
+  busy.mock.restore();
+  const restored = await f.build();
+  assert.deepEqual(restored.sourceDiagnostics.counts, { DEEPSEEK_SESSION_ID_AMBIGUOUS: 2 });
+  assert.deepEqual(restored.sessions.map(s => s.sourceSessionId).sort(), ['good', 'live']);
+});
 
 for (const code of ['EISDIR', 'ELOOP']) {
   test(`DeepSeek isolates ${code} when an artifact changes during the stable read`, async t => {

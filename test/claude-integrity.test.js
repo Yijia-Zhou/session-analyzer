@@ -2,6 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const streamFs = require('node:fs');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -52,6 +54,76 @@ async function fixture(t) {
   }
   return { repoRoot, sourceHome, write, build, hits };
 }
+
+test('Claude uses physical LF lines for discovery, indexing and exact Raw reads', async t => {
+  const f = await fixture(t);
+  const file = await f.write('export', []);
+  const output = 'out\u2029receipt';
+  const lines = [
+    JSON.stringify(user('first\u2028afterword', { sessionId: 'native', cwd: f.repoRoot })),
+    JSON.stringify(assistant(bash('echo ok'))).replace('{', '{\r'),
+    JSON.stringify(user([{ type: 'tool_result', tool_use_id: 'call', content: output }],
+      { toolUseResult: { stdout: output, stderr: '', interrupted: false } })),
+    JSON.stringify(assistant({ type: 'text', text: 'done\u2028end' })).replace('\u2028', '\\u2028'),
+  ];
+  // End one chunk inside U+2028 and another between CR and LF.
+  const highWaterMark = Buffer.byteLength(lines[0].split('\u2028')[0]) + 1;
+  lines[0] += ' '.repeat(highWaterMark - 1 - Buffer.byteLength(lines[0]) % highWaterMark);
+  const source = lines[0] + '\r\n \n' + lines[1] + '\n' + lines[2] + '\r\n' + lines[3];
+  await fs.writeFile(file, source);
+  const open = streamFs.createReadStream;
+  t.mock.method(streamFs, 'createReadStream', (target, options) =>
+    open(target, target === file ? { ...options, highWaterMark } : options));
+
+  const projects = await adapter.discoverProjects({ sourceHome: f.sourceHome });
+  assert.deepEqual(projects.map(project => project.sessionCount), [1]);
+  const index = await f.build();
+  const [indexed] = index.sessions;
+  assert.equal(indexed.sourceSessionId, 'native');
+  assert.equal(indexed.lineCount, lines.length);
+  const dependency = index.materializationDependencies.get(indexed.materializationDescriptor.dependencySetId);
+  assert.equal(dependency.entries[0].digest, createHash('sha256').update(source).digest('hex'));
+  for (const layer of ['main', 'raw']) assert.equal(await f.hits(index, 'afterword', layer), 1);
+
+  const append = '\n{"type":"later"}\n';
+  await fs.appendFile(file, append);
+  const session = await materializeSessionForIndex(index, indexed);
+  assert.deepEqual(session.rawEvents.map(raw => raw.sourceLocator.line), [1, 3, 4, 5]);
+  const command = session.logicalEvents.find(event => event.kind === 'command');
+  assert.equal(command.status, 'success');
+  assert.deepEqual(command.rawRefs.map(ref => ref.rawId), session.rawEvents.slice(1, 3).map(raw => raw.rawId));
+  for (const [i, raw] of session.rawEvents.entries()) {
+    const record = await readIndexedRawRecord(index, session, raw.rawId);
+    assert.equal(record.raw, lines[i]);
+    assert.deepEqual(record.parsed, JSON.parse(lines[i]));
+  }
+  await fs.writeFile(file, source.replace('\u2028', '\u2029') + append);
+  await assert.rejects(readIndexedRawRecord(index, session, session.rawEvents.at(-1).rawId),
+    { code: 'INDEXED_SOURCE_STALE' });
+});
+
+test('Claude Raw propagates read errors and cancellation during prefix verification', async t => {
+  const f = await fixture(t);
+  const file = await f.write('interrupted', [user('head'), user('tail'.repeat(1024))]);
+  const index = await f.build();
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  const open = streamFs.createReadStream;
+  for (const abort of [false, true]) {
+    const controller = new AbortController();
+    const failure = Object.assign(new Error('synthetic read error'), { code: 'EIO' });
+    let stream;
+    const mock = t.mock.method(streamFs, 'createReadStream', (target, options) => {
+      if (target !== file) return open(target, options);
+      stream = open(target, { ...options, highWaterMark: 1024 });
+      stream.once('data', () => abort ? controller.abort() : stream.destroy(failure));
+      return stream;
+    });
+    await assert.rejects(readIndexedRawRecord(index, session, session.rawEvents[0].rawId,
+      { signal: controller.signal }), abort ? { name: 'AbortError' } : failure);
+    assert.ok(stream.destroyed);
+    mock.mock.restore();
+  }
+});
 
 test('Claude warm HTTP Raw verifies original bytes and ignores growth after the accepted prefix', async t => {
   const f = await fixture(t);

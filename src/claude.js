@@ -7,7 +7,6 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
-const readline = require('node:readline');
 const { isDeepStrictEqual } = require('node:util');
 const { performance } = require('node:perf_hooks');
 const {
@@ -454,13 +453,44 @@ function unsupportedClaudeDiagnostics(candidates, onDiagnostic) {
   return diagnostics.summary;
 }
 
+// JSONL delimits records with LF. Split bytes before decoding so that UTF-8
+// characters (including U+2028 and U+2029) can span chunks without splitting
+// records. Only a CR immediately before LF belongs to the delimiter.
+async function scanClaudeJsonl(target, acceptedBytes, signal, onLine) {
+  let lineNumber = 0;
+  const fragments = [];
+  const prefix = await readClaudeDependencyPrefix(target, acceptedBytes, signal, (chunk) => {
+    let start = 0;
+    while (start < chunk.length) {
+      throwIfAborted(signal);
+      const end = chunk.indexOf(10, start);
+      if (end === -1) {
+        fragments.push(chunk.subarray(start));
+        break;
+      }
+      let line;
+      if (fragments.length) {
+        fragments.push(chunk.subarray(start, end));
+        line = Buffer.concat(fragments).toString('utf8');
+        fragments.length = 0;
+      } else {
+        line = chunk.toString('utf8', start, end);
+      }
+      onLine(line.endsWith('\r') ? line.slice(0, -1) : line, ++lineNumber);
+      start = end + 1;
+    }
+  });
+  throwIfAborted(signal);
+  if (fragments.length) onLine(Buffer.concat(fragments).toString('utf8'), ++lineNumber);
+  return prefix;
+}
+
 async function inspectClaudeSessionFile(candidate, options = {}) {
   const signal = options.signal;
   throwIfAborted(signal);
   const stat = await sourceStat(candidate.filePath);
   const acceptedBytes = stat.size;
   const acceptedIdentity = sourceFileIdentity(stat);
-  const transcriptFingerprint = crypto.createHash('sha256');
   const cwdSet = new Set();
   let invalidCwdEvidence = false;
   const uuids = new Set();
@@ -475,55 +505,40 @@ async function inspectClaudeSessionFile(candidate, options = {}) {
   let startedAt = '';
   let updatedAt = '';
 
-  const stream = acceptedBytes > 0
-    ? fs.createReadStream(candidate.filePath, { start: 0, end: acceptedBytes - 1 })
-    : fs.createReadStream(candidate.filePath, { start: 0, end: 0 });
-  let sourceBytesRead = 0;
-  stream.on('data', (chunk) => {
-    sourceBytesRead += chunk.length;
-    transcriptFingerprint.update(chunk);
-  });
-  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
-  try {
-    for await (const line of lines) {
-      throwIfAborted(signal);
-      if (!line.trim()) continue;
-      lineCount += 1;
-      let record;
-      try {
-        record = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!isPlainObject(record)) continue;
-      if (isClaudeSdkStreamRecord(record)) unsupportedFormat = 'claude-sdk-stream';
-      const cwd = usableRecordCwd(record);
-      if (cwd) cwdSet.add(cwd);
-      if (Object.hasOwn(record, 'cwd') && (typeof record.cwd !== 'string' || record.cwd === '')) {
-        invalidCwdEvidence = true;
-      }
-      if (Object.hasOwn(record, 'sessionId')) {
-        const declaredIdentity = usableSourceSessionIdentity(record.sessionId);
-        if (declaredIdentity) declaredSourceSessionIds.add(declaredIdentity);
-        else invalidSourceSessionIdentity = true;
-      }
-      if (record.version && !sourceClientVersion) sourceClientVersion = String(record.version);
-      if (record.uuid) uuids.add(String(record.uuid));
-      if (record.agentId) agentIds.add(String(record.agentId));
-      const referencedIdentity = usableSourceSessionIdentity(record.session_id);
-      if (lineCount === 1) leadingSessionReference = referencedIdentity;
-      if (referencedIdentity) referencedSessionIds.add(referencedIdentity);
-      const timestamp = safeIso(record.timestamp);
-      if (timestamp && (!startedAt || timestamp < startedAt)) startedAt = timestamp;
-      if (timestamp && (!updatedAt || timestamp > updatedAt)) updatedAt = timestamp;
+  const prefix = await scanClaudeJsonl(candidate.filePath, acceptedBytes, signal, (line) => {
+    if (!line.trim()) return;
+    lineCount += 1;
+    let record;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      return;
     }
-  } finally {
-    lines.close();
-    stream.destroy();
-  }
+    if (!isPlainObject(record)) return;
+    if (isClaudeSdkStreamRecord(record)) unsupportedFormat = 'claude-sdk-stream';
+    const cwd = usableRecordCwd(record);
+    if (cwd) cwdSet.add(cwd);
+    if (Object.hasOwn(record, 'cwd') && (typeof record.cwd !== 'string' || record.cwd === '')) {
+      invalidCwdEvidence = true;
+    }
+    if (Object.hasOwn(record, 'sessionId')) {
+      const declaredIdentity = usableSourceSessionIdentity(record.sessionId);
+      if (declaredIdentity) declaredSourceSessionIds.add(declaredIdentity);
+      else invalidSourceSessionIdentity = true;
+    }
+    if (record.version && !sourceClientVersion) sourceClientVersion = String(record.version);
+    if (record.uuid) uuids.add(String(record.uuid));
+    if (record.agentId) agentIds.add(String(record.agentId));
+    const referencedIdentity = usableSourceSessionIdentity(record.session_id);
+    if (lineCount === 1) leadingSessionReference = referencedIdentity;
+    if (referencedIdentity) referencedSessionIds.add(referencedIdentity);
+    const timestamp = safeIso(record.timestamp);
+    if (timestamp && (!startedAt || timestamp < startedAt)) startedAt = timestamp;
+    if (timestamp && (!updatedAt || timestamp > updatedAt)) updatedAt = timestamp;
+  });
 
   const verifiedStat = await sourceStat(candidate.filePath);
-  if (sourceBytesRead !== acceptedBytes
+  if (prefix.bytesRead !== acceptedBytes
       || verifiedStat.size < acceptedBytes
       || !sameSourceIdentity(sourceFileIdentity(verifiedStat), acceptedIdentity)) {
     throw sourceSnapshotChangedError();
@@ -550,7 +565,7 @@ async function inspectClaudeSessionFile(candidate, options = {}) {
     sourceSessionId,
     sourceIdentityConflict,
     unsupportedFormat,
-    transcriptFingerprint: transcriptFingerprint.digest('hex'),
+    transcriptFingerprint: prefix.digest,
     sourceClientVersion,
     uuids,
     agentIds,
@@ -1035,17 +1050,7 @@ async function parseClaudeSession(candidate, context) {
     throw snapshotFailure();
   }
   const session = makeSession(candidate, context);
-  const sourceHash = crypto.createHash('sha256');
-  let sourceBytesRead = 0;
-  const stream = acceptedBytes > 0
-    ? fs.createReadStream(candidate.filePath, { start: 0, end: acceptedBytes - 1 })
-    : fs.createReadStream(candidate.filePath, { start: 0, end: 0 });
-  stream.on('data', (chunk) => {
-    sourceBytesRead += chunk.length;
-    sourceHash.update(chunk);
-  });
-  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
-  let lineNumber = 0;
+  let prefix;
   const observeSourcePhases = hasMaterializationObserver();
   const streamStartedAt = observeSourcePhases ? performance.now() : 0;
   let recordCpuMs = 0;
@@ -1053,10 +1058,8 @@ async function parseClaudeSession(candidate, context) {
     notifyMaterializationObserver({ phase: 'adapter_source_stream', state: 'start' });
   }
   try {
-    for await (const line of lines) {
-      throwIfAborted(context.signal);
-      lineNumber += 1;
-      if (!line.trim()) continue;
+    prefix = await scanClaudeJsonl(candidate.filePath, acceptedBytes, context.signal, (line, lineNumber) => {
+      if (!line.trim()) return;
       const recordStartedAt = observeSourcePhases ? performance.now() : 0;
       try {
         let record;
@@ -1081,10 +1084,8 @@ async function parseClaudeSession(candidate, context) {
       } finally {
         if (observeSourcePhases) recordCpuMs += performance.now() - recordStartedAt;
       }
-    }
+    });
   } finally {
-    lines.close();
-    stream.destroy();
     if (observeSourcePhases) {
       const streamDurationMs = performance.now() - streamStartedAt;
       notifyMaterializationObserver({ phase: 'adapter_source_stream', state: 'end' });
@@ -1095,14 +1096,13 @@ async function parseClaudeSession(candidate, context) {
       );
     }
   }
-  const sourceFingerprint = sourceHash.digest('hex');
   const verifiedStat = await observeMaterializationPhase(
     'adapter_source_parse_final_verification',
     () => sourceStat(candidate.filePath),
   );
-  if (sourceBytesRead !== acceptedBytes
+  if (prefix.bytesRead !== acceptedBytes
       || verifiedStat.size < acceptedBytes
-      || (acceptedSnapshot && sourceFingerprint !== acceptedSnapshot.digest)
+      || (acceptedSnapshot && prefix.digest !== acceptedSnapshot.digest)
       || (acceptedSnapshot
         && !sameSourceIdentity(sourceFileIdentity(verifiedStat), acceptedSnapshot.fileIdentity))) {
     throw snapshotFailure();
@@ -2856,16 +2856,20 @@ async function buildClaudeIndex({ repoRoot, claudeHome, onProgress, signal, prev
   };
 }
 
-async function readClaudeDependencyPrefix(target, acceptedBytes, signal) {
+async function readClaudeDependencyPrefix(target, acceptedBytes, signal, onChunk) {
   const hash = crypto.createHash('sha256');
   let bytesRead = 0;
-  if (acceptedBytes === 0) return { bytesRead: 0, digest: hash.digest('hex') };
-  const stream = fs.createReadStream(target, { start: 0, end: acceptedBytes - 1 });
+  // Inspection and parsing still open empty candidates to surface read errors.
+  if (!onChunk && acceptedBytes === 0) return { bytesRead: 0, digest: hash.digest('hex') };
+  const stream = fs.createReadStream(target, {
+    start: 0, end: Math.max(0, acceptedBytes - 1), signal: signal ?? undefined,
+  });
   try {
     for await (const chunk of stream) {
       throwIfAborted(signal);
       bytesRead += chunk.length;
       hash.update(chunk);
+      onChunk?.(chunk);
     }
   } finally {
     stream.destroy();
@@ -3082,23 +3086,12 @@ async function readSnapshotLine(target, lineNumber, snapshot, signal) {
   throwIfAborted(signal);
   if (!Number.isSafeInteger(acceptedBytes) || acceptedBytes < 1) throw indexedSourceStaleError();
   await verifyFile();
-  const hash = crypto.createHash('sha256');
-  const stream = fs.createReadStream(target, { start: 0, end: acceptedBytes - 1, signal });
-  stream.on('data', chunk => hash.update(chunk));
-  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
-  let current = 0;
   let line;
-  try {
-    for await (const text of lines) {
-      throwIfAborted(signal);
-      if (++current === lineNumber) line = text;
-    }
-  } finally {
-    lines.close();
-    stream.destroy();
-  }
+  const prefix = await scanClaudeJsonl(target, acceptedBytes, signal, (text, current) => {
+    if (current === lineNumber) line = text;
+  });
   await verifyFile();
-  if (stream.bytesRead !== acceptedBytes || hash.digest('hex') !== digest) throw indexedSourceStaleError();
+  if (prefix.bytesRead !== acceptedBytes || prefix.digest !== digest) throw indexedSourceStaleError();
   if (line === undefined) return null;
   try {
     return { line, parsed: JSON.parse(line), parseError: '' };

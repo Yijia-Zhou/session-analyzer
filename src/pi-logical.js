@@ -12,8 +12,9 @@ const string = (value) => typeof value === 'string' ? value : '';
 const searchPolicy = {
   opaqueTypes: new Set(['image', 'audio', 'image_url', 'input_image', 'output_image']),
   excludedKeys: new Set(['signature', 'thoughtSignature', 'thinkingSignature', 'textSignature', 'encrypted_content', 'base64']),
-  // Match the Detail sanitizer without discarding a caption beside the payload.
-  omitEntry: (key, parent) => key === 'data' && string(parent.type).toLowerCase() === 'base64',
+  // A resource carries its URI beside the blob. Keep ordinary fields named blob.
+  omitEntry: (key, parent) => (key === 'data' && string(parent.type).toLowerCase() === 'base64')
+    || (key === 'blob' && typeof parent.blob === 'string' && string(parent.uri).length > 0),
   redactString: redactEmbeddedDataUrls,
 };
 // Search projects the original JSON iteratively. Cached display evidence has a

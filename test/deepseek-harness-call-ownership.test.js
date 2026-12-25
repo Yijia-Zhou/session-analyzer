@@ -430,30 +430,143 @@ test('DeepSeek repeated run_code calls own their distinct dispatches independent
 
 // The v0 (b150a55) and v4 (9c2670d, da0d984) writers restart the counter
 // on each run_code. Analyzer reads the native log directly, before DSH restore.
+function appendRun(rows, version, turn, step, { split = false, interrupted = false } = {}) {
+  const kind = version === 0 ? 'code' : 'ptc';
+  const coordinates = { turn, step };
+  const args = { command: split ? 'exit 2' : `exit ${step}`, description: 'synthetic' };
+  const data = { rootCallId: 'r', parentCallId: 'r', subCallId: `r:${kind}:1`, name: 'bash', arguments: args };
+  rows.push(row('step/start', coordinates));
+  const done = result(turn, step, rows.length, 'r', interrupted ? 'unknown' : 'done');
+  if (interrupted) {
+    done.data.message.isError = true;
+    done.data.error = { name: 'ToolOutcomeUnknownError', code: 'TOOL_OUTCOME_UNKNOWN' };
+  }
+  if (version === 0) {
+    const { id, source, toolCallId, content, isError } = done.data.message;
+    done.data.message = { id, role: 'user', source, content: [{ type: 'tool-result', toolCallId, isError, content }] };
+  }
+  rows.push(row('tool/call', { ...coordinates, callId: 'r', name: 'run_code',
+    arguments: JSON.stringify({ code: `await tools.bash(${JSON.stringify(args)}); return "done"`, description: 'synthetic' }) }));
+  if (!split || step === 1) rows.push(row(`tool/${kind}-dispatch-start`, data));
+  if (!interrupted && (!split || step === 2)) rows.push(row(`tool/${kind}-dispatch`, { ...data, isError: false,
+    content: text(`nested-output-${step}\n[exit code: ${step}]`) }));
+  rows.push(done, row('step/end', { ...coordinates }));
+}
+
 function repeatedRuns(version, split = false) {
   const rows = [row('turn/start', { turn: 1 })];
-  const kind = version === 0 ? 'code' : 'ptc';
-  for (const step of [1, 2]) {
-    const coordinates = { turn: 1, step };
-    const args = { command: split ? 'exit 2' : `exit ${step}`, description: 'synthetic' };
-    const data = { rootCallId: 'r', parentCallId: 'r', subCallId: `r:${kind}:1`, name: 'bash', arguments: args };
-    rows.push(row('step/start', coordinates));
-    const done = result(1, step, rows.length, 'r', 'done');
-    if (version === 0) {
-      done.data.message = { id: `out-${step}`, role: 'user', source: { kind: 'tool', callId: 'r' },
-        content: [{ type: 'tool-result', toolCallId: 'r', isError: false, content: text('done') }] };
-    }
-    rows.push(row('tool/call', { ...coordinates, callId: 'r', name: 'run_code',
-      arguments: JSON.stringify({ code: `await tools.bash(${JSON.stringify(args)}); return "done"`, description: 'synthetic' }) }));
-    if (!split || step === 1) rows.push(row(`tool/${kind}-dispatch-start`, data));
-    if (!split || step === 2) rows.push(row(`tool/${kind}-dispatch`, { ...data, isError: false,
-      content: text(`nested-output-${step}\n[exit code: ${step}]`) }));
-    rows.push(done, row('step/end', coordinates));
-  }
+  for (const step of [1, 2]) appendRun(rows, version, 1, step, { split });
   return [...rows, row('turn/end', { turn: 1, reason: { kind: 'completed' } })];
 }
 
+// Both pinned repair.ts implementations append a referenced outcome-unknown
+// receipt and close the interrupted step and turn. No dispatch end is written.
+function recoveredRuns(version, { priorFailure = false, resumeTwice = false } = {}) {
+  const rows = [row('turn/start', { turn: 1 })];
+  if (priorFailure) appendRun(rows, version, 1, 1);
+  appendRun(rows, version, 1, priorFailure ? 2 : 1, { interrupted: true });
+  rows.push(row('turn/end', { turn: 1, reason: { kind: 'interrupted' } }), row('turn/start', { turn: 2 }));
+  appendRun(rows, version, 2, 1);
+  if (resumeTwice) appendRun(rows, version, 2, 2);
+  return [...rows, row('turn/end', { turn: 2, reason: { kind: 'completed' } })];
+}
+
 for (const version of [0, 4]) {
+  test(`DeepSeek v${version} keeps an interrupted dispatch incomplete and attributes both resumed failures`, async t => {
+    const rows = recoveredRuns(version, { resumeTwice: true });
+    if (version === 4) rows[4].sourceEventSeqs = [[2, 2]];
+    const f = await fixture(t, rows, { version });
+    assert.deepEqual(f.commands.map(e => [e.status, e.outputStats.exitCode, seqs(e)]),
+      [['incomplete', undefined, [3]], ['failed', 1, [10, 11]], ['failed', 2, [16, 17]]]);
+    assert.equal(f.session.counts.failedCommands, 2);
+    assert.equal(await f.hits('nested-output-', 'main'), 2);
+    assert.equal(await f.hits('nested-output-', 'protocol'), 0);
+    assert.equal(await f.hits('nested-output-', 'raw'), 2);
+  });
+
+  test(`DeepSeek v${version} preserves the prior failure when a third dispatch starts after recovery`, async t => {
+    const rows = recoveredRuns(version, { priorFailure: true });
+    const callId = rows[16].data.subCallId;
+    const asked = row('approval/asked', { id: 'ask', toolName: 'bash', callId });
+    const prefix = await fixture(t, [...rows.slice(0, 17), asked], { version });
+    assert.deepEqual(prefix.commands.map(e => [e.status, seqs(e)]),
+      [['failed', [3, 4]], ['incomplete', [9]], ['incomplete', [16]]]);
+    assert.equal(prefix.session.counts.failedCommands, 1);
+    const approval = prefix.session.logicalEvents.find(e => e.approvalLifecycle).approvalLifecycle;
+    assert.equal(approval.callId, callId);
+    assert.equal(approval.toolRef, undefined);
+
+    const f = await fixture(t, rows, { version });
+    const roots = f.session.logicalEvents.filter(e => e.kind === 'code_mode_operation');
+    assert.deepEqual(roots.map(e => [e.status, seqs(e)]),
+      [['success', [2, 5]], ['incomplete', [8, 10]], ['success', [15, 18]]]);
+    assert.deepEqual(f.commands.map(e => [e.status, e.outputStats.exitCode, seqs(e)]),
+      [['failed', 1, [3, 4]], ['incomplete', undefined, [9]], ['failed', 1, [16, 17]]]);
+    assert.equal(f.session.counts.failedCommands, 2);
+    assert.deepEqual(f.commands.map(e => e.id), prefix.commands.map(e => e.id));
+    for (const [i, root] of roots.entries()) {
+      const command = f.commands[i];
+      assert.deepEqual(root.codeModeOperation.eventRefs, [command.id]);
+      const detail = await f.detail(command);
+      assert.deepEqual(detail.rawRefs, command.rawRefs);
+      assert.equal(detail.inspectorSections.find(s => s.type === 'event_refs').items[0].id, root.id);
+    }
+  });
+
+  test(`DeepSeek v${version} requires an exact recovery and independent restart for dispatch ID reuse`, async t => {
+    for (const [name, change] of [
+      ['no receipt', rows => { rows[4] = row('session/end-seed', {}); }],
+      ['no reference', rows => { delete rows[4].sourceEventSeqs; }],
+      ['wrong reference', rows => { rows[4].sourceEventSeqs = [3]; }],
+      ['wrong turn', rows => { rows[4].data.turn = 2; }],
+      ['wrong step', rows => { rows[4].data.step = 2; }],
+      ['missing coordinates', rows => { delete rows[4].data.step; delete rows[2].data.step; }],
+      ['other receipt', rows => { rows[4].data.error.code = 'OTHER'; }],
+      ['wrong step end', rows => { rows[5].data.step = 2; }],
+      ['completed turn', rows => { rows[6].data.reason.kind = 'completed'; }],
+      ['fork repair', rows => { rows[6].data.reason.kind = 'forked'; }],
+      ['no turn end', rows => { rows[6] = row('session/end-seed', {}); }],
+      ['wrong turn end', rows => { rows[6].data.turn = 2; }],
+      ['missing restart', rows => { rows[7] = row('session/end-seed', {}); }],
+      ['same turn number', rows => { for (const item of rows.slice(7)) if (item.data.turn) item.data.turn = 1; }],
+      ['split pair', rows => { rows[10] = row('session/end-seed', {}); }],
+      ['overlapping roots', rows => { rows.splice(4, 0, rows[2]); rows[13].sourceEventSeqs = [10]; }],
+      ['duplicate start', rows => { rows.splice(4, 0, rows[3]); rows[13].sourceEventSeqs = [10]; }],
+      ...(version === 0 ? [
+        ['v0 range', rows => { rows[4].sourceEventSeqs = [[2, 2]]; }],
+        ['v0 conflicting block', rows => { rows[4].data.message.content[0].toolCallId = 'other'; }],
+      ] : []),
+    ]) {
+      const rows = recoveredRuns(version);
+      change(rows);
+      const f = await fixture(t, rows, { version });
+      assert.equal(f.commands.length, 0, name);
+      for (const [seq, event] of rows.entries()) if (event.type.includes('dispatch')) await f.verifyFallback(seq);
+    }
+  });
+
+  test(`DeepSeek v${version} never uses an inherited root to establish dispatch recovery`, async t => {
+    const rows = recoveredRuns(version);
+    rows[9] = row('session/end-seed', {});
+    if (version === 4) rows.splice(4, 0, seed);
+    const f = await fixture(t, rows, { version, seedLength: 4 });
+    assert.equal(f.commands.length, 0);
+    await f.verifyFallback(version === 4 ? 11 : 10);
+    await f.verifyFallback(version === 4 ? 12 : 11);
+  });
+
+  test(`DeepSeek v${version} requires a local turn start for dispatch recovery`, async t => {
+    const rows = recoveredRuns(version);
+    if (version === 4) {
+      rows.splice(1, 0, seed);
+      rows[5].sourceEventSeqs = [3];
+      rows[13].sourceEventSeqs = [10];
+    }
+    const f = await fixture(t, rows, { version, seedLength: 1 });
+    assert.equal(f.commands.length, 0);
+    for (const [seq, event] of rows.entries()) if (event.type.includes('dispatch')) await f.verifyFallback(seq);
+  });
+
   test(`DeepSeek v${version} resolves a repeated subCallId within each completed run_code step`, async t => {
     const f = await fixture(t, repeatedRuns(version), { version });
     const roots = f.session.logicalEvents.filter(e => e.kind === 'code_mode_operation');

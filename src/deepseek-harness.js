@@ -1961,20 +1961,40 @@ function makeCodeDispatchEvent(session, node, formatVersion) {
   return logical;
 }
 
+function isRunCodeRecovery(call, event, version) {
+  const { data, sourceEventSeqs } = event;
+  if (data.error?.code !== 'TOOL_OUTCOME_UNKNOWN' || data.turn !== call.turn || data.step !== call.step
+      || !Array.isArray(sourceEventSeqs) || sourceEventSeqs.length !== 1) return false;
+  // v4 append matching already checked the exact reference (scalar or
+  // singleton range) and native message. v0 permits looser ordinary receipts.
+  if (version === 4) return true;
+  const { message } = data;
+  const block = message?.content?.[0];
+  return sourceEventSeqs[0] === call.eventSeq && message?.role === 'user'
+    && message.source?.kind === 'tool' && message.source.callId === call.callId
+    && (message.toolCallId === undefined || message.toolCallId === call.callId)
+    && Array.isArray(message.content) && message.content.length === 1
+    && block?.type === 'tool-result' && block.toolCallId === call.callId && block.isError === true;
+}
+
 function dispatchInstances(rows) {
   if (rows.every(row => row.roots === rows[0].roots)) return [rows];
 
-  // Both writers restart the dispatch counter in each run_code. Split only
-  // after an observed settlement and outer receipt, with a fresh local start.
-  // In particular, a v0 settlement alone cannot complete another root's start.
+  // Both writers restart the dispatch counter in each run_code. A v0
+  // settlement alone cannot complete another root's start.
   const instances = [...Map.groupBy(rows, row => row.roots).values()];
   const separate = instances.every((group, index) => {
     const { roots, facts, event } = group[0];
     const operation = roots?.length === 1 && roots[0].logical?.codeModeOperation;
     if (!operation || facts.rootCallId !== rows[0].facts.rootCallId
         || !CODE_DISPATCH_START_TYPES.has(event.type)) return false;
-    return index === instances.length - 1 || (operation.evidenceState === 'output_observed'
-      && group.length === 2 && CODE_DISPATCH_END_TYPES.has(group[1].event.type));
+    if (index === instances.length - 1) return true;
+    if (operation.evidenceState !== 'output_observed') return false;
+    if (group.length === 2) return CODE_DISPATCH_END_TYPES.has(group[1].event.type);
+    // Recovery separates recorded turns without claiming a process outcome.
+    const next = instances[index + 1][0].roots?.[0];
+    return group.length === 1 && roots[0].recovered && roots[0].runCodeStep.interrupted
+      && next?.runCodeStep && next.turn > roots[0].turn;
   });
   return separate ? instances : [rows];
 }
@@ -3171,6 +3191,8 @@ async function reconstructSessionArtifact(
   let lastTime = header.createdAt;
   let currentTurn = null;
   let currentStep = null;
+  // Retain only the step boundaries on run_code calls, never the stream buffers.
+  let runCodeStep = null;
   const inheritedTools = createToolScope();
   const ownedTools = createToolScope();
   const workflowRows = [];
@@ -3264,6 +3286,7 @@ async function reconstructSessionArtifact(
       finishOpenToolCalls(session, tools);
     }
     if (event.type === 'turn/start') {
+      runCodeStep = null;
       if (event.seq >= childOwnedStartSeq) childStartedTurnIds.add(turnIdFor(event));
       currentTurn = Object.hasOwn(data, 'turn') ? data.turn : null;
       session.logicalEvents.push(makeProtocolEvent(session.id, event, raw, event.type, {
@@ -3271,11 +3294,16 @@ async function reconstructSessionArtifact(
       }));
     } else if (event.type === 'step/start') {
       currentStep = createStepState(data.turn, data.step);
+      runCodeStep = currentTurn === data.turn && Number.isSafeInteger(data.turn) && data.turn > 0
+        && Number.isSafeInteger(data.step) && data.step > 0 && childStartedTurnIds.has(turnIdFor(event))
+        ? { ended: false, interrupted: false } : null;
       session.logicalEvents.push(makeProtocolEvent(session.id, event, raw, event.type, {
         label: 'Step started',
       }));
     } else if (event.type === 'step/end') {
       const step = stepStateFor(data.turn, data.step);
+      if (step && runCodeStep) runCodeStep.ended = true;
+      else runCodeStep = null;
       if (step) {
         pendingPartialEvent = flushCurrentStep('incomplete') || pendingPartialEvent;
         currentStep = null;
@@ -3291,6 +3319,10 @@ async function reconstructSessionArtifact(
       const endStatus = data.reason?.kind === 'aborted'
         ? 'aborted'
         : (data.reason?.kind === 'interrupted' ? 'interrupted' : (data.reason?.kind === 'error' ? 'failed' : ''));
+      if (runCodeStep?.ended && currentTurn === data.turn && endStatus === 'interrupted') {
+        runCodeStep.interrupted = true;
+      }
+      runCodeStep = null;
       if (pendingPartialEvent) {
         pendingPartialEvent.status = endStatus || 'incomplete';
         pendingPartialEvent.severity = endStatus === 'failed' ? 'error' : 'warning';
@@ -3433,6 +3465,9 @@ async function reconstructSessionArtifact(
         eventSeq: event.seq,
         raw,
       };
+      if (data.name === 'run_code' && runCodeStep && stepStateFor(data.turn, data.step)) {
+        call.runCodeStep = runCodeStep;
+      }
       appendGroupedRow(tools.pending, data.callId, call);
       if (header.version === 4 && tools === ownedTools) appendGroupedRow(nativeOperationsByCall, data.callId, event);
       // Approval and prune links require a unique call ID in this segment.
@@ -3473,6 +3508,9 @@ async function reconstructSessionArtifact(
         tools.pending.delete(callId);
         const { logical, shortHandoff } = addPendingToolResult(session, pending, raw, event);
         pending.logical = logical;
+        if (runCodeStep && pending.runCodeStep === runCodeStep && isRunCodeRecovery(pending, event, header.version)) {
+          pending.recovered = true;
+        }
         originalToolResultsBySeq.set(event.seq, {
           event,
           raw,
@@ -3758,7 +3796,7 @@ function reportArtifactFailure(error, filePath, onDiagnostic, signal) {
   const expected = new Set(['DEEPSEEK_STORAGE_INVALID', 'DEEPSEEK_FORMAT_VERSION_UNSUPPORTED',
     'DEEPSEEK_STORAGE_EMPTY', 'DEEPSEEK_HEADER_UNCOMMITTED', 'DEEPSEEK_HEADER_RESOURCE_EXHAUSTED',
     'DEEPSEEK_ZSTD_UNAVAILABLE', 'DEEPSEEK_SOURCE_BUSY', 'SOURCE_ARTIFACT_UNREADABLE',
-    'ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'EACCES', 'EPERM', 'EIO']);
+    'ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'EACCES', 'EPERM', 'EIO', 'EBUSY']);
   if (!expected.has(error?.code)) throw error;
   onDiagnostic?.({ code: error.code.startsWith('DEEPSEEK_') ? error.code : 'SOURCE_ARTIFACT_UNREADABLE',
     path: filePath, message: error.message });

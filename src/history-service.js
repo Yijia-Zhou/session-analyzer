@@ -34,6 +34,19 @@ const shortDigest = (value) => digest(value).slice(0, 22);
 const size = (value) => Buffer.byteLength(JSON.stringify(value), 'utf8');
 const comparePosition = (left, right) => left[0] - right[0] || left[1] - right[1];
 function fail(code, message) { throw Object.assign(new Error(message), { code }); }
+// Raw and Detail can reopen an accepted source after successful materialization.
+function rethrowEvidenceError(error) {
+  if (['INDEXED_SOURCE_STALE', 'OPENCODE_INVALID_SNAPSHOT', 'ESTALE', 'ENOENT'].includes(error?.code)) {
+    fail('STALE_REFERENCE', 'Source changed or became unavailable; restart service and search again');
+  }
+  throw error;
+}
+function serializeRawRecord(record) {
+  // The reference already resolved to a physical record. A refused reopen
+  // (for example, a moved transcript outside the source root) is not JSON null.
+  if (record === null) fail('STALE_REFERENCE', 'Raw evidence is no longer available; restart service and search again');
+  return JSON.stringify(record);
+}
 function integer(value, fallback, min, max, name) {
   const n = value === undefined ? fallback : value;
   if (!Number.isSafeInteger(n) || n < min || n > max) fail('INVALID_ARGUMENT', `${name} must be an integer from ${min} to ${max}`);
@@ -428,10 +441,7 @@ async function createHistoryService(options = {}) {
     const requestSessions = new Map();
     async function materialize(session) {
       if (!requestSessions.has(session.id)) {
-        const pending = materializeSessionForIndex(index, session).catch((error) => {
-          if (/STALE|SNAPSHOT|ENOENT/u.test(error.code || '')) fail('STALE_REFERENCE', 'Source changed or became unavailable; restart service and search again');
-          throw error;
-        });
+        const pending = materializeSessionForIndex(index, session).catch(rethrowEvidenceError);
         requestSessions.set(session.id, pending);
       }
       return requestSessions.get(session.id);
@@ -713,14 +723,14 @@ async function createHistoryService(options = {}) {
         if (part === 'projection') { text = event.searchText || ''; representation = 'search_projection'; }
         else if (part === 'raw') {
           if (r.l !== 'raw') { values.push({ part, rawRefs }); continue; }
-          text = JSON.stringify(await readIndexedRawRecord(index, hydrated, event.rawId));
+          text = serializeRawRecord(await readIndexedRawRecord(index, hydrated, event.rawId).catch(rethrowEvidenceError));
           representation = 'raw_record_json';
         } else {
           const purpose = historyDetailPurpose(r.l, event.kind, part);
           if (!purpose) {
             values.push({ part, available: false }); continue;
           }
-          detail ||= await buildEventDetailForSession(index, hydrated, eventId(event), r.l);
+          detail ||= await buildEventDetailForSession(index, hydrated, eventId(event), r.l).catch(rethrowEvidenceError);
           text = historyDetailPart(detail, purpose, input.textFormat);
           if (text === undefined) { values.push({ part, available: false }); continue; }
           representation = input.textFormat === 'text' ? 'detail_text' : 'structured_detail_json';

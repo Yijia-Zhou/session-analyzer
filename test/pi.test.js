@@ -194,6 +194,49 @@ test('pi searches plain command text, outputs and summaries across quotes and li
   }
 });
 
+test('pi search omits resource blobs while preserving metadata, ordinary blob prose and exact Raw', async (t) => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const payload = (tag) => Buffer.from(tag).toString('base64');
+  const resource = (file, blob, mimeType) => ({ type: 'resource', resource: { uri: `file:///${file}`, mimeType, blob } });
+  const args = { icon: resource('pixel.png', png, 'image/png'), blob: 'ordinary prose', note: 'ARG_NOTE' };
+  const rows = [
+    message('call', null, 'assistant', [{ type: 'toolCall', id: 'c', name: 'inspect', arguments: args }]),
+    message('result', 'call', 'toolResult', [
+      { type: 'text', text: 'RESULT_NOTE' }, resource('result.pdf', payload('result bytes'), 'application/pdf'),
+    ], { toolCallId: 'c', toolName: 'inspect', isError: false,
+      details: { doc: resource('detail.bin', payload('detail bytes'), 'application/octet-stream'), note: 'DETAIL_NOTE' } }),
+    message('unpaired', 'result', 'toolResult', [resource('unpaired.bin', payload('unpaired bytes'))],
+      { toolCallId: 'other', toolName: 'inspect', isError: false }),
+  ];
+  const f = await fixture(t, rows);
+  const index = await indexed(t, f);
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  const service = await history(t, f);
+  const hidden = [png.slice(0, 32), payload('result bytes'), payload('detail bytes'), payload('unpaired bytes')];
+  for (const event of [...session.logicalEvents, ...session.rawEvents]) {
+    for (const bytes of hidden) assert.ok(!event.searchText.includes(bytes) && !event.preview.includes(bytes));
+  }
+  for (const [layer, readable] of [
+    ['main', ['pixel.png', 'image/png', 'ordinary prose', 'ARG_NOTE', 'RESULT_NOTE']],
+    ['raw', ['pixel.png', 'image/png', 'ordinary prose', 'ARG_NOTE', 'RESULT_NOTE', 'result.pdf', 'application/pdf',
+      'detail.bin', 'application/octet-stream', 'DETAIL_NOTE', 'unpaired.bin']],
+    ['protocol', ['unpaired.bin']],
+  ]) {
+    for (const query of [...hidden, ...readable]) {
+      const expected = hidden.includes(query) ? 0 : 1;
+      const projects = await piAdapter.query.filterSessions(index, { layer, q: query });
+      assert.equal(projects.matchingEventTotal, expected, `${layer} project search for ${query}`);
+      const found = await service.execute('search', { layer, query });
+      assert.equal(found.scan.matchedEvents, expected, `${layer} History search for ${query}`);
+      for (const bytes of hidden) assert.ok(found.items.every((item) => !item.excerpt.text.includes(bytes)));
+    }
+  }
+  for (const [i, row] of rows.entries()) {
+    const raw = await readIndexedRawRecord(index, session, session.rawEvents[i + 1].rawId);
+    assert.equal(raw.raw, JSON.stringify(row));
+  }
+});
+
 test('pi native Bash distinguishes boolean cancellation from command failure', async (t) => {
   const cases = [
     ['false', 0, 'success'], ['true', undefined, 'incomplete'], [false, 7, 'failed'], [true, 0, 'cancelled'],
