@@ -6,6 +6,14 @@
 
 - Keep empty and whitespace-only reasoning out of Main, its counts and History message bodies. Expanding an empty Claude Code block no longer shows the adjacent answer or skill name. Search again to refresh older OpenCode references or stale references to sessions whose event layers changed.
 
+- Keep active DeepSeek sessions searchable when new records arrive during indexing and the file can still be read consistently. Report locked files without hiding unrelated sessions. When `run_code` reuses IDs, match results to the correct call and keep ambiguous results in Protocol and Raw.
+
+- Search Claude Code and DeepSeek tool arguments beyond the depth shown in Detail. Batch reads of Claude Code Raw records now verify the indexed bytes once per session on each page. History returns `STALE_REFERENCE` if the underlying evidence changes or disappears during a Raw or Detail read.
+
+- Exclude embedded media bytes from pi search results and excerpts while preserving nearby text. Distinguish source truncation from display clipping in pi Bash output. Open Raw to read recorded text clipped by the viewer.
+
+- Show reasons for skipped sessions in the source selector. History reports incomplete coverage when invalid or conflicting Claude Code session IDs exclude sessions from the selected project.
+
 - Show Claude Code questions with their choices and recorded answers, preserve additional result text, label stopped background commands, leave unknown tool durations blank, clean up multi-block text output, and deduplicate file-history paths when the recorded directory confirms the same file.
 
 - Show Claude PowerShell calls as commands and recover reported shell exit codes from corroborated error results. Use conversation records for tool pairing so request mirrors cannot hide a recorded result.
@@ -37,6 +45,14 @@
 ### 中文
 
 - 空推理和纯空白推理不再进入主时间线、推理计数或 History 消息正文。展开 Claude Code 空推理块时不再误显相邻回答或技能名。旧版 OpenCode 引用和因事件分层变化而失效的会话引用可通过重新搜索获取。
+
+- DeepSeek 在建立索引期间追加记录时，只要文件仍可稳定读取，活跃会话就能继续被搜到。被锁定的文件会触发诊断，不影响其他独立会话。`run_code` 复用 ID 时，结果会关联到对应调用，归属不明的结果保留在协议层和原始层。
+
+- Claude Code 和 DeepSeek 的工具参数即使超出详情展示的深度限制，仍可搜索。批量读取 Claude Code 原始记录时，同一页内每个会话只需核验一次已索引的字节。读取原始记录或详情期间，若对应的来源证据发生变化或消失，History 会返回 `STALE_REFERENCE`。
+
+- pi 搜索结果和摘录排除嵌入的媒体数据，保留相邻文本。查看 pi 的 Bash 输出时，可区分来源截断和查看器裁剪。查看器裁剪掉的已记录文本仍可在原始记录中查看。
+
+- 来源选择器会说明跳过会话的原因。若 Claude Code 会话 ID 无效或相互冲突，导致所选项目的会话被排除，History 会提示覆盖不完整。
 
 - 展示 Claude Code 提问的选项和已记录回答，保留结果中的附加内容，标明已停止的后台命令，留空未记录的工具耗时，清理多 block 结果中的类型标记，并在记录的目录能够确认同一文件时合并重复路径。
 
