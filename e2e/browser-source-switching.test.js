@@ -6,6 +6,8 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { analyzerSessionId, buildClaudeSourceBackedIndex } = require('../src/claude');
+const { requireSourceAdapter } = require('../src/source-adapters');
+const { disposeProjectQueryStore } = require('../src/project-query-store');
 const codex = require('../src/codex');
 const {
   buildIndex: buildResidentCodexIndex,
@@ -27,6 +29,7 @@ const {
   confirmSourceAction,
   waitForProjectRoot,
   selectPrimarySession,
+  writeJsonl,
 } = require('./browser-helpers');
 
 async function openPollingRecoveryChooser(t, respond) {
@@ -1573,6 +1576,57 @@ test('browser onboarding distinguishes source diagnostics from an empty source a
   await page.locator('#localeSelect').selectOption('zh-CN', { force: true });
   assert.match(await page.locator('#sourceDiagnostics').textContent(), /来源读取问题/);
 });
+
+for (const [source, english, chinese] of [
+  ['claude-code',
+    [/Claude Code file was excluded.*invalid session ID or conflicting IDs.*verified export.*\(1\)/, /Claude Code files.*different contents.*one verified copy.*\(1\)/],
+    [/同一 Claude Code 文件.*无效或互相冲突.*导出文件.*\(1\)/, /多个 Claude Code 文件.*内容不同.*核实过的副本.*\(1\)/]],
+  ['deepseek-harness',
+    [/DeepSeek Harness directories share a session ID.*one verified directory.*\(2\)/],
+    [/多个 DeepSeek Harness 目录.*相同的会话 ID.*核实过的目录.*\(2\)/]],
+  ['pi',
+    [/pi files share a session ID.*one verified file.*\(2\)/],
+    [/多个 pi 文件.*相同的会话 ID.*核实过的文件.*\(2\)/]],
+]) {
+  test(`browser explains excluded ${source} session IDs in both languages`, async t => {
+    const sourceHome = await fsp.mkdtemp(path.join(os.tmpdir(), 'browser-session-ids-'));
+    t.after(() => fsp.rm(sourceHome, { recursive: true, force: true }));
+    const header = { type: 'session', id: 'duplicate', cwd: repoRoot };
+    for (const name of ['first', 'second']) {
+      if (source === 'claude-code') {
+        await writeJsonl(path.join(sourceHome, 'projects', 'local', name + '.jsonl'),
+          [{ type: 'mode', cwd: repoRoot, sessionId: header.id, uuid: name }]);
+      } else if (source === 'deepseek-harness') {
+        await writeJsonl(path.join(sourceHome, name, 'session.v4.jsonl'),
+          [{ ...header, version: 4, createdAt: 1, delegationDepth: 0, isSeeded: false }]);
+      } else {
+        await writeJsonl(path.join(sourceHome, 'sessions', name + '.jsonl'),
+          [{ ...header, version: 3, timestamp: '2026-10-20T12:00:00.000Z' }]);
+      }
+    }
+    if (source === 'claude-code') {
+      await writeJsonl(path.join(sourceHome, 'projects', 'local', 'mixed.jsonl'),
+        ['one', 'two'].map(sessionId => ({ type: 'mode', cwd: repoRoot, sessionId })));
+    }
+    const index = await requireSourceAdapter(source).buildIndex({ sourceHome, repoRoot });
+    t.after(() => disposeProjectQueryStore(index.projectQueryStore));
+    assert.equal(index.sessions.length, 0);
+    const { page } = await openApp(t, index, {
+      locale: 'en', skipProjectReindex: true, activeSessionState: 'hidden', expectTimeline: false,
+    });
+    const panel = page.locator('#sourceDiagnostics');
+    for (const [locale, patterns] of [['en', english], ['zh-CN', chinese]]) {
+      if (locale === 'zh-CN') await page.locator('#localeSelect').selectOption(locale, { force: true });
+      await panel.locator('summary').click();
+      const counts = panel.locator('ul').first();
+      assert.equal(await counts.isVisible(), true);
+      const text = await counts.innerText();
+      for (const pattern of patterns) assert.match(text, pattern);
+      assert.doesNotMatch(text, /could not be read|无法读取/);
+      assert.equal(await panel.locator('li code').count(), 2);
+    }
+  });
+}
 
 test('browser onboarding keeps mixed source diagnostics visible beside readable indexed sessions', async (t) => {
   const index = await buildFixtureIndex();

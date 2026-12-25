@@ -7,7 +7,9 @@ const streamFs = require('node:fs');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { mapClaudeRawRecords } = require('../src/claude');
 const {
+  mapIndexedRawRecords,
   materializeSessionForIndex,
   readIndexedRawRecord,
   requireSourceAdapter,
@@ -102,24 +104,82 @@ test('Claude uses physical LF lines for discovery, indexing and exact Raw reads'
     { code: 'INDEXED_SOURCE_STALE' });
 });
 
+test('Claude Raw batches project selected physical lines from one verified prefix per call', async t => {
+  const f = await fixture(t);
+  const file = await f.write('batch', [user('head\u2028text'), user('unselected'), user('tail')]);
+  const realFile = await fs.realpath(file);
+  const [first, middle, last] = (await fs.readFile(file, 'utf8')).trimEnd().split('\n');
+  const source = [first, '', '{broken', middle, last].join('\r\n');
+  await fs.writeFile(file, source);
+  const index = await f.build();
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  const [head, malformed, , tail] = session.rawEvents;
+  const selected = [tail, head, malformed];
+  const append = '\n{"type":"later"}\n';
+  await fs.appendFile(file, append);
+  const streams = [];
+  const open = streamFs.createReadStream;
+  t.mock.method(streamFs, 'createReadStream', (target, options) => {
+    if (target !== realFile) return open(target, options);
+    const stream = open(target, { ...options, highWaterMark: 31 });
+    streams.push(stream);
+    return stream;
+  });
+  const project = t.mock.fn(record => [record.line, record.raw, record.parsed?.message.content]);
+  const read = () => mapClaudeRawRecords(index, session, selected, project);
+  assert.deepEqual(await read(), new Map([
+    [tail.rawId, [5, last, 'tail']],
+    [head.rawId, [1, first, 'head\u2028text']],
+    [malformed.rawId, [3, '{broken', undefined]],
+  ]));
+  assert.deepEqual(streams.map(stream => stream.bytesRead), [Buffer.byteLength(source)]);
+  assert.equal(project.mock.callCount(), selected.length);
+
+  // Even an equal-length rewrite outside the selected lines must reject the
+  // entire batch before any projection, including on a warm Session.
+  await fs.writeFile(file, source.replace('unselected', 'overwrites') + append);
+  await assert.rejects(read(), { code: 'INDEXED_SOURCE_STALE' });
+  assert.deepEqual(streams.map(stream => stream.bytesRead), [Buffer.byteLength(source), Buffer.byteLength(source)]);
+  assert.equal(project.mock.callCount(), selected.length);
+});
+
+test('Claude Raw batches verify each reconstruction and preserve unavailable records', async t => {
+  const f = await fixture(t);
+  await f.write('verify', [user('head'), user('tail')]);
+  const index = await f.build();
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  const [head, tail] = session.rawEvents;
+  await assert.rejects(mapIndexedRawRecords(index, session, [head, { ...tail }], JSON.stringify),
+    { code: 'SOURCE_OWNERSHIP_MISMATCH' });
+  await assert.rejects(mapClaudeRawRecords(index, session, [head, { ...tail, preview: 'wrong' }], JSON.stringify),
+    { code: 'INDEXED_SOURCE_STALE' });
+  const unsafe = { ...session, sourceFile: '../outside.jsonl' };
+  assert.deepEqual(await mapClaudeRawRecords(index, unsafe, session.rawEvents, JSON.stringify),
+    new Map([[head.rawId, 'null'], [tail.rawId, 'null']]));
+});
+
 test('Claude Raw propagates read errors and cancellation during prefix verification', async t => {
   const f = await fixture(t);
   const file = await f.write('interrupted', [user('head'), user('tail'.repeat(1024))]);
+  const realFile = await fs.realpath(file);
   const index = await f.build();
   const session = await materializeSessionForIndex(index, index.sessions[0]);
   const open = streamFs.createReadStream;
-  for (const abort of [false, true]) {
+  for (const batch of [false, true]) for (const abort of [false, true]) {
     const controller = new AbortController();
     const failure = Object.assign(new Error('synthetic read error'), { code: 'EIO' });
     let stream;
     const mock = t.mock.method(streamFs, 'createReadStream', (target, options) => {
-      if (target !== file) return open(target, options);
+      if (target !== realFile) return open(target, options);
       stream = open(target, { ...options, highWaterMark: 1024 });
       stream.once('data', () => abort ? controller.abort() : stream.destroy(failure));
       return stream;
     });
-    await assert.rejects(readIndexedRawRecord(index, session, session.rawEvents[0].rawId,
-      { signal: controller.signal }), abort ? { name: 'AbortError' } : failure);
+    const options = { signal: controller.signal };
+    const read = batch
+      ? mapClaudeRawRecords(index, session, session.rawEvents, assert.fail, options)
+      : readIndexedRawRecord(index, session, session.rawEvents[0].rawId, options);
+    await assert.rejects(read, abort ? { name: 'AbortError' } : failure);
     assert.ok(stream.destroyed);
     mock.mock.restore();
   }

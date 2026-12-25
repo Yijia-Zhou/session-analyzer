@@ -585,6 +585,7 @@ function comparePrimaryIdentityCandidates(left, right) {
 function resolvePrimaryIdentityCandidates(inspected) {
   const accepted = [];
   const unsupported = [];
+  const invalidIdentities = [];
   const conflictingCopies = [];
   const bySourceIdentity = new Map();
 
@@ -593,7 +594,10 @@ function resolvePrimaryIdentityCandidates(inspected) {
       unsupported.push(candidate);
       continue;
     }
-    if (candidate.sourceIdentityConflict || !candidate.sourceSessionId) continue;
+    if (candidate.sourceIdentityConflict || !candidate.sourceSessionId) {
+      invalidIdentities.push(candidate);
+      continue;
+    }
     const matches = bySourceIdentity.get(candidate.sourceSessionId) || [];
     matches.push(candidate);
     bySourceIdentity.set(candidate.sourceSessionId, matches);
@@ -610,7 +614,7 @@ function resolvePrimaryIdentityCandidates(inspected) {
   }
 
   accepted.sort((left, right) => left.relFile.localeCompare(right.relFile));
-  return { accepted, conflictingCopies, unsupported };
+  return { accepted, invalidIdentities, conflictingCopies, unsupported };
 }
 
 function resolveClaudeAnalyzerIdentities(sessions) {
@@ -1788,12 +1792,22 @@ function candidateProjectAssociation(candidate, repoRoot, clusters, context, pro
 }
 
 function selectClaudeProjectCandidates(inspected, repoRoot, pathContext, projectPathScopeRoot, onDiagnostic) {
-  const { accepted, conflictingCopies, unsupported } = resolvePrimaryIdentityCandidates(inspected);
+  const { accepted, invalidIdentities, conflictingCopies, unsupported } = resolvePrimaryIdentityCandidates(inspected);
   unsupportedClaudeDiagnostics(unsupported, onDiagnostic);
   const clusters = containerCwdClusters(accepted, pathContext, projectPathScopeRoot, onDiagnostic);
   const associationFor = candidate => candidateProjectAssociation(
     candidate, repoRoot, clusters, pathContext, projectPathScopeRoot,
   );
+  // An invalid file can use existing project evidence but cannot establish
+  // a container cluster or supply an ID for copy or pointer resolution.
+  for (const candidate of invalidIdentities) {
+    if (!associationFor(candidate)) continue;
+    onDiagnostic({
+      code: 'CLAUDE_SESSION_ID_INVALID',
+      path: candidate.relFile,
+      message: 'The Claude transcript has an invalid session ID or conflicting IDs within the file. It was excluded.',
+    });
+  }
   const reportConflict = (relFile) => {
     const diagnostic = {
       code: 'CLAUDE_SESSION_ID_AMBIGUOUS',
@@ -3074,8 +3088,8 @@ function rawSourceSnapshot(index, session) {
   return claudeAcceptedSourceSnapshot(candidate);
 }
 
-async function readSnapshotLine(target, lineNumber, snapshot, signal) {
-  // Hash the very stream that yields the Raw line. A separate verification
+async function readSnapshotLines(target, lines, snapshot, signal) {
+  // Hash the very stream that yields the Raw lines. A separate verification
   // read leaves a race, and redacted parsed objects cannot prove byte equality.
   const { acceptedBytes, digest, fileIdentity } = snapshot;
   const verifyFile = async () => {
@@ -3086,22 +3100,15 @@ async function readSnapshotLine(target, lineNumber, snapshot, signal) {
   throwIfAborted(signal);
   if (!Number.isSafeInteger(acceptedBytes) || acceptedBytes < 1) throw indexedSourceStaleError();
   await verifyFile();
-  let line;
   const prefix = await scanClaudeJsonl(target, acceptedBytes, signal, (text, current) => {
-    if (current === lineNumber) line = text;
+    if (lines.has(current)) lines.set(current, text);
   });
   await verifyFile();
+  throwIfAborted(signal);
   if (prefix.bytesRead !== acceptedBytes || prefix.digest !== digest) throw indexedSourceStaleError();
-  if (line === undefined) return null;
-  try {
-    return { line, parsed: JSON.parse(line), parseError: '' };
-  } catch (error) {
-    return { line, parsed: null, parseError: error instanceof Error ? error.message : 'Invalid JSON' };
-  }
 }
 
-async function readClaudeRawRecord(index, session, raw, { signal } = {}) {
-  if (!session || !raw || raw.sessionId !== session.id) return null;
+async function readClaudeRawLines(index, session, lines, signal) {
   const sourceRoot = path.resolve(index.sourceRoot || session.sourceRoot || index.projectsRoot || index.claudeHome);
   const target = path.resolve(sourceRoot, session.sourceFile);
   const rootApi = fsPathApi(sourceRoot);
@@ -3112,7 +3119,7 @@ async function readClaudeRawRecord(index, session, raw, { signal } = {}) {
   // directory (as happens with some temporary-directory mappings).  Keep the
   // lexical guard when both paths share an anchor, then always enforce the
   // canonical physical containment check below.
-  if (rootAnchor === targetAnchor && !isPathInsideOrSame(target, sourceRoot)) return null;
+  if (rootAnchor === targetAnchor && !isPathInsideOrSame(target, sourceRoot)) return;
   let realRoot;
   let realTarget;
   try {
@@ -3120,23 +3127,31 @@ async function readClaudeRawRecord(index, session, raw, { signal } = {}) {
   } catch {
     throw indexedSourceStaleError();
   }
-  if (!isPathInsideOrSame(realTarget, realRoot)) return null;
-  let value;
+  if (!isPathInsideOrSame(realTarget, realRoot)) return;
   try {
-    value = await readSnapshotLine(realTarget, raw.sourceLocator?.line || raw.line,
-      rawSourceSnapshot(index, session), signal);
+    await readSnapshotLines(realTarget, lines, rawSourceSnapshot(index, session), signal);
   } catch (error) {
     if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error.code)) throw indexedSourceStaleError();
     throw error;
   }
-  if (!value) return null;
+}
+
+function reconstructClaudeRawRecord(session, raw, lineNumber, line) {
+  if (line === undefined) return null;
+  let parsed = null;
+  let parseError = '';
+  try {
+    parsed = JSON.parse(line);
+  } catch (error) {
+    parseError = error instanceof Error ? error.message : 'Invalid JSON';
+  }
   const reconstructed = makeClaudeRawEvent(
-    value.parsed,
-    raw.sourceLocator?.line || raw.line,
+    parsed,
+    lineNumber,
     session.sourceFile,
     session.id,
     session.sourceSessionId,
-    { parseError: value.parseError, rawText: value.line },
+    { parseError, rawText: line },
   );
   reconstructed.turnId = raw.turnId;
   if (!isDeepStrictEqual(reconstructed, raw)) throw indexedSourceStaleError();
@@ -3144,13 +3159,43 @@ async function readClaudeRawRecord(index, session, raw, { signal } = {}) {
     rawId: raw.rawId,
     sourceKind: CLAUDE_SOURCE_KIND,
     file: raw.source?.file || session.sourceFile,
-    line: raw.sourceLocator?.line || raw.line,
+    line: lineNumber,
     sourceLocator: raw.sourceLocator,
-    raw: value.line,
+    raw: line,
     // The viewer falls back to the exact line when a parsed companion would
     // exceed the display depth or overflow the HTTP JSON encoder.
-    parsed: reconstructed._depthLimited ? null : value.parsed,
+    parsed: reconstructed._depthLimited ? null : parsed,
   };
+}
+
+async function mapClaudeRawRecords(index, session, raws, project, { signal } = {}) {
+  const lines = new Map();
+  for (const raw of raws) {
+    if (raw.sessionId === session.id) lines.set(raw.sourceLocator?.line || raw.line, undefined);
+  }
+  if (lines.size) await readClaudeRawLines(index, session, lines, signal);
+
+  // Only project after the entire prefix verifies. Reconstruct one selected
+  // line at a time so History can keep just the requested text windows.
+  const results = new Map();
+  for (const raw of raws) {
+    throwIfAborted(signal);
+    const lineNumber = raw.sourceLocator?.line || raw.line;
+    if (raw.sessionId !== session.id) {
+      results.set(raw.rawId, project(null));
+      continue;
+    }
+    const record = reconstructClaudeRawRecord(session, raw, lineNumber, lines.get(lineNumber));
+    results.set(raw.rawId, project(record));
+    lines.delete(lineNumber);
+  }
+  return results;
+}
+
+async function readClaudeRawRecord(index, session, raw, options) {
+  if (!session || !raw || raw.sessionId !== session.id) return null;
+  const results = await mapClaudeRawRecords(index, session, [raw], record => record, options);
+  return results.get(raw.rawId);
 }
 
 module.exports = {
@@ -3167,6 +3212,7 @@ module.exports = {
   discoverClaudeProjects,
   discoverMainCandidates,
   inspectClaudeSessionFile,
+  mapClaudeRawRecords,
   materializeClaudeSession,
   materializedPrivateFields,
   query: claudeSearch,

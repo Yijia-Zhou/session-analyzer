@@ -44,7 +44,7 @@ Pi 1.9.1 can record an OpenRouter native finish reason in `rawStopReason`. The i
 
 For truncated `bashExecution` output, a saved path takes precedence. When only `fullOutputError` is recorded, Main shows a warning above the retained output and the inspector shows the recorded error. The warning is independent of the command's recorded exit code. / `bashExecution` 输出截断时，优先使用已保存文件的路径。仅记录 `fullOutputError` 时，Main 在保留的输出上方显示提示，Inspector 显示记录的错误。此提示独立于命令的退出码。
 
-Recency uses the last entry with a usable recorded timestamp in source order: within the selected branch for a Session, and within each artifact for project discovery. Malformed, missing-timestamp and invalid-timestamp tails are skipped; the header timestamp is the fallback only when no entry supplies one. Project recency is the maximum of these per-artifact values. No sibling branch is consulted to date a Session. / 更新时间按来源顺序取最后一个有效 entry 时间戳：Session 限于所选分支，项目发现限于每个工件。跳过无效 JSON、缺失或无效时间戳的尾部记录；仅当没有 entry 提供有效值时回退至 header。项目更新时间取各工件所得值的最大值；Session 不借用兄弟分支的时间。
+Recency uses the last entry in source order with both a usable ID and a valid recorded timestamp. A Session considers its selected branch and project discovery considers each artifact. The header timestamp is the fallback when no entry qualifies. Project recency is the maximum of these per-artifact values. No sibling branch is consulted to date a Session. / 更新时间按来源顺序取最后一个同时具有可用 ID 和有效时间戳的条目。会话限于所选分支，项目发现按工件分别计算。没有符合条件的条目时回退至文件头时间戳。项目更新时间取各工件所得值的最大值；Session 不借用兄弟分支的时间。
 
 | Native evidence / 原生依据 | Reader meaning / 阅读含义 |
 | --- | --- |

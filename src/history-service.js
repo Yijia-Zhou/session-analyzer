@@ -5,7 +5,7 @@ const path = require('node:path');
 const process = require('node:process');
 const fs = require('node:fs/promises');
 const { requireSourceAdapter, materializeSessionForIndex, buildEventDetailForSession,
-  readIndexedRawRecord, validateIndexOwnershipForCommit } = require('./source-adapters');
+  readIndexedRawRecord, mapIndexedRawRecords, validateIndexOwnershipForCommit } = require('./source-adapters');
 const { scanProjectQueryShard, disposeProjectQueryStore } = require('./project-query-store');
 const { withQueryStoreBuildScope, readSingleDiskText } = require('./project-query-disk');
 const { hasIndexResources, retainIndexResources, withIndexResourceBuildScope,
@@ -692,6 +692,7 @@ async function createHistoryService(options = {}) {
     const candidates = [];
     const textPieces = new WeakMap();
     const requestBase = { contextRef, presentation: input.presentation || 'compact', maxBytes, limit };
+    const selected = [];
     for (const value of refs.slice(offset, offset + limit)) {
       const { r, session } = resolve(value);
       if (!r.e) fail('INVALID_REFERENCE', 'Use context to expand a range, then read event refs');
@@ -706,6 +707,46 @@ async function createHistoryService(options = {}) {
           && ['offset', 'endOffset'].some((field) => input[field] !== undefined)) {
         fail('INVALID_ARGUMENT', 'offset/endOffset select text; use rawOffset for logical-event Raw links');
       }
+      selected.push({ value, r, session, hydrated, event, hitWindow, parts });
+    }
+
+    function textWindow(text, hitWindow, hit) {
+      const totalLength = text.length;
+      let from = Math.min(start, totalLength);
+      let end = Math.min(from + length, totalLength);
+      if (readEnd !== null) {
+        end = Math.min(readEnd, totalLength);
+        from = Math.max(0, end - length);
+      }
+      if (hitWindow) {
+        if (hit === undefined) fail('HIT_OFFSET_UNAVAILABLE', 'This reference has no stored hit offset; search with a literal query, or use ordinary read/context');
+        if (hit >= totalLength) fail('INVALID_REFERENCE', 'Stored hit offset is outside the search projection');
+        from = Math.max(0, hit - hitWindow.before);
+        end = Math.min(totalLength, hit + hitWindow.after + 1);
+      }
+      return { text: text.slice(from, end), from, end, totalLength };
+    }
+
+    // Keep only the requested JSON window per Raw record, including when
+    // slicing at a UTF-16 surrogate boundary. A V8 substring can pin its input.
+    function rawWindow(record) {
+      const window = textWindow(serializeRawRecord(record));
+      if (window.text.length < window.totalLength) {
+        window.text = Buffer.from(window.text, 'utf16le').toString('utf16le');
+      }
+      return window;
+    }
+
+    if (adapter.mapRawRecords) {
+      const physical = selected.filter(item => item.r.l === 'raw' && item.parts.includes('raw'));
+      for (const [session, group] of Map.groupBy(physical, item => item.hydrated)) {
+        if (group.length < 2) continue;
+        const windows = await mapIndexedRawRecords(index, session, group.map(item => item.event), rawWindow)
+          .catch(rethrowEvidenceError);
+        for (const item of group) item.rawWindow = windows.get(item.event.rawId);
+      }
+    }
+    for (const { value, r, session, hydrated, event, hitWindow, parts, rawWindow: batchWindow } of selected) {
       // A logical event can own thousands of Raw Records; paginate those links
       // as well as text so a small response can always reach the omitted ones.
       const rawStart = r.l !== 'raw' ? rawOffset : 0;
@@ -720,10 +761,11 @@ async function createHistoryService(options = {}) {
       for (const part of parts) {
         let text;
         let representation;
+        let window;
         if (part === 'projection') { text = event.searchText || ''; representation = 'search_projection'; }
         else if (part === 'raw') {
           if (r.l !== 'raw') { values.push({ part, rawRefs }); continue; }
-          text = serializeRawRecord(await readIndexedRawRecord(index, hydrated, event.rawId).catch(rethrowEvidenceError));
+          window = batchWindow ?? rawWindow(await readIndexedRawRecord(index, hydrated, event.rawId).catch(rethrowEvidenceError));
           representation = 'raw_record_json';
         } else {
           const purpose = historyDetailPurpose(r.l, event.kind, part);
@@ -735,25 +777,14 @@ async function createHistoryService(options = {}) {
           if (text === undefined) { values.push({ part, available: false }); continue; }
           representation = input.textFormat === 'text' ? 'detail_text' : 'structured_detail_json';
         }
-        let from = Math.min(start, text.length);
-        let end = Math.min(from + length, text.length);
-        if (readEnd !== null) {
-          end = Math.min(readEnd, text.length);
-          from = Math.max(0, end - length);
-        }
-        if (hitWindow) {
-          if (r.h === undefined) fail('HIT_OFFSET_UNAVAILABLE', 'This reference has no stored hit offset; search with a literal query, or use ordinary read/context');
-          if (r.h >= text.length) fail('INVALID_REFERENCE', 'Stored hit offset is outside the search projection');
-          from = Math.max(0, r.h - hitWindow.before);
-          end = Math.min(text.length, r.h + hitWindow.after + 1);
-        }
+        const { text: excerpt, from, end, totalLength } = window ?? textWindow(text, hitWindow, r.h);
         const pageLength = hitWindow ? hitWindow.before + hitWindow.after + 1 : length;
         const render = (begin, stop) => ({ part, representation, available: true, offset: begin, endOffset: stop,
-          text: text.slice(begin, stop), totalLength: text.length,
+          text: excerpt.slice(begin - from, stop - from), totalLength,
           ...(hitWindow ? { hitOffset: r.h } : {}),
-          nextOffset: stop < text.length ? stop : null, truncated: begin > 0 || stop < text.length,
+          nextOffset: stop < totalLength ? stop : null, truncated: begin > 0 || stop < totalLength,
           previous: begin > 0 ? readRequest(part, { endOffset: begin, length: Math.min(pageLength, begin) }) : null,
-          next: stop < text.length ? readRequest(part, { offset: stop, length: Math.min(pageLength, text.length - stop) }) : null });
+          next: stop < totalLength ? readRequest(part, { offset: stop, length: Math.min(pageLength, totalLength - stop) }) : null });
         pieces.push({ index: values.length, part, from, end, backward: readEnd !== null,
           ...(hitWindow ? { hit: r.h } : {}), render,
           request: () => hitWindow ? { ...requestBase, refs: [value], aroundHit: hitWindow }

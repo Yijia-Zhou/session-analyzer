@@ -18,12 +18,17 @@ For CLI and history startup, use `--path-config <file>` with the [source-config 
 
 The browser error view and terminal indexing result retain failure information and retry/configuration actions. An accessible home page is only HTTP readiness; wait for indexing to finish. Preserve the job error and code on failure. Pending, cancelled, failed, and succeeded are distinct; an older retained index does not prove a refresh succeeded. / 浏览器错误界面与终端索引结果保留失败信息和重试／配置操作。首页可访问只证明 HTTP 就绪，应等待索引完成。失败时保留任务错误和错误码；等待、取消、失败、成功是不同结果，保留旧索引不证明刷新成功。
 
-For DeepSeek, valid sessions can remain readable while problematic artifacts produce diagnostics. Use codes and sampled messages/paths to act; samples are bounded, so inspect counts and `truncatedCount` too. Diagnostic count is not necessarily the number of skipped artifacts. These root/artifact diagnostics do not equally cover all Codex/Claude failure paths. / DeepSeek 可在有问题工件产生诊断时继续提供有效会话。根据错误码与采样消息／路径采取操作；样本有上限，还应查看计数及 `truncatedCount`。诊断条数不一定等于跳过工件数。这些根／工件诊断不同等覆盖所有 Codex／Claude 失败路径。
+Valid sessions can remain readable while other files produce diagnostics. Check the codes, sampled messages and paths, counts and `truncatedCount`. Samples are limited and one diagnostic can cover several files. These diagnostics do not cover every Codex or Claude failure. / 即使部分文件触发诊断，正常会话仍可读取。请检查错误码、采样消息与路径、计数以及 `truncatedCount`。样本有上限，一条诊断可能涉及多个文件。诊断尚未覆盖 Codex 和 Claude 的全部失败情况。
+
+For session ID conflicts, preserve all originals. Compare the histories before selecting a copy. Use a separate source root for verified copies and rebuild the index. If histories differ and you cannot verify which to use, inspect them in separate roots. Do not edit IDs or delete files. / 会话 ID 冲突时，请保留所有原件，先比对历史再选择副本。将核实过的副本放到单独的来源根目录中，重新建立索引。若历史有差异且无法确认该使用哪一份，请分别放在不同的来源根目录中查看。不要改写 ID 或删除文件。
 
 | Diagnostic / 诊断 | Action / 操作 |
 | --- | --- |
 | `SOURCE_ROOT_NOT_FOUND`, `SOURCE_ROOT_NOT_DIRECTORY`, `SOURCE_ROOT_UNREADABLE` | Correct the sessions root and access permissions, then rediscover/select the project. / 修正 sessions 根及读取权限，再重新发现／选择项目。 |
 | `SOURCE_ARTIFACT_UNREADABLE` | Inspect the sampled artifact's existence and permissions; keep readable sessions and report the gap. / 检查采样工件是否存在及读取权限，保留可读会话并报告缺口。 |
+| `CLAUDE_SESSION_ID_INVALID` | One file contains an invalid or conflicting `sessionId`. Check the original and obtain a separate, intact Claude Code export for each session. / 同一文件的 `sessionId` 无效或相互冲突。请核对原件，分别获取每个会话的完整 Claude Code 导出文件。 |
+| `CLAUDE_SESSION_ID_AMBIGUOUS` | Claude files with the same ID differ in content. All copies are excluded, with one diagnostic per affected ID. Check the whole source root and index one verified copy per ID. / 同一 ID 的 Claude 文件内容不同，所有副本均已排除。每个受影响的 ID 报告一次。请检查整个来源根目录，每个 ID 只索引一份核实过的副本。 |
+| `DEEPSEEK_SESSION_ID_AMBIGUOUS` | Several DeepSeek directories in this project declare the same header ID. Each excluded directory counts once. Compare their headers and histories, then index one verified directory per ID. / 当前项目的多个 DeepSeek 目录在文件头声明了相同的会话 ID。每个被排除的目录计一次。请核对文件头和历史，每个 ID 只索引一个核实过的目录。 |
 | `DEEPSEEK_ZSTD_UNAVAILABLE` | Restart with a Node runtime providing built-in Zstandard support; see below. / 使用具备内置 Zstandard 支持的 Node 重启，见下文。 |
 | `DEEPSEEK_FORMAT_VERSION_UNSUPPORTED` | Preserve the artifact and check whether a newer Analyzer supports its format; do not rewrite its version header. / 保留工件，检查新版 Analyzer 是否支持其格式，不要改写版本头。 |
 | `DEEPSEEK_STORAGE_INVALID` | Inspect the message and obtain a valid original/export; report corruption without modifying the transcript. / 查看消息并获取有效原件／导出；报告损坏，不修改转录。 |
@@ -36,7 +41,7 @@ Use `--source pi` with `--pi-home` pointing to the agent directory containing `s
 | Diagnostic / 诊断 | Action / 操作 |
 | --- | --- |
 | `PI_SESSION_VERSION_UNSUPPORTED` | Only v3 is interpreted. Preserve the file; do not edit the header or migrate it merely to satisfy this reader. / 仅解释 v3；保留文件，不要仅为此阅读器改写 header 或迁移。 |
-| `PI_SESSION_ID_AMBIGUOUS` | Two files claim the same native session ID; neither is indexed. Keep one authoritative artifact in the configured scope. / 两个文件声明相同原生会话 ID，均不索引；在配置范围内保留一份权威工件。 |
+| `PI_SESSION_ID_AMBIGUOUS` | Several pi files in this project declare the same native session ID. Each excluded file counts once, regardless of branch count. Preserve the originals, compare branches and index one verified file per ID in a separate source root. / 当前项目的多个 pi 文件声明了相同的原生会话 ID。每个被排除的文件计一次，与分支数无关。请保留原件，比对分支，在单独的来源根目录中为每个 ID 只索引一份核实过的文件。 |
 | `PI_HEADER_INVALID` | Check that the input is native pi JSONL with a session header, ID and cwd. / 核验输入是包含 session header、ID 和 cwd 的原生 pi JSONL。 |
 | `PI_TORN_TAIL`, `PI_SOURCE_BUSY` | An incomplete final line is excluded, or the source changed during indexing. Wait for the writer and rebuild. / 未完成的末行会排除，或来源在索引时变化；等待 writer 后重建。 |
 | `PI_TREE_INVALID` | Inspect Protocol/Raw fallback; missing or conflicting ancestry is not interpreted as a conversation. / 检查 Protocol／Raw 回退；缺失或冲突的祖先关系不会被解释为对话。 |

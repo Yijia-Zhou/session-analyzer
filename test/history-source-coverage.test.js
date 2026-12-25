@@ -13,6 +13,7 @@ const { requireSourceAdapter, validateIndexOwnershipForCommit } = require('../sr
 
 const timestamp = '2026-10-20T12:00:00.000Z';
 const ambiguous = 'CLAUDE_SESSION_ID_AMBIGUOUS';
+const invalidId = 'CLAUDE_SESSION_ID_INVALID';
 
 async function fixture(t, source = 'claude-code') {
   const adapter = requireSourceAdapter(source);
@@ -121,6 +122,61 @@ function row(sessionId, cwd, content, ordinal = 0) {
   return { sessionId, cwd, timestamp, type: 'user', uuid: sessionId + '-' + ordinal,
     parentUuid: ordinal ? sessionId + '-0' : null, message: { role: 'user', content } };
 }
+
+test('Claude reports a mixed-ID file once even when no Session can be indexed', async t => {
+  const f = await fixture(t);
+  await f.write('projects/local/mixed.jsonl',
+    row('private-id', f.repoRoot, 'first-token'), row('second-id', f.repoRoot, 'second-token'));
+  assert.deepEqual(await f.adapter.discoverProjects({ sourceHome: f.sourceHome }), []);
+  const reports = [];
+  const index = await f.build({ onDiagnostic: d => reports.push(d) });
+  assert.equal(index.totals.unknownFileCount, 1);
+  assert.equal(index.totals.skippedFileCount, 0);
+  assert.deepEqual(index.sourceDiagnostics.counts, { [invalidId]: 1 });
+  assert.deepEqual(index.sourceDiagnostics.samples, reports);
+  assert.deepEqual(reports.map(d => d.path), ['local/mixed.jsonl']);
+  assert.doesNotMatch(JSON.stringify(reports), /private-id|second-id|-token/);
+  const resident = await claude.buildClaudeIndex({ repoRoot: f.repoRoot, claudeHome: f.sourceHome });
+  assert.deepEqual(resident.sourceDiagnostics, index.sourceDiagnostics);
+  await checkCoverage(await f.history(), 0, { [invalidId]: 1 }, { 'first-token': 0, 'second-token': 0 });
+});
+
+test('Claude separates invalid files from healthy, foreign, and unassociated transcripts on rebuild', async t => {
+  const f = await fixture(t);
+  await f.write('projects/local/good.jsonl', row('good', f.repoRoot, 'healthy-token'));
+  await f.write('projects/local/foreign.jsonl', row('good', f.other, 'outside-token'), row('other', f.other, 'outside-token'));
+  await f.write('projects/local/invalid-cwd.jsonl', row(null, '', 'unknown-token'));
+  await f.write('projects/unknown/unassigned.jsonl', row(' ', undefined, 'unknown-token'));
+  const healthy = await f.build();
+  assert.deepEqual(healthy.sourceDiagnostics.counts, {});
+  await checkCoverage(await f.history(), 1, {}, { 'healthy-token': 1, 'outside-token': 0, 'unknown-token': 0 });
+
+  await f.write('projects/local/invalid.jsonl', row('good', f.repoRoot, 'bad-token'), row(5, f.repoRoot, 'bad-token'));
+  await f.write('projects/local/inferred.jsonl', row('', undefined, 'missing-token'));
+  const affected = await f.build({ previousIndex: healthy });
+  assert.deepEqual(affected.sourceDiagnostics.counts, { [invalidId]: 2 });
+  assert.deepEqual(affected.sourceDiagnostics.samples.map(d => d.path).sort(), ['local/inferred.jsonl', 'local/invalid.jsonl']);
+  await checkCoverage(await f.history(), 1, { [invalidId]: 2 }, {
+    'healthy-token': 1, 'bad-token': 0, 'missing-token': 0, 'outside-token': 0,
+  });
+
+  await f.write('projects/local/other.jsonl', row('other', f.other, 'outside-token'));
+  // With no declaration the basename remains a valid fallback. The mixed
+  // container no longer establishes a project for the file without cwd.
+  await f.write('projects/local/invalid.jsonl', row(undefined, f.repoRoot, 'repaired-token'));
+  const repaired = await f.build({ previousIndex: affected });
+  assert.deepEqual(repaired.sourceDiagnostics.counts, {});
+  assert.deepEqual(affected.sourceDiagnostics.counts, { [invalidId]: 2 });
+  await checkCoverage(await f.history(), 2, {}, { 'healthy-token': 1, 'repaired-token': 1, 'missing-token': 0 });
+});
+
+test('Claude diagnoses an unsupported stream only once even if it also declares an invalid ID', async t => {
+  const f = await fixture(t);
+  await f.write('projects/local/stream.jsonl',
+    { type: 'system', subtype: 'init', cwd: f.repoRoot, session_id: 'sdk', model: 'test', tools: [] },
+    row(null, f.repoRoot, 'bad-token'));
+  await checkCoverage(await f.history(), 0, { CLAUDE_SDK_STREAM_UNSUPPORTED: 1 }, { 'bad-token': 0 });
+});
 
 for (const [label, copies, expectedOwner, unknown, affected] of [
   ['single', ['base'], 'base', 0, false],
@@ -272,6 +328,7 @@ for (const invalid of ['foreign parent', 'foreign child', 'duplicate command', '
 test('Claude builders refresh bounded conflict summaries and all callbacks even on strict reuse', async t => {
   const f = await fixture(t);
   await f.write('projects/local/good.jsonl', row('good', f.repoRoot, 'healthy-token'));
+  await f.write('projects/local/invalid.jsonl', row(null, f.repoRoot, 'bad-token'), row('', f.repoRoot, 'bad-token'));
   for (let i = 0; i < 23; i++) {
     await f.write('projects/local/a' + i + '.jsonl', row('id-' + i, f.repoRoot, 'first-token'));
     await f.write('projects/foreign/b' + i + '.jsonl', row('id-' + i, f.other, 'outside-token'));
@@ -283,11 +340,12 @@ test('Claude builders refresh bounded conflict summaries and all callbacks even 
   assert.equal(reused.totals.reusedFileCount, 1);
   assert.notEqual(reused.sourceDiagnostics, first.sourceDiagnostics);
   assert.deepEqual(reused.sourceDiagnostics, first.sourceDiagnostics);
-  assert.equal(reports.length, 23);
-  assert.equal(reused.sourceDiagnostics.totalCount, 23);
-  assert.deepEqual(reused.sourceDiagnostics.counts, { [ambiguous]: 23 });
+  const counts = { [invalidId]: 1, [ambiguous]: 23 };
+  assert.equal(reports.length, 24);
+  assert.equal(reused.sourceDiagnostics.totalCount, 24);
+  assert.deepEqual(reused.sourceDiagnostics.counts, counts);
   assert.deepEqual(reused.sourceDiagnostics.samples, reports.slice(0, 20));
-  assert.equal(reused.sourceDiagnostics.truncatedCount, 3);
+  assert.equal(reused.sourceDiagnostics.truncatedCount, 4);
   assert.ok(reports.every(d => d.path.startsWith('local/')));
   assert.doesNotMatch(JSON.stringify(reports), /foreign|outside|-token/);
   const residentReports = [];
@@ -295,5 +353,5 @@ test('Claude builders refresh bounded conflict summaries and all callbacks even 
     onDiagnostic: d => residentReports.push(d) });
   assert.deepEqual(resident.sourceDiagnostics, first.sourceDiagnostics);
   assert.deepEqual(residentReports, reports);
-  await checkCoverage(await f.history(), 1, { [ambiguous]: 23 }, { 'healthy-token': 1 });
+  await checkCoverage(await f.history(), 1, counts, { 'healthy-token': 1, 'bad-token': 0 });
 });

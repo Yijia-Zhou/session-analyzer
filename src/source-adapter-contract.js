@@ -16,6 +16,7 @@ const SOURCE_ADAPTER_DESCRIPTOR_KEYS = Object.freeze([
   'materializeSession',
   'buildEventDetail',
   'readRawRecord',
+  'mapRawRecords',
   'readImagePreview',
   'resolveLegacyRaw',
   'readLegacyRaw',
@@ -65,6 +66,7 @@ const REQUIRED_ADAPTER_OPERATIONS = Object.freeze([
 
 const OPTIONAL_ADAPTER_OPERATIONS = Object.freeze([
   'sourceRootForHome',
+  'mapRawRecords',
   'readImagePreview',
   'resolveLegacyRaw',
   'readLegacyRaw',
@@ -320,6 +322,7 @@ function defineSourceAdapter(descriptor) {
     materializeSession: descriptor.materializeSession,
     buildEventDetail: descriptor.buildEventDetail,
     readRawRecord: descriptor.readRawRecord,
+    mapRawRecords: descriptor.mapRawRecords,
     readImagePreview: descriptor.readImagePreview || unsupportedImagePreview,
     resolveLegacyRaw: descriptor.resolveLegacyRaw || unsupportedLegacyRawResolver,
     readLegacyRaw: descriptor.readLegacyRaw || unsupportedLegacyRawRead,

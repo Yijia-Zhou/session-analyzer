@@ -575,7 +575,8 @@ function toolDetailSections(raws, event, locale) {
       }, 'result'));
     }
   } else if (event.kind === 'patch') {
-    const file = request.file_path || request.filePath || request.path || request.notebook_path || '';
+    const file = [request.file_path, request.filePath, request.path, request.notebook_path]
+      .find((value) => typeof value === 'string' && value.trim());
     const content = request.content || request.new_string || request.newString || '';
     const contentSection = codeSection(file || 'File content', content, '', '', 'request');
     timelineSections.push(file && contentSection ? { ...contentSection, sourceOwnedTitle: true } : contentSection);
