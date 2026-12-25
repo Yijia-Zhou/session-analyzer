@@ -1371,6 +1371,7 @@ function createClaudeLogicalBuilder(deps) {
 
   function apiErrorEvent(raw) {
     const text = raw.contentBlocks.map(blockSearchText).filter(Boolean).join('\n');
+    const search = raw._deepSearch?.blocks.map(block => block.text).filter(Boolean).join('\n') ?? text;
     return createEvent({
       id: `${raw.sessionId}:logical:error:${raw.line}`,
       timestamp: raw.timestamp,
@@ -1381,7 +1382,7 @@ function createClaudeLogicalBuilder(deps) {
       role: 'assistant',
       label: 'Error',
       preview: truncate(text || raw.parsed?.error || 'Claude API error'),
-      searchText: [text, raw.parsed?.error, raw.parsed?.apiErrorStatus].filter(Boolean).join('\n'),
+      searchText: [search, raw.parsed?.error, raw.parsed?.apiErrorStatus].filter(Boolean).join('\n'),
       severity: 'error',
       status: 'failed',
       raws: [raw],
@@ -1454,8 +1455,10 @@ function createClaudeLogicalBuilder(deps) {
     const blockType = String(block?.type || 'unknown_block');
     const subtype = requestedSubtype || `${raw.recordType || 'record'}_${blockType}`;
     const search = raw._deepSearch?.blocks[blockIndex];
-    const text = search?.text ?? blockSearchText(block);
-    const structured = search?.structured ?? stringifySearchValue(block);
+    const display = blockSearchText(block);
+    const text = search?.text ?? display;
+    const structured = search?.structured ?? stringifySearchValue(block, { contentBlock: true });
+    const preview = display || (search ? stringifySearchValue(block, { contentBlock: true }) : structured);
     const failed = block?.is_error === true;
     return createEvent({
       id: `${raw.sessionId}:logical:protocol:${raw.line}:${blockIndex}`,
@@ -1466,7 +1469,7 @@ function createClaudeLogicalBuilder(deps) {
       layer: 'protocol',
       role: raw.role || 'system',
       label: subtype === 'unmatched_tool_result' ? 'Unmatched tool result' : humanize(subtype),
-      preview: truncate(text || structured || subtype),
+      preview: truncate(preview || subtype),
       searchText: [text, structured].filter(Boolean).join('\n'),
       severity: failed || raw.toolDenialKind ? 'warning' : 'normal',
       status: failed ? 'failed' : '',

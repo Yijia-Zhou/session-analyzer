@@ -13,6 +13,8 @@ const JSONL_LINE_LOCATOR_TYPE = 'jsonl_line';
 const TEXT_LIMIT = 16000;
 const PREVIEW_LIMIT = 240;
 const DISPLAY_DEPTH = 32;
+const TEXT_KEYS = ['text', 'thinking', 'content', 'message', 'stdout', 'stderr', 'error', 'reason', 'description', 'query', 'url'];
+const FALLBACK_KEYS = [...TEXT_KEYS, 'data', 'payload'];
 
 function safeIso(value) {
   if (!value) return '';
@@ -64,10 +66,9 @@ function collectText(value, budget = TEXT_LIMIT, key = '') {
     return parts.join('\n').slice(0, budget);
   }
   if (typeof value !== 'object') return '';
-  const preferredKeys = ['text', 'thinking', 'content', 'message', 'stdout', 'stderr', 'error', 'reason', 'description', 'query', 'url'];
   const keys = [
-    ...preferredKeys.filter((candidate) => Object.hasOwn(value, candidate)),
-    ...Object.keys(value).filter((candidate) => !preferredKeys.includes(candidate)),
+    ...TEXT_KEYS.filter((candidate) => Object.hasOwn(value, candidate)),
+    ...Object.keys(value).filter((candidate) => !TEXT_KEYS.includes(candidate)),
   ];
   const parts = [];
   let remaining = budget;
@@ -114,30 +115,51 @@ const opaqueSearchMarker = value => value.type === 'base64' || value.source?.typ
 const embeddedData = (key, parent) => key === 'data' && typeof parent.type === 'string'
   && parent.type.toLowerCase() === 'base64' && typeof parent.data === 'string';
 
-function stringifySearchValue(value) {
+// Only unmodeled payloads use this extra precaution. A recognized tool's
+// ordinary arguments may legitimately include both a MIME type and text.
+function fallbackData(key, parent) {
+  if (key !== 'data' || typeof parent.data !== 'string') return false;
+  if (embeddedData(key, parent) || (typeof parent.encoding === 'string' && /^base64$/i.test(parent.encoding))) return true;
+  return ['mimeType', 'mime_type', 'mediaType', 'media_type'].some(name => {
+    const mime = parent[name];
+    if (typeof mime !== 'string' || !mime.includes('/')) return false;
+    const essence = mime.split(';', 1)[0].trim().toLowerCase();
+    const textual = essence.startsWith('text/') || essence === 'application/json' || essence.endsWith('+json');
+    return !textual || /;\s*base64\s*(?:;|$)/i.test(mime);
+  });
+}
+
+function isFallbackBlock(block) {
+  return !['text', 'thinking', 'tool_use', 'tool_result'].includes(block.type);
+}
+
+function stringifySearchValue(value, { contentBlock = false } = {}) {
   if (value == null) return '';
+  const fallback = contentBlock && isFallbackBlock(value);
   // Preserve ordinary pretty-printed search text. For deep input, iterative
   // compact encoding avoids both recursive traversal and quadratic indentation.
   if (jsonExceedsDepth(value, DISPLAY_DEPTH)) {
     return projectSearchJson(value, {
       excludedKeys: OPAQUE_SEARCH_KEYS,
       opaqueTypes: OPAQUE_SEARCH_TYPES,
-      omitEntry: embeddedData,
+      omitEntry: fallback ? fallbackData : embeddedData,
       redactString: redactEmbeddedDataUrls,
     });
   }
   const safe = sanitizeLogicalDetailValue(value, {
     omitObjectKeys: OPAQUE_SEARCH_KEYS,
   });
-  return typeof safe === 'string' ? safe : JSON.stringify(safe, (_key, item) => (
-    isOpaqueSearchNode(item) ? opaqueSearchMarker(item) : item
-  ), 2);
+  return typeof safe === 'string' ? safe : JSON.stringify(safe, function (key, item) {
+    if (fallback && fallbackData(key, this)) return undefined;
+    return isOpaqueSearchNode(item) ? opaqueSearchMarker(item) : item;
+  }, 2);
 }
 
 function blockSearchText(block) {
   if (!block || typeof block !== 'object') return '';
   if (block.type === 'thinking') return stringifySearchValue(block.thinking || '');
   if (block.type === 'text') return stringifySearchValue(block.text || '');
+  const omitEntry = isFallbackBlock(block) ? fallbackData : embeddedData;
   const parts = [];
   const pending = [block.type === 'tool_result' ? block.content : block];
   while (pending.length) {
@@ -149,10 +171,9 @@ function blockSearchText(block) {
       continue;
     }
     if (isOpaqueSearchNode(value)) continue;
-    const preferred = ['text', 'thinking', 'content', 'message', 'stdout', 'stderr', 'error', 'reason', 'description', 'query', 'url'];
-    const keys = [...preferred.filter((key) => Object.hasOwn(value, key)),
-      ...Object.keys(value).filter((key) => !preferred.includes(key)
-        && !OPAQUE_SEARCH_KEYS.has(key) && !embeddedData(key, value) && !(key === 'type' && isTextBlock(value)))];
+    const keys = [...TEXT_KEYS.filter((key) => Object.hasOwn(value, key)),
+      ...Object.keys(value).filter((key) => !TEXT_KEYS.includes(key)
+        && !OPAQUE_SEARCH_KEYS.has(key) && !omitEntry(key, value) && !(key === 'type' && isTextBlock(value)))];
     for (let index = keys.length - 1; index >= 0; index -= 1) pending.push(value[keys[index]]);
   }
   return parts.filter(Boolean).join('\n');
@@ -333,10 +354,41 @@ function toolResultStatus(record, block, ownsRecordResultMetadata) {
   return block ? 'success' : '';
 }
 
-function rawPreview(record, blocks, payloadType) {
-  if (record.type === 'assistant' || record.type === 'user') {
-    const text = blocks.map((block) => blockText(block, 4000)).filter(Boolean).join('\n');
-    if (text) return truncate(text);
+// Progress and unknown records have no modeled projection. Limit their
+// fallback to payload fields, leaving envelope IDs and metadata out. The
+// message content blocks, when present, already own their search text.
+function fallbackRecordContent(record, blocks) {
+  if (['assistant', 'user', 'system', 'attachment', 'queue-operation',
+    'last-prompt', 'custom-title', 'ai-title', 'agent-name'].includes(record.type)
+    || !FALLBACK_KEYS.some(key => record[key] != null)) return null;
+  function payload(value, omitContent = false) {
+    const fields = { type: value.type };
+    for (const key of FALLBACK_KEYS) {
+      if (key === 'message' || (omitContent && key === 'content')) continue;
+      if (value[key] != null && !fallbackData(key, value)) fields[key] = value[key];
+    }
+    return fields;
+  }
+  function envelope(value, omitContent = false) {
+    const fields = payload(value);
+    fields.message = isPlainObject(value.message) ? payload(value.message, omitContent) : value.message;
+    return fields;
+  }
+  const content = envelope(record, blocks.length > 0);
+  // Agent progress embeds a second record. Its content has no separate
+  // block projection, but its envelope and message IDs are still metadata.
+  if (record.type === 'progress' && record.data?.type === 'agent_progress' && isPlainObject(record.data.message)) {
+    content.data = payload(record.data);
+    content.data.message = envelope(record.data.message);
+  }
+  return content;
+}
+
+function rawPreview(record, blocks, payloadType, fallback) {
+  if (record.type === 'assistant' || record.type === 'user' || (fallback && blocks.length)) {
+    const text = blocks.map((block) => isFallbackBlock(block) ? blockSearchText(block) : blockText(block, 4000))
+      .filter(Boolean).join('\n');
+    if (text || blocks.some(isFallbackBlock)) return truncate(text || payloadType);
   }
   if (record.type === 'system') return truncate(record.content || record.subtype || 'system');
   if (record.type === 'attachment') return truncate(collectText(record.attachment, 4000) || payloadType);
@@ -345,6 +397,7 @@ function rawPreview(record, blocks, payloadType) {
   if (record.type === 'custom-title') return truncate(record.customTitle || payloadType);
   if (record.type === 'ai-title') return truncate(record.aiTitle || payloadType);
   if (record.type === 'agent-name') return truncate(record.agentName || payloadType);
+  if (fallback) return truncate(blockSearchText(fallback) || payloadType);
   return truncate(collectText(record, 4000) || payloadType || record.type);
 }
 
@@ -404,7 +457,7 @@ function deepSearchEvidence(record, blocks) {
     blocks: blocks.map(block => {
       // Protocol can own a whole tool_use block, including in mixed user
       // content. Main and Raw consume only the separate argument projection.
-      const search = { text: blockSearchText(block), structured: stringifySearchValue(block) };
+      const search = { text: blockSearchText(block), structured: stringifySearchValue(block, { contentBlock: true }) };
       if (block.type === 'tool_use') {
         search.input = stringifySearchValue(block.input && typeof block.input === 'object' ? block.input : {});
       }
@@ -477,11 +530,13 @@ function makeClaudeRawEvent(record, lineNumber, relFile, analyzerSessionId, sour
     : null;
   const stdout = structuredResult ? stringifyValue(structuredResult.stdout) : '';
   const stderr = structuredResult ? stringifyValue(structuredResult.stderr) : '';
+  const fallback = fallbackRecordContent(record, blocks);
   const searchText = [
     parseError,
     rawText,
-    ...blocks.map((block, i) => ['text', 'thinking', 'tool_result'].includes(block.type)
-      ? deepSearch?.blocks[i].text ?? blockSearchText(block) : ''),
+    ...blocks.map((block, i) => block.type === 'tool_use' ? ''
+      : deepSearch?.blocks[i].text ?? blockSearchText(block)),
+    fallback ? blockSearchText(deepSearch ? fallbackRecordContent(searchRecord, blocks) : fallback) : '',
     commandText,
     ...toolCalls.map((call) => `${call.name}\n${deepSearch?.blocks[call.blockIndex].input ?? stringifySearchValue(call.input)}`),
     firstToolResult ? deepSearch?.blocks[firstToolResult.blockIndex].text ?? blockSearchText(blocks[firstToolResult.blockIndex]) : '',
@@ -535,7 +590,7 @@ function makeClaudeRawEvent(record, lineNumber, relFile, analyzerSessionId, sour
     preview: parseError
       ? truncate(rawText || parseError)
       : hasPlainRecord
-        ? rawPreview(record, blocks, payloadType)
+        ? rawPreview(record, blocks, payloadType, fallback)
         : truncate(parsed === null ? 'null' : stringifyValue(parsed)),
     commandText,
     stdout,

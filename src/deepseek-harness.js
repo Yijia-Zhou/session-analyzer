@@ -424,6 +424,30 @@ function toolResultCallId(event) {
   return typeof callId === 'string' && callId ? callId : '';
 }
 
+function conflictsWithReusedV0Call(event, callId, pending, tools, inheritedTools) {
+  // A repeated ID is null in callsById. A child can also reuse a parent's
+  // ID without making the parent's calls candidates for the child's result.
+  const reused = (id) => tools.callsById.get(id) === null
+    || (tools !== inheritedTools && inheritedTools.callsById.has(id) && tools.callsById.has(id));
+  const repeated = reused(callId);
+  const conflicts = (id) => id !== undefined && id !== callId && (repeated || reused(id));
+  const { data, sourceEventSeqs } = event;
+  const message = data?.message;
+  if (conflicts(message?.source?.callId) || conflicts(message?.toolCallId)
+      || (Array.isArray(message?.content) && message.content.some(block => (
+        block?.type === 'tool-result' && conflicts(block.toolCallId)
+      )))) return true;
+  if (!pending || !repeated) return false;
+
+  // Legacy results may omit a reference. The v0 writer cites exactly one
+  // tool/call seq when present, with no v4 range encoding.
+  return data.error?.code === 'TOOL_NOT_STARTED'
+    || (pending.turn !== undefined && data.turn !== undefined && data.turn !== pending.turn)
+    || (pending.step !== undefined && data.step !== undefined && data.step !== pending.step)
+    || (sourceEventSeqs !== undefined && (!Array.isArray(sourceEventSeqs)
+      || sourceEventSeqs.length !== 1 || sourceEventSeqs[0] !== pending.eventSeq));
+}
+
 function assistantAttemptPreview(stream) {
   const facts = embeddedStreamFacts(stream, DISPLAY_TEXT_LIMIT);
   return facts?.text.trim() || facts?.reasoning || '';
@@ -1617,8 +1641,7 @@ function finishOpenToolCalls(session, scope) {
 function addPendingToolResult(session, call, resultRaw, resultEvent) {
   const resultText = toolResultText(resultEvent);
   const failed = toolResultIsError(resultEvent);
-  const outcomeUnknown = resultEvent.data?.message?.role === 'tool'
-    && resultEvent.data?.error?.code === 'TOOL_OUTCOME_UNKNOWN';
+  const outcomeUnknown = resultEvent.data?.error?.code === 'TOOL_OUTCOME_UNKNOWN';
   const normalizedName = String(call.name || '').toLowerCase();
   const kind = isShellTool(normalizedName)
     ? 'command'
@@ -3104,7 +3127,10 @@ async function reconstructSessionArtifact(
   if (prefix.recordTexts.length === 0) throw storage.storageError('empty or header-less session log');
   const header = storage.parseHeaderText(prefix.recordTexts[0], storage.parseSessionArtifactName(filePath)?.version);
   const candidate = options.candidate;
-  if (candidate && (!storage.sameFileIdentity(candidate.identity, committedRead.fileIdentity)
+  // The selected file can grow before the first stable read. That read
+  // establishes the full size and timestamp identity for subsequent reads.
+  if (candidate && (candidate.identity.device !== committedRead.fileIdentity.device
+      || candidate.identity.inode !== committedRead.fileIdentity.inode
       || !sameJsonValue(candidate.header, header)
       || !projectPathMatches(header.cwd, repoRoot, filePath, options.projectPathContext)
       || !await storage.isSelectedGeneration(filePath, signal))) {
@@ -3234,7 +3260,7 @@ async function reconstructSessionArtifact(
     lastTime = eventTime(event) || lastTime;
     const data = event?.data && typeof event.data === 'object' ? event.data : {};
     const tools = event.seq < childOwnedStartSeq ? inheritedTools : ownedTools;
-    if (header.version === 4 && (event.type === 'step/end' || event.type === 'turn/end' || event.type === 'turn/start')) {
+    if (event.type === 'step/end' || event.type === 'turn/end' || event.type === 'turn/start') {
       finishOpenToolCalls(session, tools);
     }
     if (event.type === 'turn/start') {
@@ -3432,8 +3458,8 @@ async function reconstructSessionArtifact(
       // is new. Only reference-free results can stand alone in that format.
       const unowned = !pending && (inheritedTools.callsById.has(callId) || tools.callsById.has(callId)
         || (header.version === 4 && (event.sourceEventSeqs !== undefined || data.error?.code === 'TOOL_NOT_STARTED')));
-      if (unowned || (pending && header.version === 4
-          && !storage.matchesFormat4ToolResult(pending.eventSeq, pending, event))) {
+      if (unowned || (header.version === 0 && conflictsWithReusedV0Call(event, callId, pending, tools, inheritedTools))
+          || (pending && header.version === 4 && !storage.matchesFormat4ToolResult(pending.eventSeq, pending, event))) {
         session.logicalEvents.push(makeProtocolEvent(session.id, event, raw, 'tool/result', {
           role: 'system',
           preview: truncatePreview(toolResultText(event) || 'Tool result'),

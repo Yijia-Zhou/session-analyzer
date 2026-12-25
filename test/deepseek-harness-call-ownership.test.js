@@ -60,7 +60,7 @@ function dispatch(rootCallId = 'root', subCallId = `${rootCallId}:ptc:1`) {
     row('tool/ptc-dispatch', { ...data, content: text(failure), isError: false })];
 }
 
-async function fixture(t, rows, { independent = false, version = 4 } = {}) {
+async function fixture(t, rows, { independent = false, version = 4, seedLength } = {}) {
   const repoRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'sa-dsh-calls-'));
   t.after(() => fs.rm(repoRoot, { recursive: true, force: true }));
   const sourceHome = path.join(repoRoot, 'sessions');
@@ -69,8 +69,8 @@ async function fixture(t, rows, { independent = false, version = 4 } = {}) {
     await fs.mkdir(directory, { recursive: true });
     const isSeeded = events.includes(seed);
     const header = { type: 'session', id, cwd: repoRoot, version, createdAt: 1, delegationDepth: 0,
-      ...(version === 4 ? { isSeeded } : {}),
-      ...(isSeeded ? { parentSession: 'parent' } : {}) };
+      ...(version === 4 ? { isSeeded } : { seedLength }),
+      ...(isSeeded || seedLength ? { parentSession: 'parent' } : {}) };
     const records = [header, ...events.map((event, seq) => ({ ...event, seq, time: seq + 1 }))];
     await fs.writeFile(path.join(directory, version === 4 ? 'session.v4.jsonl' : 'session.jsonl'),
       records.map(JSON.stringify).join('\n') + '\n');
@@ -263,6 +263,93 @@ test('DeepSeek missing v4 coordinates and v0 nested result blocks retain their e
       content: [{ type: 'tool-result', toolCallId: 'c', isError: false, content: text('legacy') }] },
   }, { surfaceOp: 'append' })], { version: 0 });
   assert.deepEqual(legacy.commands.map(e => [e.status, seqs(e)]), [['success', [0, 1]]]);
+});
+
+// DSH v0 (b150a55): core/agent-loop/src/tool-calls.ts records a single
+// call seq. core/session/src/repair.ts clears pending calls at each boundary.
+function legacyFailure(sourceEventSeqs, turn = 2, value = 'legacy failure') {
+  return row('tool/result', {
+    turn, step: 1, error: { name: 'ToolArgsError', code: 'INVALID_ARGS' },
+    message: { role: 'user', source: { kind: 'tool', callId: 'c' },
+      content: [{ type: 'tool-result', toolCallId: 'c', isError: true, content: text(value) }] },
+  }, { surfaceOp: 'append', sourceEventSeqs });
+}
+
+for (const boundary of [...close(1, 'interrupted'), open(2)[0]]) {
+  test(`DeepSeek v0 closes pending calls at ${boundary.type} before ID reuse`, async t => {
+    const f = await fixture(t, [call('first'), boundary, legacyFailure([0], 1, 'late'),
+      call('second', 2), legacyFailure([3])], { version: 0 });
+    assert.deepEqual(f.commands.map(e => [e.status, e.preview, seqs(e)]),
+      [['incomplete', 'first', [0]], ['failed', 'second', [3, 4]]]);
+    assert.equal(f.session.counts.failedCommands, 1);
+    assert.equal(await f.hits('legacy failure', 'main'), 1);
+    await f.verifyFallback(2);
+  });
+}
+
+for (const refs of [[8], undefined]) {
+  test(`DeepSeek v0 pairs the resumed failure ${refs ? 'with' : 'without'} a call reference`, async t => {
+    const f = await fixture(t, [...open(1), call('first'), ...close(1, 'interrupted'), row('session/end-seed', {}),
+      ...open(2), call('second', 2), legacyFailure(refs), ...close(2)], { version: 0 });
+    assert.deepEqual(f.commands.map(e => [e.status, seqs(e)]), [['incomplete', [2]], ['failed', [8, 9]]]);
+    assert.equal(f.session.counts.failedCommands, 1);
+  });
+}
+
+test('DeepSeek v0 preserves the crash repair result and counts only the resumed failure', async t => {
+  const unknown = legacyFailure([2], 1, 'interrupted before recording the outcome');
+  unknown.data.error = { name: 'ToolOutcomeUnknownError', code: 'TOOL_OUTCOME_UNKNOWN' };
+  const f = await fixture(t, [...open(1), call('first'), unknown, ...close(1, 'interrupted'),
+    row('session/end-seed', {}), ...open(2), call('second', 2), legacyFailure([9]), ...close(2)], { version: 0 });
+  assert.deepEqual(f.commands.map(e => [e.status, e.severity, seqs(e)]),
+    [['incomplete', 'warning', [2, 3]], ['failed', 'error', [9, 10]]]);
+  assert.equal(f.session.counts.failedCommands, 1);
+  assert.equal(await f.hits('interrupted before recording the outcome', 'main'), 1);
+});
+
+test('DeepSeek v0 rejects contradictory evidence on a reused ID without consuming the open call', async t => {
+  const rejected = [[0], [0, 2], [1], [2, 2], [[2, 2]], [], null, '2', ['2']].map(
+    refs => legacyFailure(refs, 2, 'rejected'),
+  );
+  for (const change of [
+    data => { data.turn = 1; },
+    data => { data.step = 2; },
+    data => { data.message.content[0].toolCallId = 'other'; },
+    data => { data.message.source.callId = 'other'; },
+    data => { data.message.toolCallId = 'other'; },
+    data => { data.error.code = 'TOOL_NOT_STARTED'; },
+  ]) {
+    const event = legacyFailure([2], 2, 'rejected');
+    change(event.data);
+    rejected.push(event);
+  }
+  const f = await fixture(t, [call('first'), legacyFailure([0], 1, 'first failure'), call('second', 2),
+    ...rejected, legacyFailure([2])], { version: 0 });
+  assert.deepEqual(f.commands.map(e => [e.status, seqs(e)]),
+    [['failed', [0, 1]], ['failed', [2, 3 + rejected.length]]]);
+  assert.equal(f.session.counts.failedCommands, 2);
+  assert.equal(await f.hits('rejected', 'main'), 0);
+  for (const layer of ['protocol', 'raw']) assert.equal(await f.hits('rejected', layer), rejected.length);
+  for (const i of rejected.keys()) await f.verifyFallback(3 + i);
+});
+
+test('DeepSeek v0 child cannot use an inherited reference or replacement to settle its own call', async t => {
+  const replacement = { ...legacyFailure([1]), surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 } };
+  const f = await fixture(t, [call('parent'), legacyFailure([0], 1), row('session/end-seed', {}),
+    call('child', 2), legacyFailure([0]), replacement, legacyFailure([3])], { version: 0, seedLength: 2 });
+  assert.deepEqual(f.commands.map(e => [e.status, seqs(e)]), [['failed', [3, 6]]]);
+  assert.equal(f.session.counts.failedCommands, 1);
+  await f.verifyFallback(4);
+  await f.verifyFallback(5);
+});
+
+test('DeepSeek v0 overlapping ID reuse stays ambiguous even with an explicit reference', async t => {
+  const f = await fixture(t, [call('first'), call('second'), legacyFailure([1], 1), legacyFailure(undefined, 1),
+    ...close(1)], { version: 0 });
+  assert.deepEqual(f.commands.map(e => [e.status, seqs(e)]), [['incomplete', [0]], ['incomplete', [1]]]);
+  assert.equal(f.session.counts.failedCommands, 0);
+  await f.verifyFallback(2);
+  await f.verifyFallback(3);
 });
 
 const parent = (id = 'root') => [...open(1), ...request(1, id, 'run_code'),

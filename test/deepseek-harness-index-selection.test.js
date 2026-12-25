@@ -6,10 +6,20 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
+const { performance } = require('node:perf_hooks');
 const { zstdCompressSync } = require('node:zlib');
 const { buildDeepSeekIndex, deepSeekAdapter } = require('../src/deepseek-harness');
 const { materializeSessionForIndex, validateIndexOwnershipForCommit } = require('../src/source-adapters');
 const { disposeProjectQueryStore } = require('../src/project-query-store');
+
+function message(seq, text) {
+  return { type: 'user/message', time: seq + 2, seq, surfaceOp: 'append',
+    data: { id: `u${seq}`, source: { kind: 'user' }, role: 'user', content: [{ type: 'text', text }] } };
+}
+
+function line(row) {
+  return Buffer.from(JSON.stringify(row) + '\n');
+}
 
 async function fixture(t) {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'sa-dsh-selection-'));
@@ -24,10 +34,9 @@ async function fixture(t) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const rows = [
       { type: 'session', id, cwd, version: 4, createdAt: 1, isSeeded: false, delegationDepth: 0 },
-      { type: 'user/message', time: 2, seq: 0, surfaceOp: 'append',
-        data: { id: 'u', source: { kind: 'user' }, role: 'user', content: [{ type: 'text', text: body }] } },
+      message(0, body),
     ];
-    const buffers = rows.map(row => Buffer.from(JSON.stringify(row) + '\n'));
+    const buffers = rows.map(line);
     fs.writeFileSync(file, Buffer.concat(compressed ? buffers.map(buf => zstdCompressSync(buf)) : buffers));
     return file;
   }
@@ -48,8 +57,62 @@ async function verifyHealthy(index) {
   for (const layer of ['main', 'raw']) {
     const result = await deepSeekAdapter.query.filterSessions(index, { layer, q: 'unselected' });
     assert.equal(result.matchingEventTotal, 0);
+    const healthy = await deepSeekAdapter.query.filterSessions(index, { layer, q: 'independent' });
+    assert.equal(healthy.matchingEventTotal, 1);
   }
 }
+
+async function verifyLive(index, file, expected) {
+  assert.deepEqual(index.sourceDiagnostics.counts, {});
+  assert.equal(index.totals.indexedFileCount, 2);
+  const indexed = index.sessions.find(s => s.sourceSessionId === 'live');
+  assert.ok(indexed);
+  assert.equal(indexed.bytes, fs.statSync(file).size);
+  const session = await materializeSessionForIndex(index, indexed);
+  assert.deepEqual(session.logicalEvents.map(event => event.preview), expected);
+  for (const layer of ['main', 'raw']) {
+    const result = await deepSeekAdapter.query.filterSessions(index, { layer, q: expected.at(-1) });
+    assert.equal(result.matchingEventTotal, 1);
+    assert.equal(result.sessions[0].id, indexed.id);
+  }
+}
+
+test('DeepSeek indexes a complete Zstd frame appended after header selection', async t => {
+  const f = await fixture(t);
+  const file = f.write('target', 'live', 'selected', { compressed: true });
+  const index = await f.build(({ phase, sessionId }) => {
+    if (phase === 'parsing' && sessionId === 'live') {
+      fs.appendFileSync(file, zstdCompressSync(line(message(1, 'new frame'))));
+    }
+  });
+  await verifyLive(index, file, ['selected', 'new frame']);
+});
+
+test('DeepSeek indexes the latest stable rows after repeated appends to a 12 MiB log', async t => {
+  const f = await fixture(t);
+  const file = f.write('target', 'live', 'selected');
+  const large = message(1, 'attachment');
+  large.data.content.push({ type: 'image', data: 'A'.repeat(12 * 1024 * 1024) });
+  fs.appendFileSync(file, line(large));
+  // Append after two real reads but before their closing stats, without racing the retry clock.
+  const readFile = fsp.readFile;
+  let reads = 0;
+  t.mock.method(performance, 'now', () => 0);
+  t.mock.method(fsp, 'readFile', async (target, options) => {
+    const bytes = await readFile(target, options);
+    if (target !== file) return bytes;
+    reads += 1;
+    if (reads <= 2) fs.appendFileSync(file, line(message(2 + reads, `retry ${reads}`)));
+    return bytes;
+  });
+  const index = await f.build(({ phase, sessionId }) => {
+    if (phase === 'parsing' && sessionId === 'live') {
+      fs.appendFileSync(file, line(message(2, 'after selection')));
+    }
+  });
+  assert.equal(reads, 3);
+  await verifyLive(index, file, ['selected', 'attachment', 'after selection', 'retry 1', 'retry 2']);
+});
 
 for (const change of ['project', 'identity', 'same-header', 'successor', 'directory', 'loop', 'symlink']) {
   test(`DeepSeek revalidates the selected artifact before indexing a changed ${change}`, async t => {
@@ -107,16 +170,36 @@ for (const code of ['EISDIR', 'ELOOP']) {
   });
 }
 
-test('DeepSeek isolates all same-project claims to one Session ID before adding query shards', async t => {
+for (const [body, suffix] of [
+  ['valid body', ''],
+  ['malformed committed row', '{unselected\n'],
+  ['sequence gap', line(message(2, 'unselected gap'))],
+]) {
+  test(`DeepSeek isolates both same-project Session ID claims when one has a ${body}`, async t => {
+    const f = await fixture(t);
+    const first = f.write('a', 'duplicate', 'unselected first');
+    if (suffix) fs.appendFileSync(first, suffix);
+    const second = f.write('b', 'duplicate', 'unselected second', { compressed: true });
+    f.write('elsewhere', 'good', 'unselected other project', { cwd: f.other });
+    const index = await f.build();
+    await verifyHealthy(index);
+    assert.deepEqual(index.sourceDiagnostics.counts, { DEEPSEEK_SESSION_ID_AMBIGUOUS: 2 });
+    assert.deepEqual(index.sourceDiagnostics.samples.map(sample => sample.path).sort(), [first, second].sort());
+    assert.equal(index.totals.indexedFileCount, 1);
+    assert.equal(index.totals.skippedFileCount, 3);
+    assert.equal(index.totals.candidateFileCount, 3);
+    assert.equal(JSON.stringify(index.sourceDiagnostics).includes('unselected'), false);
+  });
+}
+
+test('DeepSeek isolates a bad header claiming a valid ID and a corrupt body with a different ID', async t => {
   const f = await fixture(t);
-  f.write('a', 'duplicate', 'unselected first');
-  f.write('b', 'duplicate', 'unselected second', { compressed: true });
-  f.write('elsewhere', 'good', 'unselected other project', { cwd: f.other });
+  f.write('bad-header', 'good', 'unselected header', { cwd: 'relative' });
+  const file = f.write('bad-body', 'other-id', 'unselected body');
+  fs.appendFileSync(file, '{unselected\n');
   const index = await f.build();
   await verifyHealthy(index);
-  assert.deepEqual(index.sourceDiagnostics.counts, { DEEPSEEK_SESSION_ID_AMBIGUOUS: 2 });
-  assert.equal(index.totals.indexedFileCount, 1);
-  assert.equal(index.totals.skippedFileCount, 3);
-  assert.equal(index.totals.candidateFileCount, 3);
-  assert.equal(JSON.stringify(index.sourceDiagnostics).includes('unselected'), false);
+  assert.deepEqual(index.sourceDiagnostics.counts, { DEEPSEEK_STORAGE_INVALID: 2 });
+  assert.equal(index.totals.candidateFileCount, 2);
+  assert.equal(index.totals.skippedFileCount, 2);
 });

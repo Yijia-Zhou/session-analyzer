@@ -11,6 +11,7 @@ const {
 const {
   CANONICAL_SCHEMA_VERSION,
   CLAUDE_SOURCE_KIND,
+  blockSearchText,
   blockText,
   claudeBashEditDiff,
   claudeRawRef,
@@ -691,10 +692,16 @@ function logicalDetailSections(event, raws, locale) {
   if (event.kind === 'compaction') return compactionDetailSections(raws);
   if (event.kind === 'goal') return lifecycleDetailSections(event, locale);
   if (['error', 'warning', 'abort'].includes(event.kind)) {
+    const raw = raws[0];
+    // A deep API error's search text can include leaves omitted from Detail.
+    const text = raw?.isApiErrorMessage && raw._depthLimited
+      ? [...raw.contentBlocks.map(blockSearchText), raw.parsed.error, raw.parsed.apiErrorStatus,
+        event.provenance?.attributionSkill].filter(Boolean).join('\n')
+      : event.searchText;
     return {
       timelineSections: [noticeSection(
         eventTitle(event, locale),
-        event.searchText || event.preview,
+        text || event.preview,
         event.kind === 'error' ? 'error' : 'warning',
         'result',
       )].filter(Boolean),
