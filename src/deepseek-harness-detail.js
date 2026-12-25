@@ -360,14 +360,33 @@ function detailForUserMessage(event, session, parsedByOrdinal, locale) {
   return appendInboxProvenanceDetail(detail, event, session);
 }
 
-function detailForAssistantMessage(event, session, parsedByOrdinal) {
-  const detail = commonDetail(event, i18n.DEFAULT_LOCALE);
-  const sourceEvent = parsedEventsForRawIds(session, parsedByOrdinal, [event.rawRefs?.[0]?.rawId])[0];
-  const content = event.subtype === 'partial_assistant_stream'
-    ? event.searchText || event.preview
-    : visibleTextFromContent(sourceEvent?.data?.message?.content || []);
-  const section = sectionMarkdown(content || event.preview || event.searchText || '', 'content', '');
-  if (section) detail.timelineSections.push(section);
+// The partial event indexes both channels together. Read them separately from
+// the same physical rows without expanding a packed row into per-delta events.
+function partialAssistantText(event, parsedByOrdinal) {
+  const visible = [];
+  const reasoning = [];
+  for (const ref of event.rawRefs) {
+    const record = parsedByOrdinal.get(ref.sourceLocator.recordOrdinal);
+    const packed = storage.decodePackedStorageRecordFacts(record);
+    const chunk = record?.data?.chunk;
+    const kind = packed?.chunkKind ?? chunk?.type;
+    const runs = kind === 'text-delta' ? visible : kind === 'reasoning-delta' ? reasoning : null;
+    if (!runs) continue;
+    if (packed) runs.push(packed.members.join(''));
+    else if (typeof chunk.text === 'string') runs.push(chunk.text);
+  }
+  const text = runs => sanitizeLogicalDetailValue(runs.join(''), { marker: '[data URL omitted]' });
+  return { visible: text(visible), reasoning: text(reasoning) };
+}
+
+function detailForAssistantMessage(event, session, parsedByOrdinal, locale) {
+  const detail = commonDetail(event, locale);
+  const partial = event.subtype === 'partial_assistant_stream' ? partialAssistantText(event, parsedByOrdinal) : null;
+  const sourceEvent = partial ? null : parsedEventsForRawIds(session, parsedByOrdinal, [event.rawRefs[0].rawId])[0];
+  const content = partial ? partial.visible : visibleTextFromContent(sourceEvent?.data?.message?.content);
+  detail.timelineSections.push(content.trim()
+    ? sectionMarkdown(content, 'content')
+    : sectionNotice(i18n.sectionTitle('No visible assistant reply was recorded.', locale), 'context'));
 
   const entries = [];
   if (sourceEvent?.data?.message?.id) {
@@ -410,7 +429,10 @@ function detailForAssistantMessage(event, session, parsedByOrdinal) {
       })),
     });
   }
-  if (event.subtype === 'partial_assistant_stream') {
+  if (partial) {
+    if (partial.reasoning.trim()) {
+      detail.inspectorSections.push(sectionMarkdown(partial.reasoning, 'context', i18n.eventKindLabel('reasoning', locale)));
+    }
     detail.inspectorSections.push(sectionNotice(
       'Reconstructed from packed assistant stream rows because no finalized assistant/message exists. '
       + 'No finalized source message is manufactured; open the Raw records for exact physical evidence.',
@@ -1738,7 +1760,7 @@ function detailForProtocolEvent(event, session, parsedByOrdinal, locale) {
 
 function buildLogicalDetail(event, session, parsedByOrdinal, locale = i18n.DEFAULT_LOCALE) {
   if (event.kind === 'user_message') return detailForUserMessage(event, session, parsedByOrdinal, locale);
-  if (event.kind === 'assistant_message') return detailForAssistantMessage(event, session, parsedByOrdinal);
+  if (event.kind === 'assistant_message') return detailForAssistantMessage(event, session, parsedByOrdinal, locale);
   if (event.kind === 'reasoning') return detailForReasoning(event, session, parsedByOrdinal);
   if (event.kind === 'compaction') return detailForCompaction(event, session, parsedByOrdinal);
   if (event.kind === 'code_mode_operation') {

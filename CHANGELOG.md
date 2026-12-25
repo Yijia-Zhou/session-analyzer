@@ -4,6 +4,8 @@
 
 ### English
 
+- DeepSeek Harness now keeps reasoning and tool previews out of assistant reply bodies, including interrupted streams. Search again to refresh stale references to affected sessions.
+
 - Keep empty and whitespace-only reasoning out of Main, its counts and History message bodies. Expanding an empty Claude Code block no longer shows the adjacent answer or skill name. Search again to refresh older OpenCode references or stale references to sessions whose event layers changed.
 
 - Show Claude Code questions with their choices and recorded answers, preserve additional result text, label stopped background commands, leave unknown tool durations blank, clean up multi-block text output, and deduplicate file-history paths when the recorded directory confirms the same file.
@@ -35,6 +37,8 @@
 - Skip browser CI for narrowly classified documentation-only pull requests while retaining Node and package checks; execute publish-workflow release checks once through the guarded directory dry-run.
 
 ### 中文
+
+- DeepSeek Harness 的助手回复正文不再混入推理和工具预览，中断流也按此规则处理。受影响会话的旧引用若失效，请重新搜索。
 
 - 空推理和纯空白推理不再进入主时间线、推理计数或 History 消息正文。展开 Claude Code 空推理块时不再误显相邻回答或技能名。旧版 OpenCode 引用和因事件分层变化而失效的会话引用可通过重新搜索获取。
 

@@ -8,6 +8,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { zstdCompressSync } = require('node:zlib');
 const { createServer } = require('../server');
+const { createHistoryService } = require('./helpers/full-history-service');
+const { historyMessageSource, historyReadTextParts } = require('../src/history-presentation');
 const {
   buildDeepSeekIndex,
   deepSeekAdapter,
@@ -144,6 +146,44 @@ test('normal current-writer zstd fixture indexes strictly and materializes with 
   assert.equal(JSON.parse(readback.raw).seq, 96);
 });
 
+for (const dshHome of [FIXTURE_ROOT, UNCOMPRESSED_ROOT]) {
+  test(`DeepSeek tool request retains reasoning without inventing a reply (${dshHome === FIXTURE_ROOT ? 'Zstd' : 'JSONL'})`, async t => {
+    const history = await createHistoryService({ repo: NORMAL_REPO, source: 'deepseek-harness', dshHome });
+    t.after(() => history.close());
+    const { items } = await history.execute('search', { layer: 'main' });
+    const refs = ['reasoning:95', 'assistant_message:95'].map(suffix =>
+      items.find(item => item.eventId.endsWith(':logical:' + suffix)).ref);
+    for (const format of [{ textFormat: 'text' }, {}]) {
+      const { items: [thought, reply] } = await history.execute('read', { refs, parts: ['message'], ...format });
+      assert.ok(thought.rawRefs.length);
+      assert.deepEqual(reply.rawRefs, thought.rawRefs);
+      assert.ok(thought.parts[0].text.trim());
+      assert.deepEqual(reply.parts[0], { part: 'message', available: false });
+    }
+  });
+}
+
+test('DeepSeek partial streams keep reasoning searchable and separate from visible deltas', async t => {
+  const data = { turn: 1, step: 1 };
+  const fixture = await makeSyntheticDeepSeekFixture(t, 'partial-mixed', [
+    { type: 'step/start', seq: 0, time: 1, data },
+    { type: 'reasoning-chunks', seq0: 1, time0: 2, data: { ...data, index: 0, texts: ['HIDDEN_', 'THOUGHT'], dt: [1] } },
+    { type: 'assistant/chunk', seq: 3, time: 4, data: { ...data, chunk: { type: 'text-delta', index: 1, text: 'Shown ' } } },
+    { type: 'text-chunks', seq0: 4, time0: 5, data: { ...data, index: 1, texts: ['reply'], dt: [] } },
+    { type: 'tool-call-chunks', seq0: 5, time0: 6, data: { ...data, index: 2, id: 'c1', args: ['TOOL_FRAGMENT'], dt: [] } },
+  ]);
+  const index = await buildFor(fixture.repoRoot, fixture.sourceHome);
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  const event = session.logicalEvents.find(e => e.subtype === 'partial_assistant_stream');
+  assert.match(event.searchText, /HIDDEN_THOUGHT/);
+  assert.equal(event.rawRefs.length, 4);
+  const detail = await buildEventDetailForSession(index, session, event.id, 'main');
+  assert.equal(historyMessageSource(event, detail), 'Shown reply');
+  assert.deepEqual(historyReadTextParts(event, detail), [{ part: 'message', text: 'Shown reply' }]);
+  assert.ok(detail.inspectorSections.some(s => s.purpose === 'context' && s.title === 'Reasoning' && s.html?.includes('HIDDEN_THOUGHT')));
+  assert.doesNotMatch(JSON.stringify(detail.inspectorSections), /TOOL_FRAGMENT/);
+});
+
 test('packed chunk rows stay one Raw Record per physical row and partial output reconstructs lazily', async () => {
   const index = await buildFor(INTERRUPT_REPO);
   const indexed = index.sessions.find((session) => session.sourceSessionId === ABORT_SOURCE_SESSION);
@@ -235,6 +275,10 @@ test('indexing/materialization keep large packed rows structural and never invok
     const partial = materialized.logicalEvents.find((event) => event.subtype === 'partial_assistant_stream');
     assert.ok(partial);
     assert.equal(partial.searchText.length, memberCount);
+    assert.doesNotMatch(partial.preview, /xxx/);
+    const detail = await buildEventDetailForSession(index, materialized, partial.id, 'main');
+    assert.deepEqual(historyReadTextParts(partial, detail), []);
+    assert.equal(expansionCalls, 0);
   } finally {
     storage.decodeStorageRecord = originalDecoder;
   }
