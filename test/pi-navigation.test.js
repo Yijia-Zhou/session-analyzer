@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { buildPiIndex, parsePiSessionArtifact } = require('../src/pi');
+const { buildPiIndex, parsePiSessionArtifact, readPiRawRecord } = require('../src/pi');
 const { readPiNavigation, createPiEntryReference, resolvePiEntryReference } = require('../src/pi-navigation');
 const { disposeProjectQueryStore } = require('../src/project-query-store');
 const { createHistoryService } = require('./helpers/full-history-service');
@@ -134,11 +134,13 @@ test('native overview resolves whole-artifact names and labels, including clears
   const f = await fixture(t, [user('root', null, 'Original question'), assistant('left', 'root', 'Left answer'),
     { type: 'session_info', id: 'name', parentId: 'left', name: 'Useful project name' },
     assistant('right', 'root', 'Right answer'),
-    { type: 'label', id: 'mark', parentId: 'right', targetId: 'left', label: 'Investigate later' },
+    { type: 'session_info', id: 'rename', parentId: 'right', name: 'Current project name' },
+    { type: 'label', id: 'mark', parentId: 'rename', targetId: 'left', label: 'Investigate later' },
     { type: 'label', id: 'mark2', parentId: 'mark', targetId: 'root', label: 'Question' }]);
   const left = f.index.sessions.find((candidate) => candidate.sourceDerivedId === 'name');
   const overview = await readPiNavigation(f.index, left);
-  assert.equal(overview.name, 'Useful project name');
+  assert.equal(overview.name, 'Current project name');
+  assert.equal(overview.branches[0].title, 'Useful project name');
   assert.equal(overview.totalLabels, 2);
   assert.equal(overview.branches.find((branch) => branch.leafId === 'mark2').tip, 'Right answer');
   assert.equal(overview.summaryTarget.layer, 'protocol');
@@ -152,6 +154,35 @@ test('native overview resolves whole-artifact names and labels, including clears
   assert.deepEqual(cleared.labels, []);
   assert.match(next.sessions.find((session) => session.sourceDerivedId === 'name').title, /Useful project name/, 'historical branch title does not mutate into global metadata');
 });
+
+for (const [operation, name, label] of [['change', 'Loose name', 'Loose label'], ['clear', '', '']]) {
+  test(`entries without usable IDs cannot ${operation} the native overview name or labels`, async (t) => {
+    const loose = [undefined, '', 7].flatMap((id) => [
+      { type: 'session_info', id, parentId: 'mark', name },
+      { type: 'label', id, parentId: 'mark', targetId: 'name', label },
+    ]);
+    const f = await fixture(t, [
+      { type: 'session_info', id: 'name', parentId: null, name: 'Recorded name' },
+      { type: 'label', id: 'mark', parentId: 'name', targetId: 'name', label: 'Recorded label' },
+      ...loose,
+    ]);
+    const [stored] = f.index.sessions;
+    const overview = await readPiNavigation(f.index, stored);
+    assert.match(stored.title, /Recorded name/);
+    assert.equal(overview.branches[0].title, 'Recorded name');
+    assert.equal(overview.name, 'Recorded name');
+    assert.deepEqual(overview.labels.map((item) => item.label), ['Recorded label']);
+
+    const [session] = await parsePiSessionArtifact(f.file, stored.sourceFile);
+    for (const [i, row] of loose.entries()) {
+      const raw = session.rawEvents[i + 3];
+      const event = session.logicalEvents.find((candidate) => candidate.source.line === raw.line);
+      assert.equal(event.layer, 'protocol');
+      assert.equal(event.rawRefs[0].rawId, raw.rawId);
+      assert.equal((await readPiRawRecord(f.index, session, raw)).raw, JSON.stringify(row));
+    }
+  });
+}
 
 test('bookmark identity refuses changed entries, moved artifacts, other roots, ambiguous IDs and malformed refs', async (t) => {
   const entries = [user('question', null, 'Exact original evidence')];

@@ -496,6 +496,7 @@ const claudeAdapter = {
       });
     },
     materializeSession: claude.materializeClaudeSession,
+    mapRawRecords: claude.mapClaudeRawRecords,
     validateMaterializationDescriptor: claude.validateClaudeMaterializationDescriptor,
     validateMaterializedPrivateState: claude.validateClaudeMaterializedPrivateState,
     materializationContextFields: ['sourceRoot'],
@@ -1318,6 +1319,12 @@ async function readIndexedRawRecord(index, session, rawId, options = {}) {
 async function readIndexedRawRecordOwned(index, session, rawId, options = {}) {
   const raw = session?.rawEvents?.find((candidate) => candidate.rawId === rawId);
   if (!raw) return null;
+  const adapter = rawRecordAdapter(index, session);
+  validateCanonicalRawEventShape(raw, adapter.kind);
+  return adapter.readRawRecord(index, session, raw, options);
+}
+
+function rawRecordAdapter(index, session) {
   const indexKind = requireExplicitSourceKind(index?.sourceKind, 'index');
   const adapter = adapterForSession(session);
   if (adapter.kind !== indexKind) {
@@ -1325,8 +1332,22 @@ async function readIndexedRawRecordOwned(index, session, rawId, options = {}) {
     error.code = 'SOURCE_OWNERSHIP_MISMATCH';
     throw error;
   }
-  validateCanonicalRawEventShape(raw, indexKind);
-  return adapter.readRawRecord(index, session, raw, options);
+  return adapter;
+}
+
+// Callers select canonical events from one materialized Session. Preserve
+// source ownership and validate each distinct record before the shared read.
+async function mapIndexedRawRecords(index, session, raws, project, options = {}) {
+  return withIndexResources(index, () => {
+    const adapter = rawRecordAdapter(index, session);
+    const selected = new Set(raws);
+    const owned = session.rawEvents.filter(raw => selected.has(raw));
+    if (owned.length !== selected.size) {
+      throw Object.assign(new Error('Raw selection does not belong to this Session'), { code: 'SOURCE_OWNERSHIP_MISMATCH' });
+    }
+    for (const raw of owned) validateCanonicalRawEventShape(raw, adapter.kind);
+    return adapter.mapRawRecords(index, session, owned, project, options);
+  });
 }
 
 function resolveLegacyRawOwnerForIndex(index, file, line) {
@@ -1424,6 +1445,7 @@ module.exports = {
   queryForIndex,
   readImagePreviewForSession,
   readIndexedRawRecord,
+  mapIndexedRawRecords,
   readLegacyRawLineForSession,
   legacyRawLookupCapabilityForIndex,
   legacyRawLookupDiagnosticForIndex,

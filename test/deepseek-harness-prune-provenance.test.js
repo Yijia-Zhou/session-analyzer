@@ -9,6 +9,7 @@ const path = require('node:path');
 const {
   buildDeepSeekIndex,
   deepSeekAdapter,
+  readDeepSeekRawRecord,
 } = require('../src/deepseek-harness');
 const {
   buildEventDetailForSession,
@@ -333,10 +334,24 @@ test('malformed or ambiguous prune evidence stays generic Protocol/Raw without p
       const fixture = await makeSyntheticFixture(subtest, candidate.name, candidate.rows);
       const { index, indexed, materialized } = await buildFor(fixture.repoRoot, fixture.sourceHome);
       const { operation, prune, replacement } = relatedEvents(materialized);
-      assert.ok(operation);
+      const main = materialized.logicalEvents.filter(event => event.layer === 'main');
+      if (candidate.name === 'duplicate-call-id') {
+        // The source reference alone cannot settle a duplicated open call ID.
+        assert.equal(operation, undefined);
+        assert.deepEqual(main.map(event => [event.toolName, event.status, rawSeqs(event)]),
+          [['read', 'incomplete', [2]], ['read', 'incomplete', [3]]]);
+        const original = materialized.logicalEvents.find(event => rawSeqs(event)[0] === 4);
+        assert.equal(original.layer, 'protocol');
+        assert.equal(original.subtype, 'tool/result');
+        assert.deepEqual(rawSeqs(original), [4]);
+        const raw = materialized.rawEvents.find(row => row.rawId === original.rawRefs[0].rawId);
+        assert.deepEqual(JSON.parse((await readDeepSeekRawRecord(index, materialized, raw)).raw), duplicateCallIdRows[4]);
+      } else {
+        assert.ok(operation);
+        assert.equal(main.length, 1);
+      }
       assert.ok(prune);
       assert.ok(replacement);
-      assert.equal(materialized.logicalEvents.filter(event => event.layer === 'main').length, 1);
       assertNoPruneRelation(materialized);
       assert.equal(prune.layer, 'protocol');
       assert.equal(replacement.layer, 'protocol');

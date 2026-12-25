@@ -9,6 +9,7 @@ const { piImagePreviewSection, sanitizePiImageRecord } = require('./pi-images');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { sanitizeLogicalDetailValue, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
 const { nestedCallSections } = require('./pi-nested-calls');
+const { DEFAULT_SANITIZER_LIMITS } = require('./shared/logical-detail-contract');
 const { piRawRef, sanitizePiValue: safe } = require('./pi-logical');
 const markdown = createTranscriptMarkdownRenderer();
 // Budget each presentation section before the shared contract validates it.
@@ -38,14 +39,30 @@ function bashOutputSaveError(message) {
   return typeof message.fullOutputError === 'string' ? message.fullOutputError : '';
 }
 
-function content(text, purpose = 'content') {
-  const source = String(text || '');
-  return withMarkdownSource({ type: 'markdown', purpose, html: markdown.render(source.slice(0, 100_000)) }, source);
+function appendText(detail, text, purpose = 'content', language) {
+  const limit = DEFAULT_SANITIZER_LIMITS.maxStringChars;
+  const clipped = text.length > limit;
+  const end = clipped && /[\uD800-\uDBFF]/.test(text[limit - 1]) ? limit - 1 : limit;
+  const shown = text.slice(0, end);
+  // Let the shared Detail budget retain its existing terminal omission marker.
+  if (purpose === 'result') detail.timelineSections.push({ type: 'terminal', purpose, text });
+  else if (purpose === 'request') detail.timelineSections.push({ type: 'code', purpose, language, code: shown });
+  else {
+    const html = markdown.render(shown);
+    // HTML escaping and tags can exceed the shared string budget even when
+    // the source fits. Show the text intact instead of slicing through markup.
+    detail.timelineSections.push(html.length <= limit ? withMarkdownSource({ type: 'markdown', purpose, html }, text)
+      : { type: 'code', purpose, language: 'text', code: shown });
+  }
+  if (clipped) detail.timelineSections.push(notice(
+    `The viewer clipped this text at its ${limit.toLocaleString('en-US')}-character limit. Open Raw to inspect the original record.`, purpose));
+  return clipped;
 }
 
 function residualFields(raw, event) {
   const record = raw.parsed;
   if (!record || typeof record !== 'object' || Array.isArray(record)) return null;
+  if (!raw.entryId) return record;
   const { type, id, parentId, timestamp, ...rest } = record;
   const remove = (...keys) => { for (const key of keys) delete rest[key]; };
   if (type === 'session') remove('version', 'cwd', 'parentSession');
@@ -124,13 +141,15 @@ async function buildPiEventDetail(index, session, eventId, layer = 'main', optio
   if (['command', 'other_tool_call', 'patch'].includes(event.kind)) {
     const native = nativeToolReadingSections(facts, facts.pairing === 'exact_id_ancestor'
       ? raws.filter((raw) => raw.role === 'toolResult').map((raw) => raw.parsed.message) : []);
-    if (facts.command) detail.timelineSections.push({ type: 'code', purpose: 'request', language: facts.commandLanguage || 'bash', code: facts.command });
+    let requestClipped = false;
+    let outputClipped = false;
+    if (facts.command) requestClipped = appendText(detail, facts.command, 'request', facts.commandLanguage || 'bash');
     else if (!native.timelineSections.length) detail.timelineSections.push({ type: 'json', purpose: 'request', value: facts.arguments ?? {} });
     detail.timelineSections.push(...native.timelineSections);
     detail.inspectorSections.push(...native.inspectorSections);
     if (facts.patch) detail.timelineSections.push(...nativePatchSections(facts.patch));
     if (facts.nativeActivity === 'edit' && !facts.patch) detail.inspectorSections.push(notice('Requested replacements are recorded; no successful valid unified patch confirms the file changes.'));
-    if (facts.output) detail.timelineSections.push({ type: 'terminal', purpose: 'result', text: facts.output });
+    if (facts.output) outputClipped = appendText(detail, facts.output, 'result');
     else detail.timelineSections.push(notice(event.status === 'incomplete' ? 'No unique completed result is recorded for this call.' : 'No textual output was recorded.', 'result'));
     if (facts.arguments !== undefined) detail.inspectorSections.push({ type: 'json', purpose: 'request', title: 'Recorded arguments', value: facts.arguments });
     if (facts.argumentsError) detail.inspectorSections.push(notice(facts.argumentsError));
@@ -147,19 +166,20 @@ async function buildPiEventDetail(index, session, eventId, layer = 'main', optio
       if (saveError) detail.timelineSections.unshift({
         type: 'notice', purpose: 'result', level: 'warning', text: 'Output is truncated. Pi could not save the full output.',
       });
-      context.push(['Cancelled', facts.cancelled], ['Truncated', facts.truncated], ['Excluded from model context', facts.excludeFromContext],
+      context.push(['Cancelled', facts.cancelled], ['Truncated by source', facts.truncated ?? 'unknown'],
+        ['Clipped by viewer', requestClipped || outputClipped], ['Excluded from model context', facts.excludeFromContext],
         ['Full output path (reference only)', facts.fullOutputPath], ['Full output save error', saveError]);
     }
     if (event.outputStats.exitCode != null) context.push(['Exit code', event.outputStats.exitCode]);
     if (event.outputStats.durationMs) context.push(['Duration (ms)', event.outputStats.durationMs]);
   } else if (['user_message', 'assistant_message', 'reasoning', 'compaction', 'abort', 'error'].includes(event.kind)) {
-    detail.timelineSections.push(content(facts.text || event.preview));
+    appendText(detail, facts.text || event.preview);
     if (event.kind === 'compaction') {
       context.push(['First kept entry id', facts.firstKeptEntryId], ['Tokens before compaction', facts.tokensBefore], ['Extension generated', facts.fromHook]);
       detail.inspectorSections.push(notice('This is the recorded compaction summary. Earlier transcript entries remain visible as historical evidence.'));
     }
   } else {
-    detail.timelineSections.push(content(facts.text || event.preview));
+    appendText(detail, facts.text || event.preview);
     if (event.subtype === 'pi_branch') context.push(['Last persisted entry', facts.resumedLeafId], ['Branch count', facts.branchCount],
       ['Session format version', raws[0]?.parsed?.version], ['Recorded working directory', raws[0]?.parsed?.cwd],
       ['Parent session path (provenance only)', facts.parentSession]);
@@ -171,7 +191,7 @@ async function buildPiEventDetail(index, session, eventId, layer = 'main', optio
 
     if (event.subtype === 'pi_custom_message') context.push(['Custom message type', facts.customType], ['Display requested by source', facts.display]);
   }
-  const branchRows = session.rawEvents;
+  const branchRows = session.rawEvents.filter((raw) => raw.entryId);
   const validBranch = !session.logicalEvents.find((candidate) => candidate.subtype === 'pi_branch')?.pi?.invalidTree;
   const configuration = validBranch ? recordedConfiguration(branchRows).get(raws[0]?.line) : null;
   for (const raw of validBranch ? raws : []) {

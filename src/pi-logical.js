@@ -8,16 +8,32 @@ const { projectSearchJson } = require('./search-json');
 const { nativeTool } = require('./pi-native-tools');
 const { sanitizePiImageRecord } = require('./pi-images');
 const SOURCE_KIND = 'pi';
+const string = (value) => typeof value === 'string' ? value : '';
 const searchPolicy = {
   opaqueTypes: new Set(['image', 'audio', 'image_url', 'input_image', 'output_image']),
   excludedKeys: new Set(['signature', 'thoughtSignature', 'thinkingSignature', 'textSignature', 'encrypted_content', 'base64']),
+  // A resource carries its URI beside the blob. Keep ordinary fields named blob.
+  omitEntry: (key, parent) => (key === 'data' && string(parent.type).toLowerCase() === 'base64')
+    || (key === 'blob' && typeof parent.blob === 'string' && string(parent.uri).length > 0),
   redactString: redactEmbeddedDataUrls,
 };
-const string = (value) => typeof value === 'string' ? value : '';
 // Search projects the original JSON iteratively. Cached display evidence has a
 // depth limit so extension data cannot exhaust the recursive sanitizer's stack.
 const safe = (value) => sanitizeLogicalDetailValue(value, { maxDepth: 32 });
 const search = (value) => projectSearchJson(value, searchPolicy);
+// Native text should match what was written, including literal quotes and
+// line breaks. Keep all other fields in the existing structured projection.
+function searchWithText(value, keys) {
+  if (searchPolicy.opaqueTypes.has(value.type)) return search(value);
+  const rest = { ...value };
+  const text = [];
+  for (const key of keys) {
+    if (typeof rest[key] !== 'string') continue;
+    text.push(`${key}: ${safe(rest[key])}`);
+    delete rest[key];
+  }
+  return [search(rest), ...text].join('\n');
+}
 const preview = (value) => redactEmbeddedDataUrls(string(value)).trim().slice(0, 240);
 // Encode UTF-16 code units so separators and even malformed surrogate strings
 // cannot alias another source identity. Ordinary UUID/entry ids stay readable.
@@ -31,6 +47,7 @@ function iso(value) {
 }
 function lastRecordedTimestamp(rows, fallback) {
   for (let i = rows.length - 1; i >= 0; i--) {
+    if (!string(rows[i].parsed?.id)) continue;
     const timestamp = iso(rows[i].parsed?.timestamp);
     if (timestamp) return timestamp;
   }
@@ -127,7 +144,7 @@ function summarize(session) {
   return session;
 }
 
-function makeSession(document, sourceFile, leafId, selectedRows, invalidTree) {
+function makeSession(document, sourceFile, leafId, selectedRows, invalidTree, fallbackRows = []) {
   const header = document.header;
   const branchName = leafId || 'empty';
   const session = {
@@ -143,8 +160,8 @@ function makeSession(document, sourceFile, leafId, selectedRows, invalidTree) {
     summary: { topTools: [], failedCommandCount: 0, patchedFiles: [], protocolCount: 0 },
     rawEvents: [], logicalEvents: [], analysis: null, presentationIndexes: createEmptyMaterializedPresentationIndexes(),
   };
-  const rows = [document.rows[0], ...selectedRows].sort((a, b) => a.line - b.line);
-  session.rawEvents = rows.map((row) => makeRaw(row, session));
+  const rows = fallbackRows.length ? [...selectedRows, ...fallbackRows].sort((a, b) => a.line - b.line) : selectedRows;
+  session.rawEvents = [document.rows[0], ...rows].map((row) => makeRaw(row, session));
   const byLine = new Map(session.rawEvents.map((raw) => [raw.line, raw]));
   const headerRaw = session.rawEvents[0];
   const branchNotice = invalidTree ? 'Invalid pi entry tree: records are shown as Protocol evidence without inferred conversation order.'
@@ -166,13 +183,13 @@ function makeSession(document, sourceFile, leafId, selectedRows, invalidTree) {
   }
   const consumedResults = new Set();
   let turnId = '';
-  for (const row of selectedRows) {
+  for (const row of rows) {
     const raw = byLine.get(row.line); const entry = row.parsed; const message = entry?.message;
-    if (entry?.type === 'message' && message?.role === 'user') turnId = string(entry.id);
-    raw.turnId = turnId;
     if (invalidTree || !entry || typeof entry !== 'object' || !string(entry.id)) {
       session.logicalEvents.push(protocol(session, raw, invalidTree ? 'pi_invalid_tree' : raw.payloadType)); continue;
     }
+    if (entry.type === 'message' && message?.role === 'user') turnId = entry.id;
+    raw.turnId = turnId;
     if (entry.type === 'message' && ['assistant', 'user'].includes(message?.role)) {
       let projected = false;
       for (const [blockIndex, block] of blocks(message.content).entries()) {
@@ -200,25 +217,26 @@ function makeSession(document, sourceFile, leafId, selectedRows, invalidTree) {
             && matchingResults[0].parsed.message.toolName === block.name ? matchingResults[0] : null;
           const result = resultRow?.parsed.message;
           if (resultRow) consumedResults.add(resultRow.line);
-          const name = string(block.name); const args = block.arguments;
-
+          const name = safe(string(block.name)); const args = block.arguments;
+          const argumentsError = safe(string(block.argumentsError));
           const output = safe(contentText(result?.content));
           const status = result ? (result.isError === true ? 'failed' : result.isError === false ? 'success' : 'incomplete')
             : block.argumentsError ? 'failed' : 'incomplete';
           const native = block.argumentsError ? null : nativeTool(name, args, result, status);
           const command = native?.command || '';
+          const argumentText = command ? searchWithText(args, ['command']) : search(args);
           const touchedFiles = native?.path ? [native.path] : [];
           const pairedRaw = resultRow ? byLine.get(resultRow.line) : null;
           const refs = pairedRaw ? [piRawRef(raw), piRawRef(pairedRaw)] : [piRawRef(raw)];
           session.logicalEvents.push(eventFor(session, raw, suffix, { kind: native?.patch ? 'patch' : native?.command !== undefined ? 'command' : 'other_tool_call',
-            toolName: name, label: native?.patch ? 'Patch applied' : '', preview: native?.preview || command || `${name} ${search(args)}`, status,
+            toolName: name, label: native?.patch ? 'Patch applied' : '', preview: native?.preview || command || `${name} ${argumentText}`, status,
             severity: status === 'failed' ? 'error' : 'normal', touchedFiles: safe(touchedFiles),
-            searchText: [name, search(args), string(block.argumentsError), output,
+            searchText: [name, argumentText, argumentsError, output,
               native?.patch ? search(result.details.patch) : '', result?.nestedCalls ? search(result.nestedCalls) : ''].join('\n'),
             rawRefs: refs, outputStats: { durationMs: Number.isFinite(result?.durationMs) && result.durationMs >= 0 ? result.durationMs : 0 },
             pi: { callId: string(block.id), blockIndex, arguments: safe(args ?? null), command: safe(command), output,
               nativeActivity: native?.activity || '', commandLanguage: native?.language || '', patch: safe(native?.patch ?? null),
-              argumentsError: safe(string(block.argumentsError)), pairing: result ? 'exact_id_ancestor' : 'missing_or_ambiguous_result',
+              argumentsError, pairing: result ? 'exact_id_ancestor' : 'missing_or_ambiguous_result',
               nestedCalls: safe(result?.nestedCalls ?? null) } }));
         } else {
           projected = true;
@@ -239,12 +257,14 @@ function makeSession(document, sourceFile, leafId, selectedRows, invalidTree) {
     } else if (entry.type === 'message' && message?.role === 'toolResult') {
       if (!consumedResults.has(row.line)) session.logicalEvents.push(protocol(session, raw, 'pi_unpaired_tool_result', 'Tool result without a unique ancestor call'));
     } else if (entry.type === 'message' && message?.role === 'bashExecution') {
-      const status = message.cancelled === true ? 'cancelled' : Number.isInteger(message.exitCode) ? (message.exitCode === 0 ? 'success' : 'failed') : 'incomplete';
+      const cancelled = message.cancelled === true;
+      const status = cancelled ? 'cancelled' : Number.isInteger(message.exitCode) ? (message.exitCode === 0 ? 'success' : 'failed') : 'incomplete';
       session.logicalEvents.push(eventFor(session, raw, 'bash', { kind: 'command', subtype: 'pi_bash_execution', toolName: 'bash',
-        status, severity: status === 'failed' ? 'error' : 'normal', preview: string(message.command), searchText: search(message),
+        status, severity: status === 'failed' ? 'error' : 'normal', preview: string(message.command),
+        searchText: searchWithText(message, ['command', 'output', 'fullOutputPath']),
         outputStats: { exitCode: Number.isInteger(message.exitCode) ? message.exitCode : null },
-        pi: { command: safe(string(message.command)), output: safe(string(message.output)), cancelled: message.cancelled === true,
-          truncated: message.truncated === true, excludeFromContext: message.excludeFromContext === true,
+        pi: { command: safe(string(message.command)), output: safe(string(message.output)), cancelled,
+          truncated: typeof message.truncated === 'boolean' ? message.truncated : null, excludeFromContext: message.excludeFromContext === true,
           fullOutputPath: safe(string(message.fullOutputPath)) } }));
     } else if (entry.type === 'message' && message?.role === 'system') {
       session.logicalEvents.push(protocol(session, raw, 'pi_system', 'Recorded system prompt and tool changes'));
@@ -256,10 +276,11 @@ function makeSession(document, sourceFile, leafId, selectedRows, invalidTree) {
       session.logicalEvents.push(protocol(session, raw, 'pi_usage', `Recorded usage: ${string(entry.kind) || 'unspecified category'}`));
     } else if (entry.type === 'compaction') {
       session.logicalEvents.push(eventFor(session, raw, 'compaction', { kind: 'compaction', preview: string(entry.summary),
-        searchText: raw.searchText, pi: { text: safe(string(entry.summary)), firstKeptEntryId: string(entry.firstKeptEntryId),
+        searchText: searchWithText(entry, ['summary']), pi: { text: safe(string(entry.summary)), firstKeptEntryId: string(entry.firstKeptEntryId),
           tokensBefore: entry.tokensBefore ?? null, fromHook: entry.fromHook === true } }));
     } else if (entry.type === 'branch_summary') {
       session.logicalEvents.push(protocol(session, raw, 'pi_branch_summary', string(entry.summary), {
+        searchText: searchWithText(entry, ['summary']),
         pi: { text: safe(string(entry.summary)), fromId: string(entry.fromId) } }));
     } else if (entry.type === 'context_edit') {
       const target = document.byId.get(entry.targetId);
@@ -275,7 +296,8 @@ function makeSession(document, sourceFile, leafId, selectedRows, invalidTree) {
         pi: { text: safe(contentText(custom.content)), customType: string(custom.customType), display: custom.display === true } }));
     } else session.logicalEvents.push(protocol(session, raw, `pi_${string(entry.type) || 'unknown'}`));
   }
-  const name = [...selectedRows].reverse().find((row) => row.parsed?.type === 'session_info' && typeof row.parsed.name === 'string')?.parsed.name;
+  const name = selectedRows.findLast((row) => row.parsed?.type === 'session_info'
+    && string(row.parsed.id) && typeof row.parsed.name === 'string')?.parsed.name;
   const firstUser = session.logicalEvents.find((event) => event.kind === 'user_message');
   session.title = safe(`[branch ${branchName}${branchName === document.resumedLeafId ? ' · latest' : ''}] ${name || firstUser?.preview || 'pi session'}`).slice(0, 240);
   return summarize(session);
@@ -286,14 +308,18 @@ function* iteratePiSessions(document, sourceFile, requestedLeafId) {
     if (!requestedLeafId || requestedLeafId === 'invalid-tree') yield makeSession(document, sourceFile, 'invalid-tree', document.entries, true);
     return;
   }
-  const loose = document.entries.filter((row) => !row.parsed || !string(row.parsed.id));
   const leaves = document.leaves.length ? document.leaves : [{ parsed: { id: 'empty' } }];
   for (const leaf of leaves) {
     if (requestedLeafId && leaf.parsed.id !== requestedLeafId) continue;
-    const selected = [];
-    for (let row = document.byId.get(leaf.parsed.id); row; row = document.byId.get(row.parsed.parentId)) selected.push(row);
-    selected.push(...loose); selected.sort((a, b) => a.line - b.line);
-    yield makeSession(document, sourceFile, leaf.parsed.id, selected, false);
+    const path = new Set();
+    for (let row = document.byId.get(leaf.parsed.id); row; row = document.byId.get(row.parsed.parentId)) path.add(row);
+    // A parent can narrow where to show loose evidence. It cannot make a
+    // row without its own identity an ancestor, call or result on that path.
+    const fallback = document.loose.filter((row) => {
+      const parent = document.byId.get(row.parsed?.parentId);
+      return !parent || path.has(parent);
+    });
+    yield makeSession(document, sourceFile, leaf.parsed.id, [...path].reverse(), false, fallback);
   }
 }
 

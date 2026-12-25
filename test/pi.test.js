@@ -1,6 +1,7 @@
 'use strict';
 
 const test = require('node:test');
+const { LARGE_VALUE_MARKER } = require('../src/shared/logical-detail-sanitizer');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -101,6 +102,222 @@ test('pi exposes every branch with branch-local history, exact tool ownership an
   assert.equal(await fs.readFile(f.file, 'utf8'), f.text, 'reading must not invoke writer migration or alter source');
 });
 
+for (const id of ['r', undefined]) {
+  test(`pi sibling tool results stay isolated ${id ? 'with' : 'without'} an entry ID`, async (t) => {
+    const later = '2026-10-23T00:00:00.000Z';
+    const receipt = { ...message(id, 'b', 'toolResult', [{ type: 'text', text: 'SIBLING_OUTPUT' }],
+      { toolCallId: 'c', toolName: 'bash', isError: false }), timestamp: later };
+    const f = await fixture(t, [
+      message('u', null, 'user', 'shared'),
+      message('a', 'u', 'assistant', [{ type: 'toolCall', id: 'c', name: 'bash', arguments: { command: 'test' } }]),
+      message('b', 'u', 'assistant', 'sibling'),
+      receipt,
+    ]);
+    const index = await indexed(t, f);
+    const branch = (leaf) => materializeSessionForIndex(index, index.sessionsById.get(`pi:native-session:${leaf}`));
+    const a = await branch('a');
+    const b = await branch(id || 'b');
+    const command = a.logicalEvents.find((event) => event.kind === 'command');
+    assert.equal(command.status, 'incomplete');
+    assert.deepEqual(command.rawRefs.map((ref) => ref.line), [3]);
+    assert.equal(a.updatedAt, timestamp);
+    assert.equal(a.rawEvents.some((raw) => raw.line === 5), false);
+    assert.equal(b.updatedAt, id ? later : timestamp);
+    assert.equal((await discoverPiProjects(f))[0].updatedAt, b.updatedAt);
+    for (const layer of ['main', 'protocol', 'raw']) {
+      const hits = await piAdapter.query.filterSessions(index, { layer, q: 'SIBLING_OUTPUT' });
+      assert.equal(hits.matchingEventTotal, layer === 'main' ? 0 : 1, layer);
+    }
+    const fallback = b.logicalEvents.find((event) => event.layer === 'protocol' && event.rawRefs[0].line === 5);
+    const detail = await buildEventDetailForSession(index, b, fallback.id, 'protocol');
+    assert.match(JSON.stringify(detail), /SIBLING_OUTPUT/);
+    assert.equal((await readIndexedRawRecord(index, b, fallback.rawRefs[0].rawId)).raw, JSON.stringify(receipt));
+  });
+}
+
+test('pi rows without usable entry IDs cannot disrupt branch-owned turns, titles or tool results', async (t) => {
+  const call = { type: 'toolCall', id: 'c', name: 'read', arguments: { path: 'file' } };
+  const result = { toolCallId: 'c', toolName: 'read', isError: false };
+  const f = await fixture(t, [
+    message('u', null, 'user', 'branch title'),
+    message('a', 'u', 'assistant', [call]),
+    message(undefined, 'a', 'user', 'unowned prompt'),
+    message('', 'a', 'assistant', [call]),
+    message(7, 'a', 'toolResult', 'unowned result', result),
+    message('r', 'a', 'toolResult', 'owned result', result),
+    entry(undefined, 'r', 'session_info', { name: 'unowned name' }),
+  ]);
+  const index = await indexed(t, f);
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  assert.match(session.title, /branch title/);
+  const command = session.logicalEvents.find((event) => event.kind === 'other_tool_call');
+  assert.equal(command.status, 'success');
+  assert.deepEqual(command.rawRefs.map((ref) => ref.line), [3, 7]);
+  assert.equal(session.rawEvents.find((raw) => raw.entryId === 'r').turnId, 'u');
+  assert.equal((await piAdapter.query.filterSessions(index, { layer: 'main', q: 'unowned' })).matchingEventTotal, 0);
+  assert.equal((await piAdapter.query.filterSessions(index, { layer: 'protocol', q: 'unowned' })).matchingEventTotal, 3);
+});
+
+test('pi keeps unanchored evidence in Protocol and Raw even with no valid leaf', async (t) => {
+  const row = message(undefined, 'absent', 'user', 'unanchored evidence');
+  const f = await fixture(t, [row]);
+  const index = await indexed(t, f);
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  assert.equal(session.sourceDerivedId, 'empty');
+  assert.ok(session.logicalEvents.every((event) => event.layer === 'protocol'));
+  assert.equal((await readIndexedRawRecord(index, session, session.rawEvents[1].rawId)).raw, JSON.stringify(row));
+});
+
+test('pi searches plain command text, outputs and summaries across quotes and line breaks', async (t) => {
+  const command = 'run "sample.ts"';
+  const output = 'RUN_ONE\nRUN_TWO\nfound "sample.ts"\ncaption data:image/png;base64,QUJDREVGR0hJ';
+  const f = await fixture(t, [
+    message('a', null, 'bashExecution', undefined, { command, output, exitCode: 0, fullOutputPath: 'path-marker' }),
+    message('b', 'a', 'assistant', [{ type: 'toolCall', id: 'c', name: 'bash', arguments: { command } }]),
+    message('c', 'b', 'toolResult', [{ type: 'text', text: output }], { toolCallId: 'c', toolName: 'bash', isError: false }),
+    entry('d', 'c', 'compaction', { summary: output, firstKeptEntryId: 'kept-marker' }),
+    entry('e', 'd', 'branch_summary', { summary: output, fromId: 'c' }),
+    message('f', 'e', 'bashExecution', undefined, { command: 'print', output: '{"signature":"literal text"}' }),
+  ]);
+  const index = await indexed(t, f);
+  const service = await history(t, f);
+  for (const [query, expected, layer = 'main'] of [
+    [command, 2], ['RUN_ONE', 3], ['RUN_ONE RUN_TWO', 3], ['found "sample.ts"', 3],
+    ['path-marker', 1], ['kept-marker', 1], ['caption', 3], ['QUJDREVGR0hJ', 0], ['"signature":"literal text"', 1],
+    ['RUN_ONE RUN_TWO', 1, 'protocol'], ['found "sample.ts"', 1, 'protocol'],
+  ]) {
+    const projects = await piAdapter.query.filterSessions(index, { layer, q: query });
+    assert.equal(projects.matchingEventTotal, expected, query);
+    const found = await service.execute('search', { layer, query });
+    assert.equal(found.scan.matchedEvents, expected, query);
+    assert.ok(found.items.every((item) => !item.excerpt.text.includes('QUJDREVGR0hJ')));
+  }
+});
+
+test('pi search omits resource blobs while preserving metadata, ordinary blob prose and exact Raw', async (t) => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const payload = (tag) => Buffer.from(tag).toString('base64');
+  const resource = (file, blob, mimeType) => ({ type: 'resource', resource: { uri: `file:///${file}`, mimeType, blob } });
+  const args = { icon: resource('pixel.png', png, 'image/png'), blob: 'ordinary prose', note: 'ARG_NOTE' };
+  const rows = [
+    message('call', null, 'assistant', [{ type: 'toolCall', id: 'c', name: 'inspect', arguments: args }]),
+    message('result', 'call', 'toolResult', [
+      { type: 'text', text: 'RESULT_NOTE' }, resource('result.pdf', payload('result bytes'), 'application/pdf'),
+    ], { toolCallId: 'c', toolName: 'inspect', isError: false,
+      details: { doc: resource('detail.bin', payload('detail bytes'), 'application/octet-stream'), note: 'DETAIL_NOTE' } }),
+    message('unpaired', 'result', 'toolResult', [resource('unpaired.bin', payload('unpaired bytes'))],
+      { toolCallId: 'other', toolName: 'inspect', isError: false }),
+  ];
+  const f = await fixture(t, rows);
+  const index = await indexed(t, f);
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  const service = await history(t, f);
+  const hidden = [png.slice(0, 32), payload('result bytes'), payload('detail bytes'), payload('unpaired bytes')];
+  for (const event of [...session.logicalEvents, ...session.rawEvents]) {
+    for (const bytes of hidden) assert.ok(!event.searchText.includes(bytes) && !event.preview.includes(bytes));
+  }
+  for (const [layer, readable] of [
+    ['main', ['pixel.png', 'image/png', 'ordinary prose', 'ARG_NOTE', 'RESULT_NOTE']],
+    ['raw', ['pixel.png', 'image/png', 'ordinary prose', 'ARG_NOTE', 'RESULT_NOTE', 'result.pdf', 'application/pdf',
+      'detail.bin', 'application/octet-stream', 'DETAIL_NOTE', 'unpaired.bin']],
+    ['protocol', ['unpaired.bin']],
+  ]) {
+    for (const query of [...hidden, ...readable]) {
+      const expected = hidden.includes(query) ? 0 : 1;
+      const projects = await piAdapter.query.filterSessions(index, { layer, q: query });
+      assert.equal(projects.matchingEventTotal, expected, `${layer} project search for ${query}`);
+      const found = await service.execute('search', { layer, query });
+      assert.equal(found.scan.matchedEvents, expected, `${layer} History search for ${query}`);
+      for (const bytes of hidden) assert.ok(found.items.every((item) => !item.excerpt.text.includes(bytes)));
+    }
+  }
+  for (const [i, row] of rows.entries()) {
+    const raw = await readIndexedRawRecord(index, session, session.rawEvents[i + 1].rawId);
+    assert.equal(raw.raw, JSON.stringify(row));
+  }
+});
+
+test('pi native Bash distinguishes boolean cancellation from command failure', async (t) => {
+  const cases = [
+    ['false', 0, 'success'], ['true', undefined, 'incomplete'], [false, 7, 'failed'], [true, 0, 'cancelled'],
+  ];
+  const f = await fixture(t, cases.map(([cancelled, exitCode], i) =>
+    message(String(i), i ? String(i - 1) : null, 'bashExecution', undefined, { command: 'test', cancelled, exitCode })));
+  const index = await indexed(t, f);
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  const commands = session.logicalEvents.filter((event) => event.kind === 'command');
+  assert.deepEqual(commands.map((event) => event.status), cases.map(([, , status]) => status));
+  assert.equal(session.counts.failedCommands, 1);
+  assert.equal(session.counts.issueEvents, 1);
+  for (const [i, event] of commands.entries()) {
+    const detail = await buildEventDetailForSession(index, session, event.id, 'main');
+    const entries = detail.inspectorSections.flatMap((section) => section.entries || []);
+    assert.equal(entries.find((item) => item.key === 'Cancelled').value, String(cases[i][0] === true));
+  }
+});
+
+test('pi distinguishes recorded Bash truncation from viewer clipping and preserves the searchable Raw tail', async (t) => {
+  const full = 'x'.repeat(100_000);
+  const cases = [[false, full + 'TAIL_TOKEN'], [true, full], [undefined, 'small'], ['false', 'small']];
+  const rows = cases.map(([truncated, output], i) => message(String(i), i ? String(i - 1) : null,
+    'bashExecution', undefined, { command: 'test', truncated, output, exitCode: 0 }));
+  const f = await fixture(t, rows);
+  const index = await indexed(t, f);
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  assert.equal((await piAdapter.query.filterSessions(index, { layer: 'main', q: 'TAIL_TOKEN' })).matchingEventTotal, 1);
+  for (const [i, event] of session.logicalEvents.filter((event) => event.kind === 'command').entries()) {
+    const [truncated, output] = cases[i];
+    const detail = await buildEventDetailForSession(index, session, event.id, 'main');
+    const entries = detail.inspectorSections.flatMap((section) => section.entries || []);
+    const source = typeof truncated === 'boolean' ? truncated : null;
+    assert.equal(event.pi.truncated, source);
+    assert.equal(entries.find((item) => item.key === 'Truncated by source')?.value, String(source ?? 'unknown'));
+    assert.equal(entries.find((item) => item.key === 'Clipped by viewer')?.value, String(output.length > full.length));
+    const displayed = output.length > full.length ? full + '\n' + LARGE_VALUE_MARKER : output;
+    assert.equal(detail.timelineSections.find((section) => section.type === 'terminal').text, displayed);
+    assert.equal(detail.timelineSections.some((section) => section.type === 'notice' && /100,000.*Raw/.test(section.text)),
+      output.length > full.length);
+    assert.equal((await readIndexedRawRecord(index, session, detail.rawRefs[0].rawId)).raw, JSON.stringify(rows[i]));
+  }
+});
+
+test('pi handles a clipped command and a Markdown body that fits only as plain text', async (t) => {
+  const body = 'x'.repeat(100_000);
+  const f = await fixture(t, [
+    message('u', null, 'user', body),
+    message('a', 'u', 'bashExecution', undefined, { command: 'x'.repeat(99_999) + '🧭', output: 'ok', truncated: false }),
+  ]);
+  const index = await indexed(t, f);
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  const detail = (kind) => buildEventDetailForSession(index, session, session.logicalEvents.find((e) => e.kind === kind).id, 'main');
+  const user = await detail('user_message');
+  assert.equal(user.timelineSections.length, 1);
+  assert.equal(user.timelineSections[0].code, body);
+  const command = await detail('command');
+  assert.equal(command.timelineSections[0].code.length, 99_999, 'the cut must not split a surrogate pair');
+  assert.ok(command.timelineSections.some((section) => section.type === 'notice' && /100,000.*Raw/.test(section.text)));
+});
+
+test('pi flags clipped tool output and Markdown summaries with Raw guidance', async (t) => {
+  const text = 'x'.repeat(100_000) + 'HIDDEN_TAIL';
+  const f = await fixture(t, [
+    message('a', null, 'assistant', [{ type: 'toolCall', id: 'c', name: 'read', arguments: { path: 'file' } }]),
+    message('b', 'a', 'toolResult', [{ type: 'text', text }], { toolCallId: 'c', toolName: 'read', isError: false }),
+    entry('c', 'b', 'compaction', { summary: text }),
+    entry('d', 'c', 'branch_summary', { summary: text }),
+  ]);
+  const index = await indexed(t, f);
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  for (const event of session.logicalEvents.slice(1)) {
+    assert.match(event.searchText, /HIDDEN_TAIL/);
+    const detail = await buildEventDetailForSession(index, session, event.id, event.layer);
+    assert.ok(detail.timelineSections.some((section) => section.type === 'notice' && /100,000.*Raw/.test(section.text)));
+    assert.ok(!JSON.stringify(detail.timelineSections).includes('HIDDEN_TAIL'));
+    const raw = await readIndexedRawRecord(index, session, detail.rawRefs.at(-1).rawId);
+    assert.match(raw.raw, /HIDDEN_TAIL/);
+  }
+});
+
 test('pi history search reaches both branches and returns verifiable Detail and Raw evidence', async (t) => {
   const f = await fixture(t);
   const service = await history(t, f);
@@ -164,6 +381,40 @@ test('pi textual search excludes image payloads and signatures across Main, Prot
   }
   assert.equal((await service.execute('search', { query: 'Visible image caption' })).scan.matchedEvents, 1);
 });
+
+for (const source of ['custom base64 data', 'tool argument error']) {
+  test(`pi excludes ${source} payloads from search and excerpts while retaining adjacent text and exact Raw`, async (t) => {
+    const payload = 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=';
+    const custom = source === 'custom base64 data';
+    const row = custom
+      ? entry('a', null, 'custom', { customType: 'asset', data: {
+        image: { type: 'base64', media_type: 'image/png', data: payload, title: 'adjacent marker' },
+        other: { type: 'Base64', data: payload },
+      } })
+      : message('a', null, 'assistant', [{ type: 'toolCall', id: 'c', name: 'bash', arguments: { command: 'echo' },
+        argumentsError: `adjacent marker data:image/png;base64,${payload}` }]);
+    const f = await fixture(t, [row]);
+    const index = await indexed(t, f);
+    const session = await materializeSessionForIndex(index, index.sessions[0]);
+    const service = await history(t, f);
+    for (const layer of [custom ? 'protocol' : 'main', 'raw']) {
+      for (const [query, expected] of [['adjacent marker', 1], [payload, 0]]) {
+        const project = await piAdapter.query.filterSessions(index, { layer, q: query });
+        assert.equal(project.matchingEventTotal, expected, layer);
+        const found = await service.execute('search', { layer, query });
+        assert.equal(found.scan.matchedEvents, expected, layer);
+        if (expected) {
+          assert.ok(!JSON.stringify(project).includes(payload));
+          assert.match(found.items[0].excerpt.text, /adjacent marker/);
+          assert.ok(!found.items[0].excerpt.text.includes(payload));
+        }
+      }
+    }
+    const raw = session.rawEvents[1];
+    assert.equal((await readIndexedRawRecord(index, session, raw.rawId)).raw, JSON.stringify(row));
+    for (const event of [raw, session.logicalEvents[1]]) assert.ok(!(event.preview + event.searchText).includes(payload));
+  });
+}
 
 test('pi unsupported versions produce diagnostics and never trigger migration', async (t) => {
   const f = await fixture(t, [message('u', null, 'user', 'not admitted')], { version: 2 });

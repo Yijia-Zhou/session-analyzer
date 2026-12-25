@@ -115,18 +115,21 @@ for (const compressed of [false, true]) test(`native shell outcomes agree across
     const source = await readDeepSeekRawRecord(index, session, raw);
     assert.equal(source.raw, JSON.stringify(rows[raw.sourceLocator.recordOrdinal]), `${id} exact Raw`);
   }
-  for (const { callId } of [duplicateCall, duplicateResult]) {
-    const event = session.logicalEvents.find(item => item.id.endsWith(`:tool:${callId}`));
-    assert.ok(event, callId);
-    assert.equal(event.status, 'success', callId);
-    assert.equal(event.severity, 'normal', callId);
-  }
+  const ambiguous = session.logicalEvents.filter(event => event.id.endsWith(`:${duplicateCall.callId}`));
+  assert.deepEqual(ambiguous.map(event => [event.status, event.severity, event.rawRefs.length]),
+    [['incomplete', 'warning', 1], ['incomplete', 'warning', 1]]);
+  const receipt = session.logicalEvents.find(event => event.layer === 'protocol' && event.subtype === 'tool/result'
+    && event.searchText.includes(duplicateCall.callId));
+  assert.ok(receipt.searchText.includes(bashHandoff));
+  const preserved = session.logicalEvents.find(event => event.id.endsWith(`:tool:${duplicateResult.callId}`));
+  assert.equal(preserved.status, 'success');
+  assert.equal(preserved.severity, 'normal');
   const failedCount = cases.filter(c => c.status === 'failed' && !c.tool).length * 2;
   assert.equal(session.counts.failedCommands, failedCount);
   assert.equal(index.sessions[0].counts.failedCommands, failedCount);
   assert.equal((await deepSeekAdapter.query.filterSessions(index, { layer: 'main', kind: 'command', status: 'failed' })).matchingEventTotal, failedCount);
   assert.equal((await deepSeekAdapter.query.getTimelineAsync(index, session, { layer: 'main', kind: 'command', status: 'failed' })).total, failedCount);
-  const incompleteCount = cases.filter(c => c.status === 'incomplete').length * 2;
+  const incompleteCount = cases.filter(c => c.status === 'incomplete').length * 2 + 2;
   assert.equal((await deepSeekAdapter.query.filterSessions(index, { layer: 'main', kind: 'command', status: 'incomplete' })).matchingEventTotal, incompleteCount);
   assert.equal((await deepSeekAdapter.query.getTimelineAsync(index, session, { layer: 'main', kind: 'command', status: 'incomplete' })).total, incompleteCount);
   assert.equal((await deepSeekAdapter.query.filterSessions(index, { layer: 'main', kind: 'command', status: 'failed', q: 'synthetic exit-seven' })).matchingEventTotal, 2);

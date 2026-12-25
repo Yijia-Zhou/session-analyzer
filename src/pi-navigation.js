@@ -110,7 +110,8 @@ async function readPiNavigation(index, session, options = {}) {
   });
   let name = '';
   const labels = new Map();
-  for (const row of document.entries) {
+  // The ID map retains persisted order across branches and excludes loose evidence.
+  for (const row of document.byId.values()) {
     const entry = row.parsed;
     if (entry?.type === 'session_info' && typeof entry.name === 'string') name = text(entry.name);
     if (entry?.type !== 'label' || typeof entry.targetId !== 'string') continue;

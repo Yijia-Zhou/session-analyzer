@@ -51,6 +51,7 @@ test('source adapter descriptor fills only the bounded shared unsupported operat
   const adapter = defineSourceAdapter(descriptor());
 
   assert.equal(Object.isFrozen(adapter), true);
+  assert.equal(adapter.mapRawRecords, undefined);
   assert.equal(adapter.readImagePreview, unsupportedImagePreview);
   assert.equal(adapter.resolveLegacyRaw, unsupportedLegacyRawResolver);
   assert.equal(adapter.readLegacyRaw, unsupportedLegacyRawRead);
@@ -66,7 +67,11 @@ test('source adapter descriptor accepts explicit paired optional capabilities', 
   const resolveLegacyRaw = () => ({ rawId: 'raw-1' });
   const readLegacyRaw = async () => ({ rawId: 'raw-1' });
   const readImagePreview = async () => ({ statusCode: 200 });
-  const adapter = defineSourceAdapter(descriptor({ resolveLegacyRaw, readLegacyRaw, readImagePreview }));
+  const mapRawRecords = async () => new Map();
+  const adapter = defineSourceAdapter(descriptor({ resolveLegacyRaw, readLegacyRaw, readImagePreview, mapRawRecords }));
+
+  assert.equal(adapter.mapRawRecords, mapRawRecords);
+  assert.throws(() => defineSourceAdapter(descriptor({ mapRawRecords: true })), /mapRawRecords/);
 
   assert.equal(adapter.resolveLegacyRaw, resolveLegacyRaw);
   assert.equal(adapter.readLegacyRaw, readLegacyRaw);

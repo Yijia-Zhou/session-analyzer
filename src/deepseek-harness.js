@@ -6,7 +6,6 @@ const { createSourceDiagnostics } = require('./source-diagnostics');
 
 const path = require('node:path');
 const fsp = require('node:fs/promises');
-const { isDeepStrictEqual } = require('node:util');
 const { createTranscriptMarkdownRenderer } = require('./shared/transcript-markdown');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { sanitizeLogicalDetailValue } = require('./shared/logical-detail-sanitizer');
@@ -172,6 +171,25 @@ function emptySummary() {
 
 function safeString(value, fallback = '') {
   return typeof value === 'string' ? value : fallback;
+}
+
+// Parsed JSON is acyclic. Compare the full trees without depending on object
+// key order, a display projection, or the JavaScript recursion limit.
+function sameJsonValue(left, right) {
+  const pending = [[left, right]];
+  while (pending.length) {
+    const [a, b] = pending.pop();
+    if (Object.is(a, b)) continue;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object'
+        || Array.isArray(a) !== Array.isArray(b)) return false;
+    const keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length) return false;
+    for (const key of keys) {
+      if (!Object.hasOwn(b, key)) return false;
+      pending.push([a[key], b[key]]);
+    }
+  }
+  return true;
 }
 
 function textContentBlocks(content) {
@@ -404,6 +422,30 @@ function toolResultCallId(event) {
     || event?.data?.message?.content?.[0]?.toolCallId
     || '';
   return typeof callId === 'string' && callId ? callId : '';
+}
+
+function conflictsWithReusedV0Call(event, callId, pending, tools, inheritedTools) {
+  // A repeated ID is null in callsById. A child can also reuse a parent's
+  // ID without making the parent's calls candidates for the child's result.
+  const reused = (id) => tools.callsById.get(id) === null
+    || (tools !== inheritedTools && inheritedTools.callsById.has(id) && tools.callsById.has(id));
+  const repeated = reused(callId);
+  const conflicts = (id) => id !== undefined && id !== callId && (repeated || reused(id));
+  const { data, sourceEventSeqs } = event;
+  const message = data?.message;
+  if (conflicts(message?.source?.callId) || conflicts(message?.toolCallId)
+      || (Array.isArray(message?.content) && message.content.some(block => (
+        block?.type === 'tool-result' && conflicts(block.toolCallId)
+      )))) return true;
+  if (!pending || !repeated) return false;
+
+  // Legacy results may omit a reference. The v0 writer cites exactly one
+  // tool/call seq when present, with no v4 range encoding.
+  return data.error?.code === 'TOOL_NOT_STARTED'
+    || (pending.turn !== undefined && data.turn !== undefined && data.turn !== pending.turn)
+    || (pending.step !== undefined && data.step !== undefined && data.step !== pending.step)
+    || (sourceEventSeqs !== undefined && (!Array.isArray(sourceEventSeqs)
+      || sourceEventSeqs.length !== 1 || sourceEventSeqs[0] !== pending.eventSeq));
 }
 
 function assistantAttemptPreview(stream) {
@@ -1079,12 +1121,15 @@ function markApprovalFallback(row) {
   }
 }
 
-function resolveApprovalToolRef(session, asked, askedFacts, toolCallsById, seedBoundary) {
+function resolveApprovalToolRef(session, asked, askedFacts, tools, seedBoundary) {
   if (!Object.hasOwn(askedFacts, 'callId')) return null;
   const childStart = Number.isSafeInteger(seedBoundary) ? seedBoundary : 0;
   if (asked.event.seq < childStart) return null;
+  // A rejected dispatch can still own this approval. Filtering it out of
+  // Main must not make a different command with the same ID look unique.
+  if (tools.unresolvedDispatchIds.has(askedFacts.callId)) return null;
   const targets = new Map();
-  const call = toolCallsById.get(askedFacts.callId);
+  const call = tools.callsById.get(askedFacts.callId);
   if (call && call.eventSeq >= childStart) {
     for (const event of session.logicalEvents) {
       if (event.layer !== 'main'
@@ -1112,7 +1157,7 @@ function resolveApprovalToolRef(session, asked, askedFacts, toolCallsById, seedB
   return { callId: askedFacts.callId, eventId: [...targets.keys()][0] };
 }
 
-function makeApprovalLifecycleEvent(session, asked, decided, askedFacts, decidedFacts, toolCallsById, seedBoundary) {
+function makeApprovalLifecycleEvent(session, asked, decided, askedFacts, decidedFacts, tools, seedBoundary) {
   const complete = Boolean(decided && decidedFacts);
   const outcome = complete ? decidedFacts.outcome : '';
   const unavailable = outcome === 'unavailable';
@@ -1144,7 +1189,7 @@ function makeApprovalLifecycleEvent(session, asked, decided, askedFacts, decided
     rawRefs,
     channels: complete ? ['approval/asked', 'approval/decided'] : ['approval/asked'],
   });
-  const toolRef = resolveApprovalToolRef(session, asked, askedFacts, toolCallsById, seedBoundary);
+  const toolRef = resolveApprovalToolRef(session, asked, askedFacts, tools, seedBoundary);
   logical.approvalLifecycle = {
     requestId: askedFacts.requestId,
     toolName: askedFacts.toolName,
@@ -1162,7 +1207,7 @@ function makeApprovalLifecycleEvent(session, asked, decided, askedFacts, decided
   return logical;
 }
 
-function projectApprovalLifecycles(session, rows, toolCallsById, seedBoundary) {
+function projectApprovalLifecycles(session, rows, tools, seedBoundary) {
   const childStart = Number.isSafeInteger(seedBoundary) ? seedBoundary : 0;
   const grouped = new Map();
   for (const row of rows) {
@@ -1203,7 +1248,7 @@ function projectApprovalLifecycles(session, rows, toolCallsById, seedBoundary) {
       decided,
       asked.facts,
       decided?.facts || null,
-      toolCallsById,
+      tools,
       seedBoundary,
     ));
   }
@@ -1485,7 +1530,7 @@ function attachInboxProvenance(logical, event, replay) {
     .filter(candidate => !candidate.consumed && candidate.claimSeq < event.seq);
   if (candidates.length !== 1) return;
   const candidate = candidates[0];
-  if (!isDeepStrictEqual(candidate.message, event.data)) return;
+  if (!sameJsonValue(candidate.message, event.data)) return;
   candidate.consumed = true;
   logical.inboxProvenance = {
     messageId: event.data.id,
@@ -1582,11 +1627,21 @@ function isStoppedNativePatch(name, args, metadata) {
     && metadata?.stopped === true && Array.isArray(metadata.diffs);
 }
 
+function createToolScope() {
+  return { pending: new Map(), callsById: new Map(), dispatchRows: [], unresolvedDispatchIds: new Set() };
+}
+
+function finishOpenToolCalls(session, scope) {
+  for (const calls of scope.pending.values()) {
+    for (const call of calls) call.logical = makeIncompleteToolEvent(session, call);
+  }
+  scope.pending.clear();
+}
+
 function addPendingToolResult(session, call, resultRaw, resultEvent) {
   const resultText = toolResultText(resultEvent);
   const failed = toolResultIsError(resultEvent);
-  const outcomeUnknown = resultEvent.data?.message?.role === 'tool'
-    && resultEvent.data?.error?.code === 'TOOL_OUTCOME_UNKNOWN';
+  const outcomeUnknown = resultEvent.data?.error?.code === 'TOOL_OUTCOME_UNKNOWN';
   const normalizedName = String(call.name || '').toLowerCase();
   const kind = isShellTool(normalizedName)
     ? 'command'
@@ -1606,7 +1661,7 @@ function addPendingToolResult(session, call, resultRaw, resultEvent) {
     ? truncatePreview(command || resultText || call.name)
     : truncatePreview(codeDescription || resultText || call.name);
   const logical = makeLogicalEvent({
-    id: `${session.id}:logical:tool:${call.callId}`,
+    id: call.logicalId,
     timestamp: safeIso(call.time || resultEvent.time),
     turnId: call.turn ? `turn:${call.turn}` : turnIdFor(resultEvent),
     kind,
@@ -1647,7 +1702,7 @@ function makeIncompleteToolEvent(session, call) {
     ? args.description
     : '';
   const logical = makeLogicalEvent({
-    id: `${session.id}:logical:tool:${call.callId}`,
+    id: call.logicalId,
     timestamp: safeIso(call.time),
     turnId: call.turn ? `turn:${call.turn}` : '',
     kind,
@@ -1742,7 +1797,7 @@ function pruneToolResultEnvelopesMatch(original, replacement) {
   const replacementEnvelope = normalizedPruneToolResultEnvelope(replacement);
   return originalEnvelope !== null
     && replacementEnvelope !== null
-    && isDeepStrictEqual(originalEnvelope, replacementEnvelope);
+    && sameJsonValue(originalEnvelope, replacementEnvelope);
 }
 
 function appendGroupedRow(map, key, row) {
@@ -1856,7 +1911,8 @@ function dispatchResultText(data) {
   return fullSearchText(data?.content || []);
 }
 
-function makeCodeDispatchEvent(session, node, outerCall, formatVersion) {
+function makeCodeDispatchEvent(session, node, formatVersion) {
+  const outerCall = node.outerCall;
   const start = node.start;
   const settled = node.settled;
   const facts = node.facts;
@@ -1873,8 +1929,11 @@ function makeCodeDispatchEvent(session, node, outerCall, formatVersion) {
   const rawRows = [start, settled]
     .filter(Boolean)
     .sort((left, right) => left.event.seq - right.event.seq);
+  const prefix = node.anchorSeq < (session._seedLength ?? 0) ? 'inherited-code-dispatch' : 'code-dispatch';
   const logical = makeLogicalEvent({
-    id: `${session.id}:logical:code-dispatch:${facts.subCallId}`,
+    id: node.repeated
+      ? `${session.id}:logical:${prefix}-instance:${node.anchorSeq}:${facts.subCallId}`
+      : `${session.id}:logical:${prefix}:${facts.subCallId}`,
     timestamp: safeIso((start || settled).event.time),
     turnId: outerCall.turn ? `turn:${outerCall.turn}` : '',
     kind,
@@ -1902,7 +1961,46 @@ function makeCodeDispatchEvent(session, node, outerCall, formatVersion) {
   return logical;
 }
 
-function projectCodeDispatches(session, rows, toolCallsById, formatVersion) {
+function isRunCodeRecovery(call, event, version) {
+  const { data, sourceEventSeqs } = event;
+  if (data.error?.code !== 'TOOL_OUTCOME_UNKNOWN' || data.turn !== call.turn || data.step !== call.step
+      || !Array.isArray(sourceEventSeqs) || sourceEventSeqs.length !== 1) return false;
+  // v4 append matching already checked the exact reference (scalar or
+  // singleton range) and native message. v0 permits looser ordinary receipts.
+  if (version === 4) return true;
+  const { message } = data;
+  const block = message?.content?.[0];
+  return sourceEventSeqs[0] === call.eventSeq && message?.role === 'user'
+    && message.source?.kind === 'tool' && message.source.callId === call.callId
+    && (message.toolCallId === undefined || message.toolCallId === call.callId)
+    && Array.isArray(message.content) && message.content.length === 1
+    && block?.type === 'tool-result' && block.toolCallId === call.callId && block.isError === true;
+}
+
+function dispatchInstances(rows) {
+  if (rows.every(row => row.roots === rows[0].roots)) return [rows];
+
+  // Both writers restart the dispatch counter in each run_code. A v0
+  // settlement alone cannot complete another root's start.
+  const instances = [...Map.groupBy(rows, row => row.roots).values()];
+  const separate = instances.every((group, index) => {
+    const { roots, facts, event } = group[0];
+    const operation = roots?.length === 1 && roots[0].logical?.codeModeOperation;
+    if (!operation || facts.rootCallId !== rows[0].facts.rootCallId
+        || !CODE_DISPATCH_START_TYPES.has(event.type)) return false;
+    if (index === instances.length - 1) return true;
+    if (operation.evidenceState !== 'output_observed') return false;
+    if (group.length === 2) return CODE_DISPATCH_END_TYPES.has(group[1].event.type);
+    // Recovery separates recorded turns without claiming a process outcome.
+    const next = instances[index + 1][0].roots?.[0];
+    return group.length === 1 && roots[0].recovered && roots[0].runCodeStep.interrupted
+      && next?.runCodeStep && next.turn > roots[0].turn;
+  });
+  return separate ? instances : [rows];
+}
+
+function projectCodeDispatches(session, tools, formatVersion) {
+  const rows = tools.dispatchRows;
   if (!rows.length) return;
   const rowsBySubCall = new Map();
   const invalidRows = [];
@@ -1912,13 +2010,13 @@ function projectCodeDispatches(session, rows, toolCallsById, formatVersion) {
       invalidRows.push({ row, reason: 'missing durable dispatch identity' });
       continue;
     }
-    const group = rowsBySubCall.get(facts.subCallId) || [];
-    group.push({ ...row, facts });
-    rowsBySubCall.set(facts.subCallId, group);
+    appendGroupedRow(rowsBySubCall, facts.subCallId, { ...row, facts });
   }
 
   const nodes = new Map();
-  for (const [subCallId, group] of rowsBySubCall) {
+  const nodeKey = (outerCall, subCallId) => `${outerCall.eventSeq}:${subCallId}`;
+  for (const group of [...rowsBySubCall.values()].flatMap(dispatchInstances)) {
+    const { subCallId } = group[0].facts;
     const starts = group.filter((row) => CODE_DISPATCH_START_TYPES.has(row.event.type));
     const settlements = group.filter((row) => CODE_DISPATCH_END_TYPES.has(row.event.type));
     const firstFacts = group[0].facts;
@@ -1926,7 +2024,7 @@ function projectCodeDispatches(session, rows, toolCallsById, formatVersion) {
       row.facts.rootCallId === firstFacts.rootCallId
       && row.facts.parentCallId === firstFacts.parentCallId
       && row.facts.name === firstFacts.name
-      && isDeepStrictEqual(row.facts.arguments, firstFacts.arguments)
+      && sameJsonValue(row.facts.arguments, firstFacts.arguments)
     ));
     if (!consistent || starts.length > 1 || settlements.length > 1) {
       for (const row of group) invalidRows.push({ row, reason: `ambiguous dispatch identity ${subCallId}` });
@@ -1934,11 +2032,25 @@ function projectCodeDispatches(session, rows, toolCallsById, formatVersion) {
     }
     const start = starts[0] || null;
     const settled = settlements[0] || null;
+    // A dispatch must stay within a single recorded run_code instance.
+    // The pending group retains any later conflicting start for that ID.
+    const roots = group[0].roots;
+    const outerCall = roots?.length === 1 ? roots[0] : null;
+    if (!outerCall?.logical?.codeModeOperation || group.some(row => row.roots !== roots)) {
+      for (const row of group) invalidRows.push({ row, reason: `root ${firstFacts.rootCallId} is not an outer run_code call` });
+      continue;
+    }
+    if (!start && settled?.event.type === 'tool/ptc-dispatch') {
+      invalidRows.push({ row: settled, reason: `missing PTC dispatch start for ${subCallId}` });
+      continue;
+    }
     if (start && settled && settled.event.seq < start.event.seq) {
       for (const row of group) invalidRows.push({ row, reason: `settlement precedes start for ${subCallId}` });
       continue;
     }
-    nodes.set(subCallId, {
+    nodes.set(nodeKey(outerCall, subCallId), {
+      outerCall,
+      repeated: rowsBySubCall.get(subCallId)[0] !== group[0],
       facts: firstFacts,
       start,
       settled,
@@ -1953,11 +2065,6 @@ function projectCodeDispatches(session, rows, toolCallsById, formatVersion) {
   const depthFor = (node, trail = new Set()) => {
     if (node.invalidReason) return null;
     const { rootCallId, parentCallId, subCallId } = node.facts;
-    const outerCall = toolCallsById.get(rootCallId);
-    if (!outerCall || String(outerCall.name || '').toLowerCase() !== 'run_code') {
-      node.invalidReason = `root ${rootCallId} is not an outer run_code call`;
-      return null;
-    }
     if (parentCallId === rootCallId) return 1;
     if (parentCallId === subCallId || trail.has(subCallId)) {
       node.invalidReason = `cyclic dispatch ancestry at ${subCallId}`;
@@ -1967,8 +2074,8 @@ function projectCodeDispatches(session, rows, toolCallsById, formatVersion) {
       node.invalidReason = `dispatch ancestry exceeds the supported depth for ${subCallId}`;
       return null;
     }
-    const parent = nodes.get(parentCallId);
-    if (!parent || parent.anchorSeq >= node.anchorSeq || parent.facts.rootCallId !== rootCallId) {
+    const parent = nodes.get(nodeKey(node.outerCall, parentCallId));
+    if (!parent || parent.anchorSeq >= node.anchorSeq) {
       node.invalidReason = `parent ${parentCallId} is not an earlier dispatch in root ${rootCallId}`;
       return null;
     }
@@ -1991,6 +2098,8 @@ function projectCodeDispatches(session, rows, toolCallsById, formatVersion) {
     }
   }
   for (const { row, reason } of invalidRows.sort((left, right) => left.row.event.seq - right.row.event.seq)) {
+    const subCallId = safeString(row.event.data?.subCallId);
+    if (subCallId) tools.unresolvedDispatchIds.add(subCallId);
     makeDispatchFallback(session, row, reason);
   }
 
@@ -1998,41 +2107,21 @@ function projectCodeDispatches(session, rows, toolCallsById, formatVersion) {
     .filter((node) => node.depth > 0)
     .sort((left, right) => left.anchorSeq - right.anchorSeq);
   for (const node of validNodes) {
-    const outerCall = toolCallsById.get(node.facts.rootCallId);
-    session.logicalEvents.push(makeCodeDispatchEvent(session, node, outerCall, formatVersion));
-  }
-
-  const outerEvents = new Map(session.logicalEvents
-    .filter((event) => event.kind === 'code_mode_operation' && event.codeModeOperation?.outerCallId)
-    .map((event) => [event.codeModeOperation.outerCallId, event]));
-  const nodesByRoot = new Map();
-  for (const node of validNodes) {
-    const grouped = nodesByRoot.get(node.facts.rootCallId) || [];
-    grouped.push(node);
-    nodesByRoot.set(node.facts.rootCallId, grouped);
-  }
-  for (const [rootCallId, groupedNodes] of nodesByRoot) {
-    const outer = outerEvents.get(rootCallId);
-    if (!outer) {
-      for (const node of groupedNodes) {
-        session.logicalEvents = session.logicalEvents.filter((event) => event !== node.logical);
-        for (const row of node.rows) makeDispatchFallback(session, row, `missing outer operation ${rootCallId}`);
-      }
-      continue;
-    }
-    outer.codeModeOperation.eventRefs = groupedNodes.map((node) => node.logical.id);
-    outer.codeModeOperation.dispatches = groupedNodes.map((node) => ({
+    const outer = node.outerCall.logical;
+    session.logicalEvents.push(makeCodeDispatchEvent(session, node, formatVersion));
+    outer.codeModeOperation.eventRefs.push(node.logical.id);
+    outer.codeModeOperation.dispatches.push({
       eventId: node.logical.id,
       rootCallId: node.facts.rootCallId,
       parentCallId: node.facts.parentCallId,
       subCallId: node.facts.subCallId,
-      parentEventId: node.facts.parentCallId === rootCallId
+      parentEventId: node.facts.parentCallId === node.facts.rootCallId
         ? outer.id
-        : nodes.get(node.facts.parentCallId)?.logical?.id || '',
+        : nodes.get(nodeKey(node.outerCall, node.facts.parentCallId))?.logical?.id || '',
       depth: node.depth,
       startSeq: node.start?.event.seq ?? null,
       settledSeq: node.settled?.event.seq ?? null,
-    }));
+    });
   }
 }
 
@@ -2501,7 +2590,7 @@ function applyGoalChange(state, change) {
       return `${change.operation} does not preserve Goal counters and timestamps`;
     }
     if (change.operation === 'edit') {
-      if (next.phase !== current.phase || !isDeepStrictEqual(next.blockedReason, current.blockedReason)) {
+      if (next.phase !== current.phase || !sameJsonValue(next.blockedReason, current.blockedReason)) {
         return 'edit changes Goal phase or blocked reason';
       }
     } else if (change.operation === 'pause') {
@@ -3057,6 +3146,16 @@ async function reconstructSessionArtifact(
   const prefix = committedRead.prefix;
   if (prefix.recordTexts.length === 0) throw storage.storageError('empty or header-less session log');
   const header = storage.parseHeaderText(prefix.recordTexts[0], storage.parseSessionArtifactName(filePath)?.version);
+  const candidate = options.candidate;
+  // The selected file can grow before the first stable read. That read
+  // establishes the full size and timestamp identity for subsequent reads.
+  if (candidate && (candidate.identity.device !== committedRead.fileIdentity.device
+      || candidate.identity.inode !== committedRead.fileIdentity.inode
+      || !sameJsonValue(candidate.header, header)
+      || !projectPathMatches(header.cwd, repoRoot, filePath, options.projectPathContext)
+      || !await storage.isSelectedGeneration(filePath, signal))) {
+    throw storage.storageError('DeepSeek artifact changed after project selection. Reindex to retry.', 'DEEPSEEK_SOURCE_BUSY');
+  }
   const session = makeEmptySession(filePath, relFile, header, prefix.committedBytes);
   if (header.version === 4) {
     let inheritedBoundary = null;
@@ -3092,9 +3191,10 @@ async function reconstructSessionArtifact(
   let lastTime = header.createdAt;
   let currentTurn = null;
   let currentStep = null;
-  const pendingToolCalls = new Map();
-  const toolCallsById = new Map();
-  const codeDispatchRows = [];
+  // Retain only the step boundaries on run_code calls, never the stream buffers.
+  let runCodeStep = null;
+  const inheritedTools = createToolScope();
+  const ownedTools = createToolScope();
   const workflowRows = [];
   const retryRows = [];
   const goalRows = [];
@@ -3104,7 +3204,7 @@ async function reconstructSessionArtifact(
   const pruneRows = [];
   const replacementToolResultRows = [];
   const originalToolResultsBySeq = new Map();
-  const nativeAppendResultsByCall = new Map();
+  const nativeOperationsByCall = new Map();
   const pendingCompactions = new Map();
   let pendingPartialEvent = null;
   let effectiveRequestProvider = '';
@@ -3181,7 +3281,12 @@ async function reconstructSessionArtifact(
     expectedSeq += 1;
     lastTime = eventTime(event) || lastTime;
     const data = event?.data && typeof event.data === 'object' ? event.data : {};
+    const tools = event.seq < childOwnedStartSeq ? inheritedTools : ownedTools;
+    if (event.type === 'step/end' || event.type === 'turn/end' || event.type === 'turn/start') {
+      finishOpenToolCalls(session, tools);
+    }
     if (event.type === 'turn/start') {
+      runCodeStep = null;
       if (event.seq >= childOwnedStartSeq) childStartedTurnIds.add(turnIdFor(event));
       currentTurn = Object.hasOwn(data, 'turn') ? data.turn : null;
       session.logicalEvents.push(makeProtocolEvent(session.id, event, raw, event.type, {
@@ -3189,11 +3294,16 @@ async function reconstructSessionArtifact(
       }));
     } else if (event.type === 'step/start') {
       currentStep = createStepState(data.turn, data.step);
+      runCodeStep = currentTurn === data.turn && Number.isSafeInteger(data.turn) && data.turn > 0
+        && Number.isSafeInteger(data.step) && data.step > 0 && childStartedTurnIds.has(turnIdFor(event))
+        ? { ended: false, interrupted: false } : null;
       session.logicalEvents.push(makeProtocolEvent(session.id, event, raw, event.type, {
         label: 'Step started',
       }));
     } else if (event.type === 'step/end') {
       const step = stepStateFor(data.turn, data.step);
+      if (step && runCodeStep) runCodeStep.ended = true;
+      else runCodeStep = null;
       if (step) {
         pendingPartialEvent = flushCurrentStep('incomplete') || pendingPartialEvent;
         currentStep = null;
@@ -3209,6 +3319,10 @@ async function reconstructSessionArtifact(
       const endStatus = data.reason?.kind === 'aborted'
         ? 'aborted'
         : (data.reason?.kind === 'interrupted' ? 'interrupted' : (data.reason?.kind === 'error' ? 'failed' : ''));
+      if (runCodeStep?.ended && currentTurn === data.turn && endStatus === 'interrupted') {
+        runCodeStep.interrupted = true;
+      }
+      runCodeStep = null;
       if (pendingPartialEvent) {
         pendingPartialEvent.status = endStatus || 'incomplete';
         pendingPartialEvent.severity = endStatus === 'failed' ? 'error' : 'warning';
@@ -3329,7 +3443,19 @@ async function reconstructSessionArtifact(
         session.logicalEvents.push(logical);
       }
     } else if (event.type === 'tool/call') {
+      if (!safeString(data.callId)) {
+        session.logicalEvents.push(makeProtocolEvent(session.id, event, raw, 'tool/call', {
+          role: 'system', severity: 'warning', status: 'incomplete',
+        }));
+        continue;
+      }
+      const repeated = tools.callsById.has(data.callId);
       const call = {
+        // A separate namespace keeps opaque call IDs from colliding with a
+        // generated sequence suffix. Preserve ordinary IDs on first use.
+        logicalId: repeated || tools === inheritedTools
+          ? `${session.id}:logical:tool-instance:${event.seq}:${data.callId}`
+          : `${session.id}:logical:tool:${data.callId}`,
         callId: data.callId,
         name: data.name,
         arguments: data.arguments,
@@ -3339,13 +3465,13 @@ async function reconstructSessionArtifact(
         eventSeq: event.seq,
         raw,
       };
-      pendingToolCalls.set(data.callId, call);
-      if (typeof data.callId === 'string' && data.callId) {
-        // A durable dispatch root must resolve to exactly one outer call. Keep
-        // ordinary tool pairing behavior unchanged, but make duplicate root
-        // identity permanently ambiguous for the Phase 2B topology projector.
-        toolCallsById.set(data.callId, toolCallsById.has(data.callId) ? null : call);
+      if (data.name === 'run_code' && runCodeStep && stepStateFor(data.turn, data.step)) {
+        call.runCodeStep = runCodeStep;
       }
+      appendGroupedRow(tools.pending, data.callId, call);
+      if (header.version === 4 && tools === ownedTools) appendGroupedRow(nativeOperationsByCall, data.callId, event);
+      // Approval and prune links require a unique call ID in this segment.
+      tools.callsById.set(data.callId, repeated ? null : call);
     } else if (event.type === 'tool/result') {
       if (!isAppendSurfaceOp(event.surfaceOp)) {
         const logical = makeProtocolEvent(session.id, event, raw, 'tool/result', {
@@ -3358,19 +3484,17 @@ async function reconstructSessionArtifact(
         continue;
       }
       const callId = toolResultCallId(event);
-      const pending = pendingToolCalls.get(callId);
-      if (header.version === 4 && event.surfaceOp === 'append' && event.seq >= childOwnedStartSeq) {
-        const count = nativeAppendResultsByCall.get(callId) || 0;
-        nativeAppendResultsByCall.set(callId, count + 1);
+      if (header.version === 4 && event.surfaceOp === 'append' && tools === ownedTools) {
+        appendGroupedRow(nativeOperationsByCall, callId, event);
       }
-      // Fork repair writes child-owned closers for inherited open calls. Keep
-      // that result as its own evidence instead of joining across ownership.
-      // A requested call that never started is not an executed operation.
-      if (header.version === 4 && (
-        (pending && pending.eventSeq < childOwnedStartSeq && event.seq >= childOwnedStartSeq)
-        || data.error?.code === 'TOOL_NOT_STARTED'
-      )) {
-        pendingToolCalls.delete(callId);
+      const calls = tools.pending.get(callId);
+      const pending = calls?.length === 1 ? calls[0] : null;
+      // A v4 reference requires a matching open call even when the result ID
+      // is new. Only reference-free results can stand alone in that format.
+      const unowned = !pending && (inheritedTools.callsById.has(callId) || tools.callsById.has(callId)
+        || (header.version === 4 && (event.sourceEventSeqs !== undefined || data.error?.code === 'TOOL_NOT_STARTED')));
+      if (unowned || (header.version === 0 && conflictsWithReusedV0Call(event, callId, pending, tools, inheritedTools))
+          || (pending && header.version === 4 && !storage.matchesFormat4ToolResult(pending.eventSeq, pending, event))) {
         session.logicalEvents.push(makeProtocolEvent(session.id, event, raw, 'tool/result', {
           role: 'system',
           preview: truncatePreview(toolResultText(event) || 'Tool result'),
@@ -3381,8 +3505,12 @@ async function reconstructSessionArtifact(
         continue;
       }
       if (pending) {
-        pendingToolCalls.delete(callId);
+        tools.pending.delete(callId);
         const { logical, shortHandoff } = addPendingToolResult(session, pending, raw, event);
+        pending.logical = logical;
+        if (runCodeStep && pending.runCodeStep === runCodeStep && isRunCodeRecovery(pending, event, header.version)) {
+          pending.recovered = true;
+        }
         originalToolResultsBySeq.set(event.seq, {
           event,
           raw,
@@ -3461,7 +3589,7 @@ async function reconstructSessionArtifact(
       });
     } else if ((header.version === 0 && (event.type === 'tool/code-dispatch-start' || event.type === 'tool/code-dispatch'))
         || (header.version === 4 && (event.type === 'tool/ptc-dispatch-start' || event.type === 'tool/ptc-dispatch'))) {
-      codeDispatchRows.push({ event, raw });
+      tools.dispatchRows.push({ event, raw, roots: tools.pending.get(data.rootCallId) });
     } else if (TOOL_WORKFLOW_EVENT_TYPES.has(event.type)) {
       workflowRows.push({ event, raw });
     } else if (event.type === 'session/title') {
@@ -3613,30 +3741,25 @@ async function reconstructSessionArtifact(
   for (const { call, event, logical, shortHandoff } of originalToolResultsBySeq.values()) {
     throwIfAborted(signal);
     if (header.version !== 4 || event.surfaceOp !== 'append' || call.eventSeq < childOwnedStartSeq
-        || logical.status !== 'success' || toolCallsById.get(call.callId) !== call
-        || nativeAppendResultsByCall.get(call.callId) !== 1) continue;
-    if (shortHandoff || (call.name === 'apply_patch'
-        && isStoppedNativePatch(call.name, parseToolArguments(call.arguments), event.data.meta))) {
+        || logical.status !== 'success') continue;
+    if (!shortHandoff && !(call.name === 'apply_patch'
+        && isStoppedNativePatch(call.name, parseToolArguments(call.arguments), event.data.meta))) continue;
+    if (storage.uniqueFormat4ToolResult(call.eventSeq, call, event, nativeOperationsByCall.get(call.callId))) {
       logical.status = 'incomplete';
       logical.severity = 'warning';
     }
   }
   applyDeepSeekLineage(session);
   const seedBoundary = resolveSeedBoundary(session, expectedSeq);
-  // Only calls that belong to the child continuation may become child-owned
-  // incomplete operations. An inherited open call would be parent history.
-  for (const call of pendingToolCalls.values()) {
-    if (seedBoundary === null || call.eventSeq >= seedBoundary) {
-      makeIncompleteToolEvent(session, call);
-    }
-  }
-  projectCodeDispatches(session, codeDispatchRows, toolCallsById, header.version);
+  finishOpenToolCalls(session, ownedTools);
+  projectCodeDispatches(session, inheritedTools, header.version);
+  projectCodeDispatches(session, ownedTools, header.version);
   projectWorkflowRuns(session, workflowRows);
   projectRetryLifecycles(session, retryRows);
   projectGoalState(session, goalRows);
   projectTodoSnapshots(session, todoRows);
   projectCommandLifecycles(session, commandRows, seedBoundary);
-  projectApprovalLifecycles(session, approvalRows, toolCallsById, seedBoundary);
+  projectApprovalLifecycles(session, approvalRows, ownedTools, seedBoundary);
   sortProjectedLogicalEventsByRawOrder(session);
   applyDeepSeekSeedOwnership(session, seedBoundary, expectedSeq);
   projectToolResultPrunes(
@@ -3644,7 +3767,7 @@ async function reconstructSessionArtifact(
     pruneRows,
     replacementToolResultRows,
     originalToolResultsBySeq,
-    toolCallsById,
+    ownedTools.callsById,
     seedBoundary,
     header.version,
   );
@@ -3672,7 +3795,8 @@ function reportArtifactFailure(error, filePath, onDiagnostic, signal) {
   if (error?.name === 'AbortError') throw error;
   const expected = new Set(['DEEPSEEK_STORAGE_INVALID', 'DEEPSEEK_FORMAT_VERSION_UNSUPPORTED',
     'DEEPSEEK_STORAGE_EMPTY', 'DEEPSEEK_HEADER_UNCOMMITTED', 'DEEPSEEK_HEADER_RESOURCE_EXHAUSTED',
-    'DEEPSEEK_ZSTD_UNAVAILABLE', 'DEEPSEEK_SOURCE_BUSY', 'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO']);
+    'DEEPSEEK_ZSTD_UNAVAILABLE', 'DEEPSEEK_SOURCE_BUSY', 'SOURCE_ARTIFACT_UNREADABLE',
+    'ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'EACCES', 'EPERM', 'EIO', 'EBUSY']);
   if (!expected.has(error?.code)) throw error;
   onDiagnostic?.({ code: error.code.startsWith('DEEPSEEK_') ? error.code : 'SOURCE_ARTIFACT_UNREADABLE',
     path: filePath, message: error.message });
@@ -3688,7 +3812,7 @@ async function discoverDeepSeekProjects({ sourceHome, signal, onDiagnostic, ...o
     let header;
     let stat;
     try {
-      stat = await fsp.stat(filePath);
+      stat = await storage.statRegularArtifact(filePath);
       header = await storage.readSessionHeader(filePath, storage.compressionForArtifact(filePath), signal);
     } catch (error) {
       reportArtifactFailure(error, filePath, onDiagnostic, signal);
@@ -3742,7 +3866,7 @@ async function collectArtifactFiles(root, signal, onDiagnostic) {
       entries = await fsp.readdir(dir, { withFileTypes: true });
     } catch (error) {
       throwIfAborted(signal);
-      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO'].includes(error?.code)) throw error;
+      if (!['ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'EACCES', 'EPERM', 'EIO'].includes(error?.code)) throw error;
       const code = dir === root
         ? (error.code === 'ENOENT' ? 'SOURCE_ROOT_NOT_FOUND'
           : error.code === 'ENOTDIR' ? 'SOURCE_ROOT_NOT_DIRECTORY' : 'SOURCE_ROOT_UNREADABLE')
@@ -3926,6 +4050,7 @@ async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, on
   let skippedFileCount = excludedFileCount;
   let unknownFileCount = 0;
   let candidateBytes = 0;
+  const idCounts = new Map();
   for (const filePath of files) {
     throwIfAborted(signal);
     const relFile = path.relative(sessionsRoot, filePath).replace(/\\/g, '/');
@@ -3936,8 +4061,9 @@ async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, on
     let header;
     let stat;
     try {
+      // Capture the physical identity before admission, including exact inode bits.
+      stat = await storage.statRegularArtifact(filePath, { bigint: true });
       header = await storage.readSessionHeader(filePath, storage.compressionForArtifact(filePath), signal);
-      stat = await fsp.stat(filePath);
     } catch (error) {
       reportArtifactFailure(error, filePath, diagnostics.add, signal);
       skippedFileCount += 1;
@@ -3948,8 +4074,9 @@ async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, on
       else skippedFileCount += 1;
       continue;
     }
-    candidateBytes += stat.size;
-    candidates.push({ filePath, relFile, header, bytes: stat.size });
+    candidateBytes += Number(stat.size);
+    candidates.push({ filePath, relFile, header, identity: storage.fileIdentity(stat) });
+    idCounts.set(header.id, (idCounts.get(header.id) || 0) + 1);
   }
 
   const queryStoreBuilder = createProjectQueryStoreBuilder({
@@ -3967,12 +4094,18 @@ async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, on
 
   for (const candidate of candidates) {
     throwIfAborted(signal);
+    if (idCounts.get(candidate.header.id) !== 1) {
+      diagnostics.add({ code: 'DEEPSEEK_SESSION_ID_AMBIGUOUS', path: candidate.filePath,
+        message: 'Multiple selected directories claim the same DeepSeek session ID. No copy was indexed.' });
+      skippedFileCount += 1;
+      continue;
+    }
     onProgress?.({ phase: 'parsing', sessionId: candidate.header.id });
     let session;
     try {
       session = await parseSessionArtifact(
         candidate.filePath, candidate.relFile, resolvedRepo, signal,
-        { compression: storage.compressionForArtifact(candidate.filePath), projectPathContext: context.serialized },
+        { compression: storage.compressionForArtifact(candidate.filePath), candidate, projectPathContext: context.serialized },
       );
     } catch (error) {
       reportArtifactFailure(error, candidate.filePath, diagnostics.add, signal);

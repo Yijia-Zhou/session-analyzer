@@ -6,8 +6,10 @@ const path = require('node:path');
 const { embeddedStreamFacts } = require('./deepseek-harness-stream');
 const { catalogForSender, subagentSessionLink } = require('./deepseek-subagents');
 const { sanitizeLogicalDetailValue, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
+const { jsonExceedsDepth } = require('./search-json');
 
 const SOURCE_KIND = storage.DEEPSEEK_SOURCE_KIND;
+const DISPLAY_DEPTH = 32;
 const WORKFLOW_EVENT_TYPES = new Set([
   'tool-workflow/run-start',
   'tool-workflow/run-end',
@@ -76,12 +78,19 @@ function sectionKv(entries, purpose, title = '') {
   };
 }
 
+// Physical JSON and JSON-encoded arguments can both be much deeper than the
+// renderer or HTTP encoder supports. Never clip the records used for matching.
+function displayValue(value) {
+  return jsonExceedsDepth(value, DISPLAY_DEPTH)
+    ? sanitizeLogicalDetailValue(value, { maxDepth: DISPLAY_DEPTH }) : value;
+}
+
 function sectionRawJson(value, title = 'Residual source fields') {
   return {
     purpose: 'fallback',
     type: 'raw_json',
     title,
-    value,
+    value: displayValue(value),
     expanded: false,
   };
 }
@@ -571,19 +580,8 @@ function uniqueDirectMetadataOwner(records, parsedByOrdinal, session, call, resu
       || !Object.hasOwn(result.data, 'meta')
       || records.filter(record => record.type === 'tool/call').length !== 1
       || records.filter(record => record.type === 'tool/result').length !== 1) return false;
-  const callId = call.data?.callId;
-  if (typeof callId !== 'string' || !callId || result.surfaceOp !== 'append'
-      || result.data?.message?.toolCallId !== callId) return false;
-  const boundary = session.forkEvidence?.seedBoundarySeq ?? -1;
-  let calls = 0;
-  let results = 0;
-  for (const record of parsedByOrdinal.values()) {
-    if (record.seq < boundary) continue;
-    if (record.type === 'tool/call' && record.data?.callId === callId) calls += 1;
-    if (record.type === 'tool/result' && record.surfaceOp === 'append'
-        && record.data?.message?.toolCallId === callId) results += 1;
-  }
-  return calls === 1 && results === 1;
+  return storage.uniqueFormat4ToolResult(call.seq, call.data, result, parsedByOrdinal.values(),
+    session.forkEvidence?.seedBoundarySeq ?? 0);
 }
 
 function detailForToolOperation(event, session, parsedByOrdinal, locale) {
@@ -595,17 +593,18 @@ function detailForToolOperation(event, session, parsedByOrdinal, locale) {
   );
   const call = records.find((candidate) => candidate.type === 'tool/call');
   const result = records.find((candidate) => candidate.type === 'tool/result');
+  const parsed = parseToolArguments(call?.data?.arguments);
+  const args = displayValue(parsed);
+  const requestText = args ? JSON.stringify(args, null, 2) : call?.data?.arguments;
   if (call) {
     const toolName = String(call.data?.name || '').toLowerCase();
     if (toolName === 'bash' || toolName === 'pwsh') {
-      const parsed = parseToolArguments(call.data.arguments);
-      const command = typeof parsed?.command === 'string' ? parsed.command : call.data.arguments;
+      const command = typeof parsed?.command === 'string' ? parsed.command : requestText;
       const request = sectionCode(command, toolName === 'pwsh' ? 'powershell' : 'shell', 'request', 'Command', '');
       if (request) detail.timelineSections.push(request);
     } else {
-      const parsed = parseToolArguments(call.data.arguments);
       const request = sectionCode(
-        parsed ? JSON.stringify(parsed, null, 2) : call.data.arguments,
+        requestText,
         'json',
         'request',
         'Tool arguments',
@@ -621,9 +620,8 @@ function detailForToolOperation(event, session, parsedByOrdinal, locale) {
   const entries = [];
   if (call?.data?.callId) entries.push({ key: 'Call ID', value: call.data.callId });
   if (call) {
-    const parsed = parseToolArguments(call.data.arguments);
     const fullRequest = sectionCode(
-      parsed ? JSON.stringify(parsed, null, 2) : call.data.arguments,
+      requestText,
       'json',
       'request',
       'Full request evidence',
@@ -646,7 +644,7 @@ function detailForToolOperation(event, session, parsedByOrdinal, locale) {
     ));
   }
   if (uniqueDirectMetadataOwner(records, parsedByOrdinal, session, call, result)) {
-    appendOperationMetadata(detail, call.data.name, parseToolArguments(call.data.arguments), result, locale);
+    appendOperationMetadata(detail, call.data.name, parsed, result, locale);
   }
   return appendOriginalToolResultPruneDetail(appendShellResultDetail(detail, event), event, session);
 }
@@ -724,7 +722,7 @@ function detailForCodeModeOperation(event, session, parsedByOrdinal) {
   );
   const call = records.find((candidate) => candidate.type === 'tool/call');
   const result = records.find((candidate) => candidate.type === 'tool/result');
-  const args = parseToolArguments(call?.data?.arguments);
+  const args = displayValue(parseToolArguments(call?.data?.arguments));
   const code = typeof args?.code === 'string' ? args.code : '';
   // Current PTC supports multiple runtime languages, but the call records only
   // code and description. Do not infer a language from source text.
@@ -775,7 +773,7 @@ function detailForCodeDispatch(event, session, parsedByOrdinal, topology, locale
     || candidate.type === 'tool/ptc-dispatch');
   const source = start || settled;
   const request = sectionCode(
-    source ? JSON.stringify(source.data?.arguments, null, 2) : '',
+    source ? JSON.stringify(displayValue(source.data?.arguments), null, 2) : '',
     'json',
     'request',
     'Tool arguments',
@@ -1592,7 +1590,7 @@ function detailForProtocolEvent(event, session, parsedByOrdinal, locale) {
       ...(parsedByOrdinal.get(0)?.version === 4 ? []
         : [{ key: 'System prompt bytes', value: Buffer.byteLength(data.header?.system || '', 'utf8') }]),
       { key: 'Tool schemas', value: Array.isArray(data.header?.tools) ? data.header.tools.length : 0 },
-      ...(data.header?.adapterDefaults ? [{ key: 'Adapter defaults', value: JSON.stringify(data.header.adapterDefaults) }] : []),
+      ...(data.header?.adapterDefaults ? [{ key: 'Adapter defaults', value: JSON.stringify(displayValue(data.header.adapterDefaults)) }] : []),
     ], 'context', 'Request envelope'));
   } else if (event.subtype === 'assistant/attempt') {
     const facts = appendEmbeddedStreamEvidence(detail, data.stream);
@@ -1634,7 +1632,7 @@ function detailForProtocolEvent(event, session, parsedByOrdinal, locale) {
         'Request ID': recordedText(message.source.rpcId),
         'Client time zone': recordedText(message.source.clientTimeZone),
       }) : []),
-      ...(sourceEvent?.surfaceOp ? [{ key: 'Surface operation', value: typeof sourceEvent.surfaceOp === 'string' ? sourceEvent.surfaceOp : JSON.stringify(sourceEvent.surfaceOp) }] : []),
+      ...(sourceEvent?.surfaceOp ? [{ key: 'Surface operation', value: typeof sourceEvent.surfaceOp === 'string' ? sourceEvent.surfaceOp : JSON.stringify(displayValue(sourceEvent.surfaceOp)) }] : []),
       ...(Number.isSafeInteger(data.headerSeq) ? [{ key: 'Tool header seq', value: data.headerSeq }] : []),
     ], 'traceability', 'Context message evidence');
     detail.inspectorSections.push(namedContinuation ? i18n.localizeSection(context, locale) : context);
@@ -1710,7 +1708,7 @@ function detailForProtocolEvent(event, session, parsedByOrdinal, locale) {
       { key: 'Agent model', value: data.agentModel },
       ...(data.agentReasoningEffort ? [{ key: 'Agent reasoning effort', value: data.agentReasoningEffort }] : []),
       { key: 'Persona', value: data.persona },
-      { key: 'Tool filter', value: data.toolFilter ? JSON.stringify(data.toolFilter) : '' },
+      { key: 'Tool filter', value: data.toolFilter ? JSON.stringify(displayValue(data.toolFilter)) : '' },
     ], 'traceability', 'Descriptor provenance');
     if (supplemental) detail.inspectorSections.push(supplemental);
   } else if (event.subtype === 'compaction/prune') {
@@ -1815,7 +1813,7 @@ function rawDetailFor(raw, parsed, session, parsedByOrdinal, locale) {
         purpose: 'fallback',
         type: 'raw_json',
         title: 'Physical storage record',
-        value: parsed,
+        value: displayValue(parsed),
         expanded: true,
       }]
       : [{

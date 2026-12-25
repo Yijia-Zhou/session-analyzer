@@ -362,7 +362,18 @@ function removeMaterializedForkCycles(mainSessions) {
     session.forkStorageMode = '';
     session.forkEvidence = null;
   }
+}
+
+// Pointer evidence can still promote provisional parents. Wait for that pass
+// before committing any continuation-only timestamps or hiding a copied prefix.
+function finalizeMaterializedForks(mainSessions) {
+  const retained = new Set(mainSessions.filter(session => session.matchesRepo).map(session => session.id));
   for (const session of mainSessions) {
+    if (session.forkStorageMode === 'materialized' && !retained.has(session.forkedFromSessionId)) {
+      session.forkedFromSessionId = '';
+      session.forkStorageMode = '';
+      session.forkEvidence = null;
+    }
     const continuationTimes = session._materializedContinuationTimes;
     if (session.forkStorageMode === 'materialized' && continuationTimes) {
       session.startedAt = continuationTimes.startedAt;
@@ -423,6 +434,7 @@ function inferClaudeForkRelationships(sessions) {
   inferMaterializedForks(mainSessions, bySourceId);
   removeMaterializedForkCycles(mainSessions);
   inferPointerForks(mainSessions);
+  finalizeMaterializedForks(mainSessions);
 
   for (const session of sessions) {
     delete session._foreignSessionIds;

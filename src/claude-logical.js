@@ -11,6 +11,7 @@ function createClaudeLogicalBuilder(deps) {
     rawRef,
     recordedDuration,
     sameRecordedCommand,
+    singleTagValue,
     stringifyValue,
     stringifySearchValue,
     taskStopReceiptEchoesResult,
@@ -84,6 +85,7 @@ function createClaudeLogicalBuilder(deps) {
       effort: String(fields.effort || runtimeRaw?.effort || ''),
       ...(provenance ? { provenance } : {}),
       ...(fields.callId ? { callId: fields.callId } : {}),
+      ...(fields.resultRef ? { resultRef: fields.resultRef } : {}),
       ...(fields.agentId ? { agentId: fields.agentId } : {}),
       ...(fields.messageId ? { messageId: fields.messageId } : {}),
       ...(fields.blockIndex != null ? { blockIndex: fields.blockIndex } : {}),
@@ -341,16 +343,6 @@ function createClaudeLogicalBuilder(deps) {
     };
   }
 
-  function singleTagValue(text, tag) {
-    const open = `<${tag}>`;
-    const close = `</${tag}>`;
-    const start = text.indexOf(open);
-    if (start < 0 || text.indexOf(open, start + open.length) >= 0) return null;
-    const end = text.indexOf(close, start + open.length);
-    if (end < 0 || text.indexOf(close, end + close.length) >= 0) return null;
-    return text.slice(start + open.length, end);
-  }
-
   function tagCount(text, marker) {
     let count = 0;
     let offset = 0;
@@ -364,6 +356,7 @@ function createClaudeLogicalBuilder(deps) {
   }
 
   function trustedTaskNotificationText(raw) {
+    if (!raw._exactNotificationEvidence) return '';
     if (
       raw.recordType === 'queue-operation'
       && ['enqueue', 'remove'].includes(raw.payloadType)
@@ -500,9 +493,9 @@ function createClaudeLogicalBuilder(deps) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(toolUseId)) return null;
     if (!['completed', 'success', 'failed', 'error', 'declined', 'cancelled', 'canceled', 'stopped'].includes(status)) return null;
     if (!summary || summary.length > 4000) return null;
-    const outputFile = (singleTagValue(text, 'output-file') || '').trim().slice(0, 4000);
-    const result = (singleTagValue(text, 'result') || '').trim().slice(0, 16000);
-    const recovery = (singleTagValue(text, 'recovery') || '').trim().slice(0, 16000);
+    const outputFile = (singleTagValue(text, 'output-file') || '').trim();
+    const result = (singleTagValue(text, 'result') || '').trim();
+    const recovery = (singleTagValue(text, 'recovery') || '').trim();
     const usageText = singleTagValue(text, 'usage') || '';
     if (usageText && [
       'agent_count',
@@ -532,14 +525,13 @@ function createClaudeLogicalBuilder(deps) {
     } : null;
     const exitMatch = summary.match(/\(exit code (-?\d+)\)\s*$/i);
     const exitCode = exitMatch && Number.isSafeInteger(Number(exitMatch[1])) ? Number(exitMatch[1]) : null;
+    // Compare free text before redaction and clipping. IDs, status and
+    // counters retain their existing validated, normalized semantics.
     const fingerprint = JSON.stringify({
       taskId,
       toolUseId,
-      outputFile,
       status,
-      summary,
-      result,
-      recovery,
+      fields: raw._exactNotificationEvidence.fields,
       usage,
       exitCode,
     });
@@ -549,11 +541,11 @@ function createClaudeLogicalBuilder(deps) {
       sourceText: trustedTaskNotificationText(raw),
       taskId,
       toolUseId,
-      outputFile,
+      outputFile: outputFile.slice(0, 4000),
       status,
       summary,
-      result,
-      recovery,
+      result: result.slice(0, 16000),
+      recovery: recovery.slice(0, 16000),
       usage,
       exitCode,
       fingerprint,
@@ -636,7 +628,7 @@ function createClaudeLogicalBuilder(deps) {
     return { raw, sourceText, valid: true, status,
       summary: bounded(summary, 4000), result: bounded(result, 16000),
       outputFile: (values.get('output-file') || '').trim().slice(0, 4000),
-      recovery: '', usage: null, exitCode: null, fingerprint: sourceText };
+      recovery: '', usage: null, exitCode: null, fingerprint: raw._exactNotificationEvidence.source };
   }
 
   function launchCandidate(callKey, callMatch, resultMatch) {
@@ -848,19 +840,17 @@ function createClaudeLogicalBuilder(deps) {
         seen.add(notification.fingerprint);
         semanticNotifications.push(notification);
       }
-      const workflowMirrors = notifications.map((notification) => notification.raw.recordType).sort();
+      const mirrorTypes = notifications.map((notification) => notification.raw.recordType).sort();
+      const exactMirror = notifications.length === 2 && mirrorTypes[0] === 'queue-operation'
+        && mirrorTypes[1] === 'user'
+        && notifications[0].raw._exactNotificationEvidence.source === notifications[1].raw._exactNotificationEvidence.source;
       const workflowNotificationsAreValid = launch.kind !== 'async_workflow' || notifications.every((notification) => (
         notification.valid !== false
         && strictWorkflowTerminal(notification)
       ));
       const workflowNotificationSetIsExact = workflowNotificationsAreValid && (
-        notifications.length <= 1 || (
-        notifications.length === 2
-        && semanticNotifications.length === 1
-        && workflowMirrors[0] === 'queue-operation'
-        && workflowMirrors[1] === 'user'
-        && notifications[0].sourceText === notifications[1].sourceText
-      ));
+        notifications.length <= 1 || (semanticNotifications.length === 1 && exactMirror)
+      );
       const workflowAmbiguous = launch.kind === 'async_workflow'
         && (semanticNotifications.length > 1 || !workflowNotificationSetIsExact);
       const isBackground = ['background_mcp', 'monitor'].includes(launch.kind);
@@ -869,8 +859,7 @@ function createClaudeLogicalBuilder(deps) {
       // one such row or its exact queue mirror, never duplicate/conflict sets.
       const backgroundExact = notifications.length === 1
         ? notifications[0].raw.recordType === 'user'
-        : notifications.length === 2 && workflowMirrors[0] === 'queue-operation'
-          && workflowMirrors[1] === 'user' && notifications[0].sourceText === notifications[1].sourceText;
+        : exactMirror;
       const backgroundAmbiguous = isBackground && (!backgroundExact
         || notifications.some(notification => notification.valid === false));
       const ambiguous = workflowAmbiguous || backgroundAmbiguous;
@@ -948,10 +937,10 @@ function createClaudeLogicalBuilder(deps) {
     if (!match) return '';
     const { raw, result } = match;
     const block = raw.contentBlocks[result.blockIndex];
-    const text = blockSearchText(block);
+    const text = raw._deepSearch?.blocks[result.blockIndex].text ?? blockSearchText(block);
     if (text) return text;
     if (!hasUniqueStructuredResultOwner(match)) return '';
-    return raw.output || stringifySearchValue(raw.toolUseResult);
+    return raw.output || raw._deepSearch?.result || stringifySearchValue(raw.toolUseResult);
   }
 
   function webSearchDuration(structured) {
@@ -1017,6 +1006,7 @@ function createClaudeLogicalBuilder(deps) {
       ? Object.fromEntries(Object.entries(structuredResult).filter(([key]) => key !== 'bashEditDiff'))
       : structuredResult;
     const inputFiles = toolInputFiles(call.name, call.input);
+    const deepResult = structuredResult && result._deepSearch;
     const touchedFiles = [
       ...inputFiles,
       ...deltaTouchedFiles(supplements, inputFiles),
@@ -1044,9 +1034,9 @@ function createClaudeLogicalBuilder(deps) {
       preview: approvedPlan ? truncate(call.input.plan) : toolPreview(call, ordinaryKind),
       searchText: [
         call.name,
-        stringifySearchValue(call.input),
+        callRaw._deepSearch?.blocks[call.blockIndex].input ?? stringifySearchValue(call.input),
         resultText,
-        stringifySearchValue(searchableResult),
+        (bashEditDiff ? deepResult?.withoutDiff : deepResult?.result) ?? stringifySearchValue(searchableResult),
         bashEditSearchText,
         bashEditFiles.join('\n'),
         ownsResultMetadata ? result?.toolDenialKind : '',
@@ -1071,6 +1061,7 @@ function createClaudeLogicalBuilder(deps) {
       channels: raws.map((raw) => raw?.recordType),
       sourceOrder: callRaw.rawIndex * 100 + call.blockIndex,
       callId: call.id,
+      resultRef: resultMatch ? { rawId: result.rawId, blockIndex: resultMatch.result.blockIndex } : null,
       agentId,
       blockIndex: call.blockIndex,
       tags: [
@@ -1380,6 +1371,7 @@ function createClaudeLogicalBuilder(deps) {
 
   function apiErrorEvent(raw) {
     const text = raw.contentBlocks.map(blockSearchText).filter(Boolean).join('\n');
+    const search = raw._deepSearch?.blocks.map(block => block.text).filter(Boolean).join('\n') ?? text;
     return createEvent({
       id: `${raw.sessionId}:logical:error:${raw.line}`,
       timestamp: raw.timestamp,
@@ -1390,7 +1382,7 @@ function createClaudeLogicalBuilder(deps) {
       role: 'assistant',
       label: 'Error',
       preview: truncate(text || raw.parsed?.error || 'Claude API error'),
-      searchText: [text, raw.parsed?.error, raw.parsed?.apiErrorStatus].filter(Boolean).join('\n'),
+      searchText: [search, raw.parsed?.error, raw.parsed?.apiErrorStatus].filter(Boolean).join('\n'),
       severity: 'error',
       status: 'failed',
       raws: [raw],
@@ -1462,8 +1454,11 @@ function createClaudeLogicalBuilder(deps) {
   function protocolBlockEvent(raw, block, blockIndex, requestedSubtype = '') {
     const blockType = String(block?.type || 'unknown_block');
     const subtype = requestedSubtype || `${raw.recordType || 'record'}_${blockType}`;
-    const text = blockSearchText(block);
-    const structured = stringifySearchValue(block);
+    const search = raw._deepSearch?.blocks[blockIndex];
+    const display = blockSearchText(block);
+    const text = search?.text ?? display;
+    const structured = search?.structured ?? stringifySearchValue(block, { contentBlock: true });
+    const preview = display || (search ? stringifySearchValue(block, { contentBlock: true }) : structured);
     const failed = block?.is_error === true;
     return createEvent({
       id: `${raw.sessionId}:logical:protocol:${raw.line}:${blockIndex}`,
@@ -1474,7 +1469,7 @@ function createClaudeLogicalBuilder(deps) {
       layer: 'protocol',
       role: raw.role || 'system',
       label: subtype === 'unmatched_tool_result' ? 'Unmatched tool result' : humanize(subtype),
-      preview: truncate(text || structured || subtype),
+      preview: truncate(preview || subtype),
       searchText: [text, structured].filter(Boolean).join('\n'),
       severity: failed || raw.toolDenialKind ? 'warning' : 'normal',
       status: failed ? 'failed' : '',

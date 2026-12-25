@@ -2,6 +2,23 @@
 
 const { forEachJsonChunk } = require('./plain-value-stream');
 
+// Match sanitizeLogicalDetailValue's maxDepth: only containers at the
+// cutoff are omitted. Stop at the first one without walking its descendants.
+function jsonExceedsDepth(value, maxDepth) {
+  if (!value || typeof value !== 'object') return false;
+  if (maxDepth <= 0) return true;
+  const stack = [Object.values(value)];
+  while (stack.length) {
+    const children = stack.at(-1);
+    if (!children.length) { stack.pop(); continue; }
+    const child = children.pop();
+    if (!child || typeof child !== 'object') continue;
+    if (stack.length >= maxDepth) return true;
+    stack.push(Object.values(child));
+  }
+  return false;
+}
+
 // Source-owned policies decide which fields are textual evidence. Traversal
 // and encoding are iterative: JSON carried inside a string may be much deeper
 // than the bounded canonical descriptor/analysis schemas.
@@ -64,4 +81,4 @@ function projectSearchJson(value, policy) {
   return chunks.join('');
 }
 
-module.exports = { projectSearchJson };
+module.exports = { jsonExceedsDepth, projectSearchJson };

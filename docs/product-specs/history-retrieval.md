@@ -66,6 +66,8 @@ JSON responses identify `producer`, `operation`, `schemaVersion` and `contextRef
 
 An evidence reference identifies the source, session and event against verified source-version information. It must not silently retarget after source changes or resolve outside the instance's admitted project/source. Source verification allows reads after a restart when the source is unchanged; ephemeral context and navigation cursors may expire. References are locators, not authentication credentials or permanent archives. / 证据引用根据经核验的来源版本标识来源、会话和事件。来源变化后不能悄悄重定位，也不能解析到实例准入项目／来源以外。来源不变时允许重启后核验读取；临时上下文和导航游标可以过期。引用是定位符，不是认证凭据或永久归档。
 
+If accepted evidence changes or disappears, History reports `STALE_REFERENCE` whether the reader detects it while loading the Session or reopening the source for Raw or Detail. Obtain fresh references by rebuilding the snapshot and searching again. / 已接纳的证据发生变化或消失时，无论在加载会话时发现，还是在为原始记录或详情重新读取来源时发现，History 都返回 `STALE_REFERENCE`。重建快照并重新搜索即可获取新引用。
+
 ## Candidate diversity and scope / 候选会话覆盖与范围
 
 Search defaults to `order=diverse`: return each matching session's first eligible event before their second events, then continue by the same rule. Sessions are ordered by latest update (ID breaks ties); eligible events keep their session order. Artifact exclusion precedes the ordering. `order=session` retains the earlier grouped session order. These are deterministic discovery orders, not claims about decision importance or semantic relevance. / 搜索默认 `order=diverse`：先返回每个匹配会话首个合格事件，再返回各会话第二个，依此类推。会话按最近更新排序（ID 打破平局）；合格事件保留会话内顺序。工件排除先于排序。`order=session` 保留此前按会话分组的顺序。这些是确定性发现顺序，不表示决定重要性或语义相关性。
