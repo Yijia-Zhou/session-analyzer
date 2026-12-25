@@ -197,14 +197,22 @@ test('stopped native apply_patch reports an incomplete commit in direct and PTC 
   ];
   const data = await fixture(t, records, true);
   const statusOf = id => data.session.logicalEvents.find(event => event.id.endsWith(`:${id}`))?.status;
-  assert.equal(data.session.counts.patches, 11);
+  assert.equal(data.session.counts.patches, 12);
   assert.deepEqual(data.session.analysis.patchedFiles, [{ file: 'example.txt', count: 2 }]);
   for (const id of ['direct-patch', 'nested-patch', 'unknown']) assert.equal(statusOf(id), 'incomplete');
   for (const id of ['completed', 'other', 'wrong-name', 'malformed']) assert.equal(statusOf(id), 'success');
-  for (const id of ['legacy-patch', 'absent', 'invalid-meta', 'broken', 'duplicate-call', 'duplicate-result']) {
+  for (const id of ['legacy-patch', 'absent', 'invalid-meta', 'broken', 'duplicate-result']) {
     assert.equal(statusOf(id), 'completed', id);
   }
   assert.equal(statusOf('rejected'), 'failed');
+  const pending = data.session.logicalEvents.filter(event => event.id.endsWith(':duplicate-call'));
+  assert.deepEqual(pending.map(event => [event.kind, event.status, event.rawRefs.length]),
+    [['patch', 'incomplete', 1], ['patch', 'incomplete', 1]]);
+  const unassigned = data.session.logicalEvents.find(event => event.layer === 'protocol'
+    && event.subtype === 'tool/result' && event.rawRefs[0].sourceLocator.seq === records.findIndex(record =>
+      record.type === 'tool/result' && record.data.message.toolCallId === 'duplicate-call'));
+  assert.equal(unassigned.status, 'incomplete');
+  assert.equal(fallback(await data.detail('duplicate-result')), undefined);
   assert.deepEqual(fallback(await data.detail('direct-patch')).value, stopped);
   assert.deepEqual(fallback(await data.detail('nested-patch')).value, stopped);
   await data.exactRaw();

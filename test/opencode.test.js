@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { createOpenCodeFixture, insertSession, insertMessage, TIME } = require('./helpers/opencode-fixture');
+const { createOpenCodeFixture, insertSession, insertMessage, messageRow, TIME } = require('./helpers/opencode-fixture');
 const { buildOpenCodeIndex, opencodeAdapter, discoverOpenCodeProjects } = require('../src/opencode');
 const { validateIndexOwnershipForCommit, materializeSessionForIndex, readIndexedRawRecord,
   buildEventDetailForSession, supportedSourceKinds } = require('../src/source-adapters');
@@ -180,4 +180,46 @@ test('history search and evidence refs read the captured OpenCode source without
     const raw = await service.execute('read', { refs: detail.items[0].rawRefs, parts: ['raw'] });
     assert.match(JSON.stringify(raw), /HISTORY_OPENCODE_MARKER/);
   } finally { await service.close(); }
+});
+
+test('history read exposes readable OpenCode reasoning and marks empty reasoning unavailable', async (t) => {
+  const messages = [
+    messageRow({ data: JSON.stringify({ time: { created: TIME }, text: 'Exercise OpenCode reasoning', files: [] }) }),
+    messageRow({ id: 'msg_fixture_assistant', type: 'assistant', seq: 2, time_created: TIME + 10, time_updated: TIME + 900,
+      data: JSON.stringify({
+        time: { created: TIME + 10, completed: TIME + 900 },
+        content: [
+          { type: 'reasoning', text: 'OPENCODE_READABLE_THOUGHT' },
+          { type: 'reasoning', text: '' },
+          { type: 'text', text: 'OPENCODE_VISIBLE_ANSWER' },
+        ],
+        agent: 'build', model: { id: 'synthetic-model', providerID: 'synthetic' }, cost: 0,
+        tokens: { input: 7, output: 4, reasoning: 2, cache: { read: 0, write: 0 } },
+      }) }),
+    messageRow({ id: 'msg_fixture_idle', type: 'idle', seq: 3, time_created: TIME + 1000, time_updated: TIME + 1000,
+      data: JSON.stringify({ time: { created: TIME + 1000 }, outcome: 'succeeded' }) }),
+  ];
+  const f = await fixture(t, { messages });
+  const service = await createHistoryService({ repo: f.repoRoot, source: 'opencode', opencodeHome: f.sourceHome });
+  t.after(() => service.close());
+  const search = (layer) => service.execute('search', { layer, kind: 'reasoning', limit: 10, retrievalArtifacts: 'include' });
+  const { items: main } = await search('main');
+  const { items: protocol } = await search('protocol');
+  assert.equal(main.length, 1);
+  assert.equal(protocol.length, 1);
+  const [readable] = main;
+  const [empty] = protocol;
+  assert.ok(readable.eventId.endsWith(':content:0'));
+  assert.ok(empty.eventId.endsWith(':content:1'));
+  for (const extra of [{ textFormat: 'text' }, {}]) {
+    const read = await service.execute('read', { refs: [readable.ref, empty.ref], parts: ['message'], ...extra });
+    assert.equal(read.items[0].parts[0].available, true);
+    assert.match(read.items[0].parts[0].text, /OPENCODE_READABLE_THOUGHT/u);
+    assert.deepEqual(read.items[1].parts[0], { part: 'message', available: false });
+  }
+  const answer = await service.execute('search', { query: 'OPENCODE_VISIBLE_ANSWER', layer: 'main', kind: 'assistant_message' });
+  assert.equal(answer.items.length, 1);
+  const answerRead = await service.execute('read', { refs: [answer.items[0].ref], parts: ['message'], textFormat: 'text' });
+  assert.equal(answerRead.items[0].parts[0].available, true);
+  assert.match(answerRead.items[0].parts[0].text, /OPENCODE_VISIBLE_ANSWER/u);
 });

@@ -53,6 +53,30 @@ The [2026-09-29 follow-up](../design-docs/claude-2.1.283-compatibility.md) captu
 
 ## Tracked items / 跟踪条目
 
+<a id="cross-source-tool-result-availability"></a>
+
+### 38. Tool result availability across sources / 跨来源工具结果可用性
+
+Open. In seven-source synthetic History reads, a call without a completed result returns `result.available=false` for Claude Code, Codex and DeepSeek Harness. pi, OpenCode, Qoder and WorkBuddy return `true` with an explanatory notice. An empty text result follows the same split. For whitespace alone DeepSeek also returns `true`. Both text and structured reads agree within each source. Distinct request markers and one nonempty result showed no transfer between calls. Writer frequency is unknown. / 待处理。七来源合成样本的 History 读取中，调用缺少已完成结果时，Claude Code、Codex 和 DeepSeek Harness 返回 `result.available=false`，pi、OpenCode、Qoder 和 WorkBuddy 则返回 `true` 并附说明。空串结果也有相同分歧。结果只有空白时，DeepSeek 也返回 `true`。各来源内部的纯文本和结构化读取一致。用不同请求标记和一个非空结果检查，未发现跨调用串用。原生写入频率未知。
+
+Decide how [History](../../src/history-presentation.js) distinguishes a notice, successful empty output, a non-text result and a pending or unmatched call. Cover these states in both formats while preserving status, request pairing, output evidence and Raw references. / 明确 [History](../../src/history-presentation.js) 如何区分说明、成功但无输出、非文本结果及待完成或未配对调用。用两种格式覆盖这些状态，保留状态、请求配对、输出依据及 Raw 引用。
+
+<a id="cross-source-message-body-availability"></a>
+
+### 37. Ordinary message body availability across sources / 跨来源普通消息正文可用性
+
+Open. Synthetic `user_message` and `assistant_message` samples exposed different History `message` results for blank text. Claude Code skips blank blocks, Codex retains events with no available body, pi skips empty strings but accepts whitespace, and OpenCode, Qoder and WorkBuddy can return available blank bodies. An attachment-only [OpenCode user message](../../src/opencode-detail.js) can return `User context`. An empty [DeepSeek user message](../../src/deepseek-harness-detail.js) can return record metadata. DeepSeek assistant replies are handled separately. Native writer reachability and frequency remain unverified for these inputs. / 待处理。合成的 `user_message` 和 `assistant_message` 在空白文本下产生不同的 History `message` 结果。Claude Code 跳过空白块，Codex 保留事件但没有可用正文，pi 跳过空串却接受纯空白，OpenCode、Qoder 和 WorkBuddy 可将空白正文标为可用。仅含附件的 [OpenCode 用户消息](../../src/opencode-detail.js) 可能返回 `User context`，空的 [DeepSeek 用户消息](../../src/deepseek-harness-detail.js) 可能返回记录元数据。DeepSeek 助手回复已单独处理。尚未确认各原生客户端是否会写入这些输入及其频率。
+
+Define event retention and body availability separately. Test both History formats, Detail and counts with empty strings, whitespace, adjacent valid text and attachment-only messages. Preserve attachments, quotes, provenance and Raw access. / 分别明确事件保留条件和正文可用条件。用空串、纯空白、相邻有效文字及仅含附件的消息验证两种 History 格式、详情和计数。保留附件、引用、来源依据及 Raw 读取能力。
+
+<a id="cross-source-empty-reasoning-contract"></a>
+
+### 36. Cross-source empty reasoning layer and detail contract / 跨来源空推理的分层与详情契约
+
+Resolved in the v0.3.0 development change. [Reasoning text ownership](../design-docs/logical-event-timeline.md#logical-event--逻辑事件) now determines Main membership and Detail text. Empty blocks retain Protocol or parent Raw evidence. The History and static text guard remains in place. [Seven-source tests](../../test/empty-reasoning.test.js) cover counts, folding, physical readback and both History formats. [Browser tests](../../e2e/browser-detail.test.js) check Main for all seven sources and expand retained empty reasoning cards in Protocol. / 已在 v0.3.0 开发改动中解决。[推理正文归属规则](../design-docs/logical-event-timeline.md#logical-event--逻辑事件)决定是否进入主层及详情正文来源，空块仍保留协议层或父级原始记录依据。History 与静态文本的防护保持不变。[七来源测试](../../test/empty-reasoning.test.js)覆盖计数、折叠、原始记录回读和两种 History 格式，[浏览器测试](../../e2e/browser-detail.test.js)核验七种来源的主时间线，并在协议层展开保留的空推理卡片。
+
+Claude Code reports [#68768](https://github.com/anthropics/claude-code/issues/68768) and [#87947](https://github.com/anthropics/claude-code/issues/87947) describe persisted empty thinking alongside visible content or a signature. Synthetic fixtures reproduce the display problem. The frequency in native logs is unknown. / 所列 Claude Code 上游报告描述了空思考与可见内容或签名一同持久化的情形。合成用例复现了展示问题，真实日志中的出现频率未知。
+
 <a id="opencode-retirement-cleanup-test"></a>
 
 ### 35. OpenCode retirement cleanup test timing / OpenCode 退役清理测试时序

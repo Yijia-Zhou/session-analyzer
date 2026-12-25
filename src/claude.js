@@ -7,7 +7,6 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
-const readline = require('node:readline');
 const { isDeepStrictEqual } = require('node:util');
 const { performance } = require('node:perf_hooks');
 const {
@@ -71,6 +70,22 @@ const claudeReuseEvidenceBySession = new WeakMap();
 const claudeStrictReuseEvidenceByIndex = new WeakMap();
 const CLAUDE_MATERIALIZATION_SCHEMA_VERSION = 1;
 const claudeSearch = createSessionQuery();
+
+// dev and ino can differ below the precision of a JavaScript Number.
+// Only the byte count crosses into numeric stream offsets.
+async function sourceStat(target) {
+  const stat = await fsp.stat(target, { bigint: true });
+  const size = Number(stat.size);
+  if (!Number.isSafeInteger(size) || size < 0) throw new RangeError('Claude source size exceeds safe offsets');
+  return {
+    dev: stat.dev,
+    ino: stat.ino,
+    size,
+    mtime: new Date(Math.round(Number(stat.mtimeNs) / 1e6)),
+    isFile: () => stat.isFile(),
+    isDirectory: () => stat.isDirectory(),
+  };
+}
 
 function sourceFileIdentity(stat) {
   return {
@@ -144,6 +159,7 @@ function candidateReuseEvidence(candidate) {
     unsupportedFormat: String(candidate.unsupportedFormat || ''),
     bytes: Number(candidate.bytes || 0),
     sourceUpdatedAt: String(candidate.sourceUpdatedAt || ''),
+    sourceIdentity: candidate.sourceIdentity,
     transcriptFingerprint: String(candidate.transcriptFingerprint || ''),
     cwdSet: stableSetValues(candidate.cwdSet),
     invalidCwdEvidence: Boolean(candidate.invalidCwdEvidence),
@@ -154,8 +170,9 @@ function candidateReuseEvidence(candidate) {
 
 async function candidateStatStillMatches(candidate) {
   try {
-    const stat = await fsp.stat(candidate.filePath);
-    return stat.size === candidate.bytes && safeIso(stat.mtime) === candidate.sourceUpdatedAt;
+    const stat = await sourceStat(candidate.filePath);
+    return stat.size === candidate.bytes && safeIso(stat.mtime) === candidate.sourceUpdatedAt
+      && sameSourceIdentity(sourceFileIdentity(stat), candidate.sourceIdentity);
   } catch {
     return false;
   }
@@ -436,19 +453,51 @@ function unsupportedClaudeDiagnostics(candidates, onDiagnostic) {
   return diagnostics.summary;
 }
 
+// JSONL delimits records with LF. Split bytes before decoding so that UTF-8
+// characters (including U+2028 and U+2029) can span chunks without splitting
+// records. Only a CR immediately before LF belongs to the delimiter.
+async function scanClaudeJsonl(target, acceptedBytes, signal, onLine) {
+  let lineNumber = 0;
+  const fragments = [];
+  const prefix = await readClaudeDependencyPrefix(target, acceptedBytes, signal, (chunk) => {
+    let start = 0;
+    while (start < chunk.length) {
+      throwIfAborted(signal);
+      const end = chunk.indexOf(10, start);
+      if (end === -1) {
+        fragments.push(chunk.subarray(start));
+        break;
+      }
+      let line;
+      if (fragments.length) {
+        fragments.push(chunk.subarray(start, end));
+        line = Buffer.concat(fragments).toString('utf8');
+        fragments.length = 0;
+      } else {
+        line = chunk.toString('utf8', start, end);
+      }
+      onLine(line.endsWith('\r') ? line.slice(0, -1) : line, ++lineNumber);
+      start = end + 1;
+    }
+  });
+  throwIfAborted(signal);
+  if (fragments.length) onLine(Buffer.concat(fragments).toString('utf8'), ++lineNumber);
+  return prefix;
+}
+
 async function inspectClaudeSessionFile(candidate, options = {}) {
   const signal = options.signal;
   throwIfAborted(signal);
-  const stat = await fsp.stat(candidate.filePath);
+  const stat = await sourceStat(candidate.filePath);
   const acceptedBytes = stat.size;
   const acceptedIdentity = sourceFileIdentity(stat);
-  const transcriptFingerprint = crypto.createHash('sha256');
   const cwdSet = new Set();
   let invalidCwdEvidence = false;
   const uuids = new Set();
   const agentIds = new Set();
   const declaredSourceSessionIds = new Set();
   const referencedSessionIds = new Set();
+  let leadingSessionReference = '';
   let invalidSourceSessionIdentity = false;
   let unsupportedFormat = '';
   let sourceClientVersion = '';
@@ -456,54 +505,40 @@ async function inspectClaudeSessionFile(candidate, options = {}) {
   let startedAt = '';
   let updatedAt = '';
 
-  const stream = acceptedBytes > 0
-    ? fs.createReadStream(candidate.filePath, { start: 0, end: acceptedBytes - 1 })
-    : fs.createReadStream(candidate.filePath, { start: 0, end: 0 });
-  let sourceBytesRead = 0;
-  stream.on('data', (chunk) => {
-    sourceBytesRead += chunk.length;
-    transcriptFingerprint.update(chunk);
-  });
-  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
-  try {
-    for await (const line of lines) {
-      throwIfAborted(signal);
-      if (!line.trim()) continue;
-      lineCount += 1;
-      let record;
-      try {
-        record = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!isPlainObject(record)) continue;
-      if (isClaudeSdkStreamRecord(record)) unsupportedFormat = 'claude-sdk-stream';
-      const cwd = usableRecordCwd(record);
-      if (cwd) cwdSet.add(cwd);
-      if (Object.hasOwn(record, 'cwd') && (typeof record.cwd !== 'string' || record.cwd === '')) {
-        invalidCwdEvidence = true;
-      }
-      if (Object.hasOwn(record, 'sessionId')) {
-        const declaredIdentity = usableSourceSessionIdentity(record.sessionId);
-        if (declaredIdentity) declaredSourceSessionIds.add(declaredIdentity);
-        else invalidSourceSessionIdentity = true;
-      }
-      if (record.version && !sourceClientVersion) sourceClientVersion = String(record.version);
-      if (record.uuid) uuids.add(String(record.uuid));
-      if (record.agentId) agentIds.add(String(record.agentId));
-      const referencedIdentity = usableSourceSessionIdentity(record.session_id);
-      if (referencedIdentity) referencedSessionIds.add(referencedIdentity);
-      const timestamp = safeIso(record.timestamp);
-      if (timestamp && (!startedAt || timestamp < startedAt)) startedAt = timestamp;
-      if (timestamp && (!updatedAt || timestamp > updatedAt)) updatedAt = timestamp;
+  const prefix = await scanClaudeJsonl(candidate.filePath, acceptedBytes, signal, (line) => {
+    if (!line.trim()) return;
+    lineCount += 1;
+    let record;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      return;
     }
-  } finally {
-    lines.close();
-    stream.destroy();
-  }
+    if (!isPlainObject(record)) return;
+    if (isClaudeSdkStreamRecord(record)) unsupportedFormat = 'claude-sdk-stream';
+    const cwd = usableRecordCwd(record);
+    if (cwd) cwdSet.add(cwd);
+    if (Object.hasOwn(record, 'cwd') && (typeof record.cwd !== 'string' || record.cwd === '')) {
+      invalidCwdEvidence = true;
+    }
+    if (Object.hasOwn(record, 'sessionId')) {
+      const declaredIdentity = usableSourceSessionIdentity(record.sessionId);
+      if (declaredIdentity) declaredSourceSessionIds.add(declaredIdentity);
+      else invalidSourceSessionIdentity = true;
+    }
+    if (record.version && !sourceClientVersion) sourceClientVersion = String(record.version);
+    if (record.uuid) uuids.add(String(record.uuid));
+    if (record.agentId) agentIds.add(String(record.agentId));
+    const referencedIdentity = usableSourceSessionIdentity(record.session_id);
+    if (lineCount === 1) leadingSessionReference = referencedIdentity;
+    if (referencedIdentity) referencedSessionIds.add(referencedIdentity);
+    const timestamp = safeIso(record.timestamp);
+    if (timestamp && (!startedAt || timestamp < startedAt)) startedAt = timestamp;
+    if (timestamp && (!updatedAt || timestamp > updatedAt)) updatedAt = timestamp;
+  });
 
-  const verifiedStat = await fsp.stat(candidate.filePath);
-  if (sourceBytesRead !== acceptedBytes
+  const verifiedStat = await sourceStat(candidate.filePath);
+  if (prefix.bytesRead !== acceptedBytes
       || verifiedStat.size < acceptedBytes
       || !sameSourceIdentity(sourceFileIdentity(verifiedStat), acceptedIdentity)) {
     throw sourceSnapshotChangedError();
@@ -530,11 +565,12 @@ async function inspectClaudeSessionFile(candidate, options = {}) {
     sourceSessionId,
     sourceIdentityConflict,
     unsupportedFormat,
-    transcriptFingerprint: transcriptFingerprint.digest('hex'),
+    transcriptFingerprint: prefix.digest,
     sourceClientVersion,
     uuids,
     agentIds,
     foreignSessionIds,
+    leadingSessionReference,
     startedAt,
     updatedAt,
   };
@@ -549,8 +585,8 @@ function comparePrimaryIdentityCandidates(left, right) {
 function resolvePrimaryIdentityCandidates(inspected) {
   const accepted = [];
   const unsupported = [];
-  const duplicates = [];
-  const conflicts = [];
+  const invalidIdentities = [];
+  const conflictingCopies = [];
   const bySourceIdentity = new Map();
 
   for (const candidate of inspected) {
@@ -559,7 +595,7 @@ function resolvePrimaryIdentityCandidates(inspected) {
       continue;
     }
     if (candidate.sourceIdentityConflict || !candidate.sourceSessionId) {
-      conflicts.push(candidate);
+      invalidIdentities.push(candidate);
       continue;
     }
     const matches = bySourceIdentity.get(candidate.sourceSessionId) || [];
@@ -570,16 +606,15 @@ function resolvePrimaryIdentityCandidates(inspected) {
   for (const matches of bySourceIdentity.values()) {
     const fingerprints = new Set(matches.map((candidate) => candidate.transcriptFingerprint));
     if (fingerprints.size !== 1) {
-      conflicts.push(...matches);
+      conflictingCopies.push(matches);
       continue;
     }
     matches.sort(comparePrimaryIdentityCandidates);
     accepted.push(matches[0]);
-    duplicates.push(...matches.slice(1));
   }
 
   accepted.sort((left, right) => left.relFile.localeCompare(right.relFile));
-  return { accepted, conflicts, duplicates, unsupported };
+  return { accepted, invalidIdentities, conflictingCopies, unsupported };
 }
 
 function resolveClaudeAnalyzerIdentities(sessions) {
@@ -986,6 +1021,7 @@ const logicalBuilder = createClaudeLogicalBuilder({
   rawRef: claudeRawRef,
   recordedDuration,
   sameRecordedCommand,
+  singleTagValue: require('./claude-source').singleTagValue,
   stringifyValue: require('./claude-source').stringifyValue,
   stringifySearchValue: require('./claude-source').stringifySearchValue,
   taskStopReceiptEchoesResult,
@@ -1000,7 +1036,7 @@ async function parseClaudeSession(candidate, context) {
   try {
     stat = await observeMaterializationPhase(
       'adapter_source_metadata',
-      () => fsp.stat(candidate.filePath),
+      () => sourceStat(candidate.filePath),
     );
   } catch (error) {
     if (acceptedSnapshot && (error?.code === 'ENOENT' || error?.code === 'ENOTDIR')) {
@@ -1018,17 +1054,7 @@ async function parseClaudeSession(candidate, context) {
     throw snapshotFailure();
   }
   const session = makeSession(candidate, context);
-  const sourceHash = crypto.createHash('sha256');
-  let sourceBytesRead = 0;
-  const stream = acceptedBytes > 0
-    ? fs.createReadStream(candidate.filePath, { start: 0, end: acceptedBytes - 1 })
-    : fs.createReadStream(candidate.filePath, { start: 0, end: 0 });
-  stream.on('data', (chunk) => {
-    sourceBytesRead += chunk.length;
-    sourceHash.update(chunk);
-  });
-  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
-  let lineNumber = 0;
+  let prefix;
   const observeSourcePhases = hasMaterializationObserver();
   const streamStartedAt = observeSourcePhases ? performance.now() : 0;
   let recordCpuMs = 0;
@@ -1036,10 +1062,8 @@ async function parseClaudeSession(candidate, context) {
     notifyMaterializationObserver({ phase: 'adapter_source_stream', state: 'start' });
   }
   try {
-    for await (const line of lines) {
-      throwIfAborted(context.signal);
-      lineNumber += 1;
-      if (!line.trim()) continue;
+    prefix = await scanClaudeJsonl(candidate.filePath, acceptedBytes, context.signal, (line, lineNumber) => {
+      if (!line.trim()) return;
       const recordStartedAt = observeSourcePhases ? performance.now() : 0;
       try {
         let record;
@@ -1064,10 +1088,8 @@ async function parseClaudeSession(candidate, context) {
       } finally {
         if (observeSourcePhases) recordCpuMs += performance.now() - recordStartedAt;
       }
-    }
+    });
   } finally {
-    lines.close();
-    stream.destroy();
     if (observeSourcePhases) {
       const streamDurationMs = performance.now() - streamStartedAt;
       notifyMaterializationObserver({ phase: 'adapter_source_stream', state: 'end' });
@@ -1078,14 +1100,13 @@ async function parseClaudeSession(candidate, context) {
       );
     }
   }
-  const sourceFingerprint = sourceHash.digest('hex');
   const verifiedStat = await observeMaterializationPhase(
     'adapter_source_parse_final_verification',
-    () => fsp.stat(candidate.filePath),
+    () => sourceStat(candidate.filePath),
   );
-  if (sourceBytesRead !== acceptedBytes
+  if (prefix.bytesRead !== acceptedBytes
       || verifiedStat.size < acceptedBytes
-      || (acceptedSnapshot && sourceFingerprint !== acceptedSnapshot.digest)
+      || (acceptedSnapshot && prefix.digest !== acceptedSnapshot.digest)
       || (acceptedSnapshot
         && !sameSourceIdentity(sourceFileIdentity(verifiedStat), acceptedSnapshot.fileIdentity))) {
     throw snapshotFailure();
@@ -1130,9 +1151,9 @@ async function readContainedTextWithEvidence(sourceRoot, target) {
       },
     };
   }
-  const stat = await fsp.stat(state.filePath);
+  const stat = await sourceStat(state.filePath);
   const bytes = await fsp.readFile(state.filePath);
-  const verifiedStat = await fsp.stat(state.filePath);
+  const verifiedStat = await sourceStat(state.filePath);
   if (bytes.length !== stat.size
       || verifiedStat.size !== stat.size
       || !sameSourceIdentity(sourceFileIdentity(verifiedStat), sourceFileIdentity(stat))) {
@@ -1770,6 +1791,101 @@ function candidateProjectAssociation(candidate, repoRoot, clusters, context, pro
   return projectPathContains([...cluster.values()][0], selected) ? 'container-inferred' : '';
 }
 
+function selectClaudeProjectCandidates(inspected, repoRoot, pathContext, projectPathScopeRoot, onDiagnostic) {
+  const { accepted, invalidIdentities, conflictingCopies, unsupported } = resolvePrimaryIdentityCandidates(inspected);
+  unsupportedClaudeDiagnostics(unsupported, onDiagnostic);
+  const clusters = containerCwdClusters(accepted, pathContext, projectPathScopeRoot, onDiagnostic);
+  const associationFor = candidate => candidateProjectAssociation(
+    candidate, repoRoot, clusters, pathContext, projectPathScopeRoot,
+  );
+  // An invalid file can use existing project evidence but cannot establish
+  // a container cluster or supply an ID for copy or pointer resolution.
+  for (const candidate of invalidIdentities) {
+    if (!associationFor(candidate)) continue;
+    onDiagnostic({
+      code: 'CLAUDE_SESSION_ID_INVALID',
+      path: candidate.relFile,
+      message: 'The Claude transcript has an invalid session ID or conflicting IDs within the file. It was excluded.',
+    });
+  }
+  const reportConflict = (relFile) => {
+    const diagnostic = {
+      code: 'CLAUDE_SESSION_ID_AMBIGUOUS',
+      path: relFile,
+      message: 'Claude transcripts with the same session ID have different contents. All copies were excluded.',
+    };
+    onDiagnostic(diagnostic);
+  };
+  const pointerTargets = [];
+  for (const copies of conflictingCopies) {
+    // Only accepted owners establish container association for files without cwd.
+    const affected = copies.find(associationFor);
+    if (affected) reportConflict(affected.relFile);
+    const containers = new Map();
+    for (const copy of copies) {
+      if ((copy.cwdSet.size || copy.invalidCwdEvidence) && !associationFor(copy)) continue;
+      if (!containers.has(copy.containerPath)) containers.set(copy.containerPath, []);
+      containers.get(copy.containerPath).push(copy);
+    }
+    for (const localCopies of containers.values()) {
+      pointerTargets.push({ localCopies, reported: Boolean(affected) });
+    }
+  }
+
+  const candidates = [];
+  const selectedCandidates = [];
+  let skippedFileCount = unsupported.length;
+  for (const candidate of accepted) {
+    const association = associationFor(candidate);
+    if (!association && (candidate.cwdSet.size || candidate.invalidCwdEvidence)) {
+      skippedFileCount += 1;
+      continue;
+    }
+    const entry = { ...candidate, projectAssociation: association || POINTER_PROVISIONAL_ASSOCIATION };
+    candidates.push(entry);
+    if (association) selectedCandidates.push(entry);
+  }
+  return { candidates, selectedCandidates, skippedFileCount, pointerTargets, reportConflict };
+}
+
+function inferClaudeProjectForks(sessions, pointerTargets) {
+  if (!pointerTargets.some(target => !target.reported)) {
+    inferClaudeForkRelationships(sessions);
+    return [];
+  }
+
+  // Resolve ordinary ownership independently. For diagnostics only, check the
+  // same command, ancestry, container and prefix rules with one potential child
+  // per quarantined identity in each container. Never admit its transcript.
+  const primary = sessions.filter(session => !session.parentSessionId).map(session => ({ ...session }));
+  inferClaudeForkRelationships(sessions);
+  const retained = new Set(sessions.filter(session => session.matchesRepo).map(session => session.id));
+  const bySourceId = new Map(primary.map(session => [session.sourceSessionId, session]));
+  const targets = pointerTargets.map(({ localCopies, reported }) => {
+    const [first] = localCopies;
+    const affected = !reported && localCopies.find(copy => {
+      // A possible materialized prefix takes priority over a pointer. Do not
+      // infer ownership by parsing or choosing between conflicting bodies.
+      const owner = bySourceId.get(copy.leadingSessionReference);
+      return !owner || copy.uuids.isDisjointFrom(owner._rawUuidSet);
+    });
+    return {
+      id: first.filePath,
+      sourceSessionId: first.sourceSessionId,
+      sourceAbsFile: first.filePath,
+      affectedPath: affected?.relFile,
+    };
+  });
+  inferClaudeForkRelationships([...primary, ...targets]);
+  const paths = new Map();
+  for (const child of targets) {
+    if (child.affectedPath && child.projectAssociation === 'parent-inherited' && retained.has(child.forkedFromSessionId)) {
+      paths.set(child.sourceSessionId, child.affectedPath);
+    }
+  }
+  return [...paths.values()];
+}
+
 function eventKindCatalog(sessions) {
   const maps = { main: new Map(), protocol: new Map(), raw: new Map() };
   const add = (layer, value) => {
@@ -2012,7 +2128,7 @@ async function captureClaudeReuseTreeSnapshot(sourceRoot, containers, signal, kn
     throwIfAborted(signal);
     const safeDirectory = await containedRealPath(sourceRoot, directory);
     if (!safeDirectory) return;
-    const stat = await fsp.stat(safeDirectory);
+    const stat = await sourceStat(safeDirectory);
     if (!stat.isDirectory()) return;
     const entries = (await fsp.readdir(safeDirectory, { withFileTypes: true }))
       .sort((left, right) => left.name.localeCompare(right.name));
@@ -2045,9 +2161,9 @@ async function captureClaudeReuseTreeSnapshot(sourceRoot, containers, signal, kn
         });
         continue;
       }
-      const before = await fsp.stat(target);
+      const before = await sourceStat(target);
       const value = await readClaudeDependencyPrefix(target, before.size, signal);
-      const after = await fsp.stat(target);
+      const after = await sourceStat(target);
       if (value.bytesRead !== before.size
           || after.size !== before.size
           || !sameSourceIdentity(sourceFileIdentity(before), sourceFileIdentity(after))) {
@@ -2068,7 +2184,7 @@ async function captureClaudeReuseTreeSnapshot(sourceRoot, containers, signal, kn
 
 async function canReuseStrictClaudeIndex(previousIndex, currentEvidence, signal) {
   throwIfAborted(signal);
-  const previousEvidence = claudeStrictReuseEvidenceByIndex.get(previousIndex);
+  const previousEvidence = claudeStrictReuseEvidenceByIndex.get(previousIndex)?.source;
   if (!previousEvidence || !isDeepStrictEqual(previousEvidence, currentEvidence)) return false;
   return previousIndex.materializationDependencies instanceof Map;
 }
@@ -2202,10 +2318,6 @@ async function buildClaudeSourceBackedIndex({
     });
   }
 
-  const identityResolution = resolvePrimaryIdentityCandidates(inspected);
-  const identityCandidates = identityResolution.accepted;
-  unsupportedClaudeDiagnostics(identityResolution.unsupported, onDiagnostic);
-  const clusters = containerCwdClusters(identityCandidates, pathContext, projectPathScopeRoot, onDiagnostic);
   const currentStrictReuseEvidence = {
     sourceRoot: discovery.sourceRoot,
     repoRoot: resolvedRepo,
@@ -2219,10 +2331,15 @@ async function buildClaudeSourceBackedIndex({
       inspected,
     ),
   };
+  const { candidates, selectedCandidates, skippedFileCount, pointerTargets, reportConflict } =
+    selectClaudeProjectCandidates(inspected, resolvedRepo, pathContext, projectPathScopeRoot, onDiagnostic);
   if (previousIndex?.sourceKind === CLAUDE_SOURCE_KIND
       && normalizeFsPath(previousIndex.repoRoot || '') === normalizeFsPath(resolvedRepo)
       && path.resolve(previousIndex.claudeHome || previousIndex.sourceHome || '') === resolvedClaude
       && await canReuseStrictClaudeIndex(previousIndex, currentStrictReuseEvidence, signal)) {
+    // An exact source snapshot permits replay even beyond the sample limit.
+    const previousEvidence = claudeStrictReuseEvidenceByIndex.get(previousIndex);
+    previousEvidence.pointerConflicts.forEach(reportConflict);
     const reusedIndex = {
       ...previousIndex,
       sourceDiagnostics: diagnostics.summary,
@@ -2232,7 +2349,7 @@ async function buildClaudeSourceBackedIndex({
         reusedFileCount: previousIndex.sessions.length,
       },
     };
-    claudeStrictReuseEvidenceByIndex.set(reusedIndex, currentStrictReuseEvidence);
+    claudeStrictReuseEvidenceByIndex.set(reusedIndex, previousEvidence);
     emitProgress(onProgress, {
       phase: 'complete',
       repoRoot: resolvedRepo,
@@ -2244,23 +2361,6 @@ async function buildClaudeSourceBackedIndex({
     return reusedIndex;
   }
 
-  const candidates = identityCandidates
-    .map((candidate) => ({
-      ...candidate,
-      projectAssociation: candidateProjectAssociation(candidate, resolvedRepo, clusters, pathContext, projectPathScopeRoot),
-    }))
-    .filter((candidate) => candidate.projectAssociation || (candidate.cwdSet.size === 0 && !candidate.invalidCwdEvidence))
-    .map((candidate) => ({
-      ...candidate,
-      projectAssociation: candidate.projectAssociation || POINTER_PROVISIONAL_ASSOCIATION,
-    }));
-  const selectedCandidates = candidates.filter((candidate) => (
-    candidate.projectAssociation !== POINTER_PROVISIONAL_ASSOCIATION
-  ));
-  const skippedFileCount = identityResolution.unsupported.length + identityCandidates.filter((candidate) => (
-    (candidate.cwdSet.size || candidate.invalidCwdEvidence)
-      && !candidateProjectAssociation(candidate, resolvedRepo, clusters, pathContext, projectPathScopeRoot)
-  )).length;
   const relationshipEvidence = [];
   const evidenceByStub = new WeakMap();
   let indexedFileCount = 0;
@@ -2344,7 +2444,8 @@ async function buildClaudeSourceBackedIndex({
   const analyzerIdentityResolution = resolveClaudeAnalyzerIdentities(
     relationshipEvidence.map((evidence) => evidence.stub),
   );
-  inferClaudeForkRelationships(analyzerIdentityResolution.accepted);
+  const pointerConflicts = inferClaudeProjectForks(analyzerIdentityResolution.accepted, pointerTargets);
+  pointerConflicts.forEach(reportConflict);
   const retainedEvidence = analyzerIdentityResolution.accepted
     .filter((session) => session.matchesRepo)
     .map((session) => evidenceByStub.get(session));
@@ -2494,7 +2595,7 @@ async function buildClaudeSourceBackedIndex({
       candidateBytes,
     },
   };
-  claudeStrictReuseEvidenceByIndex.set(result, currentStrictReuseEvidence);
+  claudeStrictReuseEvidenceByIndex.set(result, { source: currentStrictReuseEvidence, pointerConflicts });
   return result;
 }
 
@@ -2543,29 +2644,10 @@ async function buildClaudeIndex({ repoRoot, claudeHome, onProgress, signal, prev
     });
   }
 
-  const identityResolution = resolvePrimaryIdentityCandidates(inspected);
-  const identityCandidates = identityResolution.accepted;
-  unsupportedClaudeDiagnostics(identityResolution.unsupported, onDiagnostic);
-  const clusters = containerCwdClusters(identityCandidates, pathContext, projectPathScopeRoot, onDiagnostic);
-  const candidates = identityCandidates
-    .map((candidate) => ({
-      ...candidate,
-      projectAssociation: candidateProjectAssociation(candidate, resolvedRepo, clusters, pathContext, projectPathScopeRoot),
-    }))
-    .filter((candidate) => candidate.projectAssociation || (candidate.cwdSet.size === 0 && !candidate.invalidCwdEvidence))
-    .map((candidate) => ({
-      ...candidate,
-      projectAssociation: candidate.projectAssociation || POINTER_PROVISIONAL_ASSOCIATION,
-    }));
-  const selectedCandidates = candidates.filter((candidate) => (
-    candidate.projectAssociation !== POINTER_PROVISIONAL_ASSOCIATION
-  ));
+  const { candidates, selectedCandidates, skippedFileCount, pointerTargets, reportConflict } =
+    selectClaudeProjectCandidates(inspected, resolvedRepo, pathContext, projectPathScopeRoot, onDiagnostic);
   const selectedCandidateBytes = selectedCandidates.reduce((sum, item) => sum + item.bytes, 0);
   const currentRelationshipEvidence = relationshipReuseEvidence(candidates);
-  const skippedFileCount = identityResolution.unsupported.length + identityCandidates.filter((candidate) => (
-    (candidate.cwdSet.size || candidate.invalidCwdEvidence)
-      && !candidateProjectAssociation(candidate, resolvedRepo, clusters, pathContext, projectPathScopeRoot)
-  )).length;
   let unknownFileCount = inspected.length - selectedCandidates.length - skippedFileCount;
   const sessions = [];
   let indexedFileCount = 0;
@@ -2717,7 +2799,8 @@ async function buildClaudeIndex({ repoRoot, claudeHome, onProgress, signal, prev
 
   const analyzerIdentityResolution = resolveClaudeAnalyzerIdentities(sessions);
   const resolvedSessions = analyzerIdentityResolution.accepted;
-  inferClaudeForkRelationships(resolvedSessions);
+  const pointerConflicts = inferClaudeProjectForks(resolvedSessions, pointerTargets);
+  pointerConflicts.forEach(reportConflict);
   const retainedSessions = resolvedSessions.filter((session) => session.matchesRepo);
   retainedSessions.sort((left, right) => (
     String(right.updatedAt || right.startedAt).localeCompare(String(left.updatedAt || left.startedAt))
@@ -2787,16 +2870,20 @@ async function buildClaudeIndex({ repoRoot, claudeHome, onProgress, signal, prev
   };
 }
 
-async function readClaudeDependencyPrefix(target, acceptedBytes, signal) {
+async function readClaudeDependencyPrefix(target, acceptedBytes, signal, onChunk) {
   const hash = crypto.createHash('sha256');
   let bytesRead = 0;
-  if (acceptedBytes === 0) return { bytesRead: 0, digest: hash.digest('hex') };
-  const stream = fs.createReadStream(target, { start: 0, end: acceptedBytes - 1 });
+  // Inspection and parsing still open empty candidates to surface read errors.
+  if (!onChunk && acceptedBytes === 0) return { bytesRead: 0, digest: hash.digest('hex') };
+  const stream = fs.createReadStream(target, {
+    start: 0, end: Math.max(0, acceptedBytes - 1), signal: signal ?? undefined,
+  });
   try {
     for await (const chunk of stream) {
       throwIfAborted(signal);
       bytesRead += chunk.length;
       hash.update(chunk);
+      onChunk?.(chunk);
     }
   } finally {
     stream.destroy();
@@ -2818,7 +2905,7 @@ async function verifyClaudeMaterializationDependency(sourceRoot, entry, signal) 
   if (!realTarget) throw indexedSourceStaleError();
   let stat;
   try {
-    stat = await fsp.stat(realTarget);
+    stat = await sourceStat(realTarget);
   } catch {
     throw indexedSourceStaleError();
   }
@@ -2987,33 +3074,41 @@ function validateClaudeMaterializedPrivateState() {
 
 const materializedPrivateFields = Object.freeze([]);
 
-async function readLine(target, lineNumber) {
-  const stream = fs.createReadStream(target, { encoding: 'utf8' });
-  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
-  let current = 0;
-  try {
-    for await (const line of lines) {
-      current += 1;
-      if (current !== lineNumber) continue;
-      let parsed = null;
-      let parseError = '';
-      try {
-        parsed = JSON.parse(line);
-      } catch (error) {
-        parseError = error instanceof Error ? error.message : 'Invalid JSON';
-        // Preserve the exact source text even if a concurrently written line is incomplete.
-      }
-      return { line, parsed, parseError };
-    }
-  } finally {
-    lines.close();
-    stream.destroy();
+function rawSourceSnapshot(index, session) {
+  const descriptor = index.sessionsById.get(session.id)?.materializationDescriptor;
+  if (descriptor) {
+    const entry = index.materializationDependencies.get(descriptor.dependencySetId)?.entries[0];
+    if (!entry || entry.pathIdentity !== session.sourceFile
+        || descriptor.sourceSnapshotId !== session.materializationSnapshotId) throw indexedSourceStaleError();
+    return { acceptedBytes: entry.acceptedBytes, digest: entry.digest, fileIdentity: entry.evidence.fileIdentity };
   }
-  return null;
+  const evidence = claudeReuseEvidenceBySession.get(session);
+  const candidate = evidence?.source || evidence?.derived?.candidate;
+  if (!candidate || candidate.relFile !== session.sourceFile) throw indexedSourceStaleError();
+  return claudeAcceptedSourceSnapshot(candidate);
 }
 
-async function readClaudeRawRecord(index, session, raw) {
-  if (!session || !raw || raw.sessionId !== session.id) return null;
+async function readSnapshotLines(target, lines, snapshot, signal) {
+  // Hash the very stream that yields the Raw lines. A separate verification
+  // read leaves a race, and redacted parsed objects cannot prove byte equality.
+  const { acceptedBytes, digest, fileIdentity } = snapshot;
+  const verifyFile = async () => {
+    const stat = await sourceStat(target);
+    if (!stat.isFile() || stat.size < acceptedBytes
+        || !sameSourceIdentity(sourceFileIdentity(stat), fileIdentity)) throw indexedSourceStaleError();
+  };
+  throwIfAborted(signal);
+  if (!Number.isSafeInteger(acceptedBytes) || acceptedBytes < 1) throw indexedSourceStaleError();
+  await verifyFile();
+  const prefix = await scanClaudeJsonl(target, acceptedBytes, signal, (text, current) => {
+    if (lines.has(current)) lines.set(current, text);
+  });
+  await verifyFile();
+  throwIfAborted(signal);
+  if (prefix.bytesRead !== acceptedBytes || prefix.digest !== digest) throw indexedSourceStaleError();
+}
+
+async function readClaudeRawLines(index, session, lines, signal) {
   const sourceRoot = path.resolve(index.sourceRoot || session.sourceRoot || index.projectsRoot || index.claudeHome);
   const target = path.resolve(sourceRoot, session.sourceFile);
   const rootApi = fsPathApi(sourceRoot);
@@ -3024,24 +3119,39 @@ async function readClaudeRawRecord(index, session, raw) {
   // directory (as happens with some temporary-directory mappings).  Keep the
   // lexical guard when both paths share an anchor, then always enforce the
   // canonical physical containment check below.
-  if (rootAnchor === targetAnchor && !isPathInsideOrSame(target, sourceRoot)) return null;
+  if (rootAnchor === targetAnchor && !isPathInsideOrSame(target, sourceRoot)) return;
   let realRoot;
   let realTarget;
   try {
     [realRoot, realTarget] = await Promise.all([fsp.realpath(sourceRoot), fsp.realpath(target)]);
   } catch {
-    return null;
+    throw indexedSourceStaleError();
   }
-  if (!isPathInsideOrSame(realTarget, realRoot)) return null;
-  const value = await readLine(realTarget, raw.sourceLocator?.line || raw.line);
-  if (!value) return null;
+  if (!isPathInsideOrSame(realTarget, realRoot)) return;
+  try {
+    await readSnapshotLines(realTarget, lines, rawSourceSnapshot(index, session), signal);
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error.code)) throw indexedSourceStaleError();
+    throw error;
+  }
+}
+
+function reconstructClaudeRawRecord(session, raw, lineNumber, line) {
+  if (line === undefined) return null;
+  let parsed = null;
+  let parseError = '';
+  try {
+    parsed = JSON.parse(line);
+  } catch (error) {
+    parseError = error instanceof Error ? error.message : 'Invalid JSON';
+  }
   const reconstructed = makeClaudeRawEvent(
-    value.parsed,
-    raw.sourceLocator?.line || raw.line,
+    parsed,
+    lineNumber,
     session.sourceFile,
     session.id,
     session.sourceSessionId,
-    { parseError: value.parseError, rawText: value.line },
+    { parseError, rawText: line },
   );
   reconstructed.turnId = raw.turnId;
   if (!isDeepStrictEqual(reconstructed, raw)) throw indexedSourceStaleError();
@@ -3049,11 +3159,43 @@ async function readClaudeRawRecord(index, session, raw) {
     rawId: raw.rawId,
     sourceKind: CLAUDE_SOURCE_KIND,
     file: raw.source?.file || session.sourceFile,
-    line: raw.sourceLocator?.line || raw.line,
+    line: lineNumber,
     sourceLocator: raw.sourceLocator,
-    raw: value.line,
-    parsed: value.parsed,
+    raw: line,
+    // The viewer falls back to the exact line when a parsed companion would
+    // exceed the display depth or overflow the HTTP JSON encoder.
+    parsed: reconstructed._depthLimited ? null : parsed,
   };
+}
+
+async function mapClaudeRawRecords(index, session, raws, project, { signal } = {}) {
+  const lines = new Map();
+  for (const raw of raws) {
+    if (raw.sessionId === session.id) lines.set(raw.sourceLocator?.line || raw.line, undefined);
+  }
+  if (lines.size) await readClaudeRawLines(index, session, lines, signal);
+
+  // Only project after the entire prefix verifies. Reconstruct one selected
+  // line at a time so History can keep just the requested text windows.
+  const results = new Map();
+  for (const raw of raws) {
+    throwIfAborted(signal);
+    const lineNumber = raw.sourceLocator?.line || raw.line;
+    if (raw.sessionId !== session.id) {
+      results.set(raw.rawId, project(null));
+      continue;
+    }
+    const record = reconstructClaudeRawRecord(session, raw, lineNumber, lines.get(lineNumber));
+    results.set(raw.rawId, project(record));
+    lines.delete(lineNumber);
+  }
+  return results;
+}
+
+async function readClaudeRawRecord(index, session, raw, options) {
+  if (!session || !raw || raw.sessionId !== session.id) return null;
+  const results = await mapClaudeRawRecords(index, session, [raw], record => record, options);
+  return results.get(raw.rawId);
 }
 
 module.exports = {
@@ -3070,6 +3212,7 @@ module.exports = {
   discoverClaudeProjects,
   discoverMainCandidates,
   inspectClaudeSessionFile,
+  mapClaudeRawRecords,
   materializeClaudeSession,
   materializedPrivateFields,
   query: claudeSearch,

@@ -2059,3 +2059,44 @@ test('browser Wave 1D-A M1 query, profile, and locale transitions remain full-re
   assert.equal(rows.some((row) => row.commitKind === 'appendOnly'), false);
   assert.ok(rows.some((row) => ['replacement', 'clear', 'initialMount'].includes(row.commitKind)));
 });
+
+for (const [source, emptyCount] of [
+  ['claude-code', 4], ['opencode', 4], ['qoder', 4], ['workbuddy', 2],
+  ['codex', 2], ['pi', 0], ['deepseek-harness', 0],
+]) {
+  test(source + ' keeps empty reasoning out of Main and expands retained Protocol cards', async t => {
+    const { reasoningFixture } = require('../test/helpers/reasoning-fixture');
+    const { adapter, sourceHome, repoRoot, options } = await reasoningFixture(t, source);
+    const index = await adapter.buildIndex({ repoRoot, sourceHome, ...options });
+    const { page } = await openApp(t, index, { locale: 'en', skipProjectReindex: true, serverOptions: options });
+    const cards = page.locator('#timeline .event.kind-reasoning');
+    assert.equal(await cards.count(), 2);
+    await page.locator('#profileSelect').selectOption('conversation');
+    await cards.first().filter({ hasText: 'FIRST_BODY' }).waitFor();
+    await cards.last().locator('.eventToggle').click();
+    await cards.last().locator('.eventBody').getByText('SECOND_BODY', { exact: true }).waitFor();
+
+    if (source === 'deepseek-harness') {
+      const parent = page.locator('#timeline .event[data-event-id$=":assistant_message:4"]');
+      await parent.locator('.eventBody').getByText('No visible assistant reply was recorded.', { exact: true }).waitFor();
+      assert.doesNotMatch(await parent.innerText(), /FIRST_BODY/);
+      const reply = page.locator('#timeline .event[data-event-id$=":assistant_message:6"]');
+      await reply.locator('.eventBody').getByText('SIBLING_ANSWER', { exact: true }).waitFor();
+      assert.doesNotMatch(await reply.innerText(), /SECOND_BODY/);
+    }
+
+    // pi and DeepSeek omit empty blocks while keeping the parent Raw record.
+    if (!emptyCount) return;
+    await page.locator('#layerSelect').selectOption('protocol');
+    const empty = page.locator('#timeline .event').filter({ has: page.locator('.eventKind', { hasText: 'Empty reasoning' }) });
+    await empty.first().waitFor();
+    assert.equal(await empty.count(), emptyCount);
+    const notice = source === 'codex' ? 'This reasoning record did not contain any text.' : 'No readable reasoning text was recorded.';
+    for (const card of await empty.all()) {
+      await card.locator('.eventToggle').click();
+      const body = card.locator('.eventBody');
+      await body.getByText(notice, { exact: true }).waitFor();
+      assert.doesNotMatch(await body.innerText(), /SIBLING_ANSWER|SKILL_ONLY|SECOND_BODY|OPAQUE_TEST_SIGNATURE/);
+    }
+  });
+}

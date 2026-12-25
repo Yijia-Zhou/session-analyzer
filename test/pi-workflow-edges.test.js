@@ -66,7 +66,8 @@ test('direct user bash workflows preserve success, failure, cancellation and !! 
     assert.ok(detail.timelineSections.some((section) => section.code === saved.command));
     assert.ok(detail.timelineSections.some((section) => section.text === saved.output));
     assert.equal(contextValue(detail, 'Cancelled'), String(saved.cancelled));
-    assert.equal(contextValue(detail, 'Truncated'), String(saved.truncated));
+    assert.equal(contextValue(detail, 'Truncated by source'), String(saved.truncated));
+    assert.equal(contextValue(detail, 'Clipped by viewer'), 'false');
     assert.equal(contextValue(detail, 'Excluded from model context'), String(saved.excludeFromContext === true));
     const raw = await readIndexedRawRecord(f.index, session, event.rawRefs[0].rawId);
     assert.deepEqual(JSON.parse(raw.raw), rows[i + 1]);

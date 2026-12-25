@@ -22,6 +22,9 @@ const FIRST_FRAME_READ_CHUNK = 64 * 1024;
 const FIRST_LINE_READ_CHUNK = 64 * 1024;
 const STABLE_READ_MAX_ATTEMPTS = 4;
 const STABLE_READ_BUDGET_MS = 2000;
+// Do not follow a symlink or wait on a FIFO swapped in between lstat and open
+// on platforms that support these flags.
+const ARTIFACT_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
 
 function abortError(signal) {
   if (signal?.reason instanceof Error) return signal.reason;
@@ -164,6 +167,14 @@ function sameFileIdentity(left, right) {
     && left.ctimeNs === right.ctimeNs);
 }
 
+async function statRegularArtifact(filePath, options) {
+  const stat = await fsp.lstat(filePath, options);
+  if (!stat.isFile()) {
+    throw storageError('Selected DeepSeek artifact is no longer a regular file.', 'SOURCE_ARTIFACT_UNREADABLE');
+  }
+  return stat;
+}
+
 function busyError() {
   const error = storageError(
     'DeepSeek session artifact changed repeatedly while reading. Retry when the session has paused writing.',
@@ -181,11 +192,11 @@ async function readStableFile(filePath, signal) {
       throwIfAborted(signal);
       // The budget limits retries, not the duration of an individual read.
       if (attempt > 0 && performance.now() - startedAt >= STABLE_READ_BUDGET_MS) break;
-      const before = await fsp.stat(filePath, { bigint: true });
+      const before = await statRegularArtifact(filePath, { bigint: true });
       throwIfAborted(signal);
-      const buffer = await fsp.readFile(filePath, { signal });
+      const buffer = await fsp.readFile(filePath, { signal, flag: ARTIFACT_READ_FLAGS });
       throwIfAborted(signal);
-      const after = await fsp.stat(filePath, { bigint: true });
+      const after = await statRegularArtifact(filePath, { bigint: true });
       throwIfAborted(signal);
       if (sameFileIdentity(fileIdentity(before), fileIdentity(after))) {
         return { buffer, identity: fileIdentity(after) };
@@ -526,7 +537,7 @@ async function readSessionHeader(filePath, compression = compressionForArtifact(
     throw storageError(`unsupported DeepSeek compression: ${compression}`);
   }
   if (compression === 'zstd') requireBuiltInZstd(filePath);
-  const handle = await fsp.open(filePath, 'r');
+  const handle = await fsp.open(filePath, ARTIFACT_READ_FLAGS);
   let input;
   let decoded;
   let decoding;
@@ -568,6 +579,33 @@ async function readSessionHeader(filePath, compression = compressionForArtifact(
   }
 }
 
+// A successor or a SQLite import can supersede unchanged JSONL bytes.
+// During admission a changed selection is busy, on readback it is stale.
+async function isSelectedGeneration(filePath, signal, candidate) {
+  let siblings;
+  try {
+    if (candidate) {
+      await require('./deepseek-harness-sqlite').assertNotImported({
+        sessionsRoot: candidate.sessionsRoot,
+        sessionId: candidate.header.id,
+        routingDigest: candidate.routingDigest,
+      }, signal);
+    }
+    siblings = await fsp.readdir(path.dirname(filePath), { withFileTypes: true });
+  } catch (error) {
+    throwIfAborted(signal);
+    if (['ENOENT', 'ENOTDIR', 'INDEXED_SOURCE_STALE'].includes(error?.code)) return false;
+    throw error;
+  }
+  throwIfAborted(signal);
+  const candidates = siblings.filter((entry) => entry.isFile())
+    .map((entry) => ({ name: entry.name, artifact: parseSessionArtifactName(entry.name) }))
+    .filter((entry) => entry.artifact);
+  const highestVersion = candidates.reduce((highest, entry) => Math.max(highest, entry.artifact.version), -1);
+  const selected = candidates.filter((entry) => entry.artifact.version === highestVersion);
+  return selected.length === 1 && selected[0].name === path.basename(filePath);
+}
+
 // DeepSeek-owned accepted-snapshot read boundary. Indexing reads the current
 // stable artifact without an accepted snapshot; every request-time read of an
 // already Indexed/Materialized Session must pass the committed dependency
@@ -582,7 +620,8 @@ async function readCommittedArtifactPrefix(filePath, compression, signal, accept
   try {
     stable = await readStableFile(filePath, signal);
   } catch (error) {
-    if (acceptedSnapshot && (error?.code === 'ENOENT' || error?.code === 'ENOTDIR')) {
+    throwIfAborted(signal);
+    if (acceptedSnapshot && ['ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'SOURCE_ARTIFACT_UNREADABLE'].includes(error?.code)) {
       throw indexedSourceStaleError();
     }
     throw error;
@@ -602,25 +641,7 @@ async function readCommittedArtifactPrefix(filePath, compression, signal, accept
       throw indexedSourceStaleError();
     }
     buffer = stable.buffer.subarray(0, acceptedBytes);
-    // A successor can be published without changing a predecessor's bytes or
-    // identity. Revalidate generation selection at every accepted-source read.
-    let siblings;
-    try {
-      siblings = await fsp.readdir(path.dirname(filePath), { withFileTypes: true });
-    } catch (error) {
-      throwIfAborted(signal);
-      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') throw indexedSourceStaleError();
-      throw error;
-    }
-    throwIfAborted(signal);
-    const candidates = siblings.filter((entry) => entry.isFile())
-      .map((entry) => ({ name: entry.name, artifact: parseSessionArtifactName(entry.name) }))
-      .filter((entry) => entry.artifact);
-    const highestVersion = candidates.reduce((highest, entry) => Math.max(highest, entry.artifact.version), -1);
-    const selected = candidates.filter((entry) => entry.artifact.version === highestVersion);
-    if (selected.length !== 1 || selected[0].name !== path.basename(filePath)) {
-      throw indexedSourceStaleError();
-    }
+    if (!await isSelectedGeneration(filePath, signal)) throw indexedSourceStaleError();
   }
   const prefix = committedArtifactPrefix(buffer, compression);
   return {
@@ -916,6 +937,34 @@ function sourceEventSeqsMatch(sourceEventSeqs, expected) {
   });
 }
 
+// Native v4 append results cite exactly the call's seq (DSH 687f282e,
+// core/agent-loop/src/tool-calls.ts and core/session/src/repair.ts). Older
+// records may omit coordinates or references. Compare only admitted rows.
+function matchesFormat4ToolResult(callSeq, call, result) {
+  const data = result.data;
+  const sources = result.sourceEventSeqs;
+  return callSeq < result.seq && result.surfaceOp === 'append'
+    && data.error?.code !== 'TOOL_NOT_STARTED'
+    && data.message.toolCallId === call.callId
+    && (call.turn === undefined || data.turn === undefined || call.turn === data.turn)
+    && (call.step === undefined || data.step === undefined || call.step === data.step)
+    && (sources === undefined || (sources.length === 1 && sourceEventSeqsMatch(sources, [callSeq])));
+}
+
+// Only a competing call or receipt for the same instance makes an
+// otherwise matched result ambiguous. Detail and native outcomes must agree.
+function uniqueFormat4ToolResult(callSeq, call, result, records, boundary = 0) {
+  if (!call?.callId || !matchesFormat4ToolResult(callSeq, call, result)) return false;
+  for (const record of records) {
+    if (record.seq < boundary) continue;
+    if (record.type === 'tool/call' && record.seq !== callSeq && record.data
+        && matchesFormat4ToolResult(record.seq, record.data, result)) return false;
+    if (record.type === 'tool/result' && record.seq !== result.seq
+        && matchesFormat4ToolResult(callSeq, call, record)) return false;
+  }
+  return true;
+}
+
 function inferDescriptorPayload(session) {
   const sourceFile = session?.sourceFile || '';
   const compression = sourceFile === require('./deepseek-harness-sqlite').SOURCE_FILE ? 'per-row'
@@ -1011,6 +1060,9 @@ module.exports = {
   hashBuffer,
   hashPlainValue,
   indexedSourceStaleError,
+  isSelectedGeneration,
+  matchesFormat4ToolResult,
+  uniqueFormat4ToolResult,
   materializationEvidenceForSession,
   materializationSnapshotId,
   parseHeaderLine,
@@ -1024,6 +1076,7 @@ module.exports = {
   sameFileIdentity,
   scanZstdFrames,
   sourceEventSeqsMatch,
+  statRegularArtifact,
   storageError,
   throwIfAborted,
   truncate,

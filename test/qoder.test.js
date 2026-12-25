@@ -315,3 +315,33 @@ test('Protocol-only native call competitors prevent resolved child navigation', 
   const link = detail.inspectorSections.find((s) => s.type === 'collaboration').targetLinks[0];
   assert.equal(link.status, 'ambiguous'); assert.equal(Object.hasOwn(link, 'target'), false);
 });
+
+test('history read exposes readable Qoder thinking and marks empty thinking unavailable', async (t) => {
+  const f = await fixture(t, [user(), message('assistant', 'a1', 'u', [
+    { type: 'thinking', thinking: 'QODER_READABLE_THOUGHT' },
+    { type: 'thinking', thinking: '' },
+    { type: 'text', text: 'QODER_VISIBLE_ANSWER' },
+  ])]);
+  const service = await createHistoryService({ repo: f.repoRoot, source: 'qoder', qoderHome: f.sourceHome });
+  t.after(() => service.close());
+  const search = (layer) => service.execute('search', { layer, kind: 'reasoning', limit: 10, retrievalArtifacts: 'include' });
+  const { items: main } = await search('main');
+  const { items: protocol } = await search('protocol');
+  assert.equal(main.length, 1);
+  assert.equal(protocol.length, 1);
+  const [readable] = main;
+  const [empty] = protocol;
+  assert.ok(readable.eventId.endsWith(':thinking:0'));
+  assert.ok(empty.eventId.endsWith(':thinking:1'));
+  for (const extra of [{ textFormat: 'text' }, {}]) {
+    const read = await service.execute('read', { refs: [readable.ref, empty.ref], parts: ['message'], ...extra });
+    assert.equal(read.items[0].parts[0].available, true);
+    assert.match(read.items[0].parts[0].text, /QODER_READABLE_THOUGHT/u);
+    assert.deepEqual(read.items[1].parts[0], { part: 'message', available: false });
+  }
+  const answer = await service.execute('search', { query: 'QODER_VISIBLE_ANSWER', layer: 'main', kind: 'assistant_message' });
+  assert.equal(answer.items.length, 1);
+  const answerRead = await service.execute('read', { refs: [answer.items[0].ref], parts: ['message'], textFormat: 'text' });
+  assert.equal(answerRead.items[0].parts[0].available, true);
+  assert.match(answerRead.items[0].parts[0].text, /QODER_VISIBLE_ANSWER/u);
+});

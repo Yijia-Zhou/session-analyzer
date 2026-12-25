@@ -1,6 +1,7 @@
 'use strict';
 
 const { createTranscriptMarkdownRenderer } = require('./shared/transcript-markdown');
+const i18n = require('./shared/i18n');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { sanitizeLogicalDetailValue, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
 const { openCodeRawRef, sanitizeOpenCodeValue: safe } = require('./opencode-logical');
@@ -97,6 +98,9 @@ async function buildOpenCodeEventDetail(index, session, eventId, layer = 'main',
     if (facts.childSessionID) detail.inspectorSections.push(notice('The recorded subagent session is separate evidence; its messages are not duplicated into this tool result.'));
   } else if (event.subtype === 'opencode_code_mode_background_result') {
     detail.timelineSections.push({ type: 'terminal', purpose: 'result', title: 'Script output', stream: 'output', text: facts.output });
+  } else if (event.kind === 'reasoning' && !event.hasReadableReasoning) {
+    detail.title = i18n.logicalEventLabel(event, options.locale);
+    detail.timelineSections.push(notice(i18n.sectionTitle('No readable reasoning text was recorded.', options.locale)));
   } else if (['user_message', 'assistant_message', 'reasoning', 'compaction', 'abort', 'error'].includes(event.kind)) {
     detail.timelineSections.push(...contentSections(facts.text?.trim() ? facts.text : event.preview));
     if (event.kind === 'user_message') {

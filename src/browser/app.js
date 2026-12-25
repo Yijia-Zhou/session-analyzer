@@ -1145,6 +1145,10 @@ function renderSourceDiagnostics() {
     CODEX_HISTORY_HEAD_INFERRED: 'codexRolloutInferred',
     CODEX_CURRENT_ROLLOUT_INVALID: 'codexRolloutPointerInvalid',
     CODEX_HISTORY_CURRENT_PATH_UNRESOLVED: 'codexRolloutPathUnresolved',
+    CLAUDE_SESSION_ID_INVALID: 'claudeSessionIdInvalid',
+    CLAUDE_SESSION_ID_AMBIGUOUS: 'claudeSessionIdAmbiguous',
+    DEEPSEEK_SESSION_ID_AMBIGUOUS: 'deepseekSessionIdAmbiguous',
+    PI_SESSION_ID_AMBIGUOUS: 'piSessionIdAmbiguous',
     DEEPSEEK_STORAGE_INVALID: 'sourceStorageInvalid',
     DEEPSEEK_FORMAT_VERSION_UNSUPPORTED: 'sourceFormatUnsupported',
     DEEPSEEK_ZSTD_UNAVAILABLE: 'sourceZstdUnavailable',
@@ -1161,8 +1165,10 @@ function renderSourceDiagnostics() {
   };
   const pathOnly = Object.keys(diagnostics.counts || {}).length > 0
     && Object.keys(diagnostics.counts).every((code) => code.startsWith('PROJECT_PATH_'));
+  const source = sourceKindLabel(state.sourceKind);
+  const fallback = state.sourceKind === 'opencode' ? 'sourceDatabaseUnreadable' : 'sourceUnreadable';
   const counts = Object.entries(diagnostics.counts || {}).map(([code, count]) => (
-    `<li>${escapeHtml(t(explanations[code] || (state.sourceKind === 'opencode' ? 'sourceDatabaseUnreadable' : 'sourceUnreadable')))} (${escapeHtml(count)})</li>`
+    `<li>${escapeHtml(t(explanations[code] || fallback, { source }))} (${escapeHtml(count)})</li>`
   )).join('');
   const samples = (diagnostics.samples || []).slice(0, 20).map((sample) => (
     `<li><code>${escapeHtml(sample.path || '')}</code><p>${escapeHtml(sample.message || sample.code || '')}</p></li>`

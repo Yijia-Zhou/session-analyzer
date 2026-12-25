@@ -4,6 +4,7 @@
 // codec.ts and cold.ts. No DSH runtime or exported Session is needed.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { appendFileSync, writeFileSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
@@ -55,11 +56,12 @@ async function fixture(t, version = 3) {
       JSON.stringify(event.sourceEventSeqs) ?? null, event.ignorable ? 1 : null, codec,
       codec === 0 ? text : codec === 1 ? zstdCompressSync(text) : Buffer.alloc(0));
   }
-  async function legacy(header) {
+  async function legacy(header, text = 'obsolete content') {
     const legacyDir = path.join(sourceHome, 'project', header.id);
     await fs.mkdir(legacyDir, { recursive: true });
-    await fs.writeFile(path.join(legacyDir, 'session.v4.jsonl'), [JSON.stringify({ type: 'session', ...header }),
-      JSON.stringify(user(0, 'obsolete content')), ''].join('\n'));
+    const file = path.join(legacyDir, 'session.v4.jsonl');
+    await fs.writeFile(file, [JSON.stringify({ type: 'session', ...header }), JSON.stringify(user(0, text)), ''].join('\n'));
+    return file;
   }
   return { db, session, insert, legacy, file, dir, repoRoot, sourceHome };
 }
@@ -164,6 +166,32 @@ test('DSH routing markers prevent stale JSONL fallback after a database is lost'
   const index = await buildDeepSeekIndex(f);
   assert.deepEqual(index.sessions.map(s => s.sourceSessionId), ['unrelated']);
   assert.ok(index.sourceDiagnostics.totalCount);
+});
+
+test('DSH rechecks SQLite claims before indexing JSONL and keeps unrelated live appends', async t => {
+  const f = await fixture(t);
+  const header = f.session('existing', 1);
+  f.insert(1, user(0, 'existing SQLite session'));
+  await f.legacy({ ...header, id: 'imported' });
+  await f.legacy({ ...header, id: 'routed' });
+  const live = await f.legacy({ ...header, id: 'live' }, 'first message');
+  const index = await buildDeepSeekIndex({ ...f, onProgress({ phase, sessionId }) {
+    if (phase !== 'parsing') return;
+    if (sessionId === 'imported') {
+      f.session('imported', 2);
+      f.insert(2, user(0, 'imported body'));
+    } else if (sessionId === 'routed') {
+      writeFileSync(path.join(f.dir, sha('routed') + '.json'), '{}');
+    } else if (sessionId === 'live') {
+      appendFileSync(live, JSON.stringify(user(1, 'live append')) + '\n');
+    }
+  } });
+  await validateIndexOwnershipForCommit(index);
+  assert.deepEqual(index.sourceDiagnostics.counts, { DEEPSEEK_SOURCE_BUSY: 2 });
+  assert.deepEqual(index.sessions.map(s => s.sourceSessionId).sort(), ['existing', 'live']);
+  const session = await materializeSessionForIndex(index, index.sessionsById.get('deepseek-harness:live'));
+  assert.deepEqual(session.logicalEvents.map(event => event.preview), ['first message', 'live append']);
+  assert.equal((await deepSeekAdapter.query.filterSessions(index, { q: 'obsolete content' })).matchingEventTotal, 0);
 });
 
 test('DSH SQLite follows the immutable parent chain, not an inconsistent path index', async t => {

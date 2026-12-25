@@ -6,8 +6,10 @@ const path = require('node:path');
 const { embeddedStreamFacts } = require('./deepseek-harness-stream');
 const { catalogForSender, subagentSessionLink } = require('./deepseek-subagents');
 const { sanitizeLogicalDetailValue, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
+const { jsonExceedsDepth } = require('./search-json');
 
 const SOURCE_KIND = storage.DEEPSEEK_SOURCE_KIND;
+const DISPLAY_DEPTH = 32;
 const WORKFLOW_EVENT_TYPES = new Set([
   'tool-workflow/run-start',
   'tool-workflow/run-end',
@@ -76,12 +78,19 @@ function sectionKv(entries, purpose, title = '') {
   };
 }
 
+// Physical JSON and JSON-encoded arguments can both be much deeper than the
+// renderer or HTTP encoder supports. Never clip the records used for matching.
+function displayValue(value) {
+  return jsonExceedsDepth(value, DISPLAY_DEPTH)
+    ? sanitizeLogicalDetailValue(value, { maxDepth: DISPLAY_DEPTH }) : value;
+}
+
 function sectionRawJson(value, title = 'Residual source fields') {
   return {
     purpose: 'fallback',
     type: 'raw_json',
     title,
-    value,
+    value: displayValue(value),
     expanded: false,
   };
 }
@@ -352,14 +361,33 @@ function detailForUserMessage(event, session, parsedByOrdinal, locale) {
   return appendInboxProvenanceDetail(detail, event, session);
 }
 
-function detailForAssistantMessage(event, session, parsedByOrdinal) {
-  const detail = commonDetail(event, i18n.DEFAULT_LOCALE);
-  const sourceEvent = parsedEventsForRawIds(session, parsedByOrdinal, [event.rawRefs?.[0]?.rawId])[0];
-  const content = event.subtype === 'partial_assistant_stream'
-    ? event.searchText || event.preview
-    : visibleTextFromContent(sourceEvent?.data?.message?.content || []);
-  const section = sectionMarkdown(content || event.preview || event.searchText || '', 'content', '');
-  if (section) detail.timelineSections.push(section);
+// The partial event indexes both channels together. Read them separately from
+// the same physical rows without expanding a packed row into per-delta events.
+function partialAssistantText(event, parsedByOrdinal) {
+  const visible = [];
+  const reasoning = [];
+  for (const ref of event.rawRefs) {
+    const record = parsedByOrdinal.get(ref.sourceLocator.recordOrdinal);
+    const packed = storage.decodePackedStorageRecordFacts(record);
+    const chunk = record?.data?.chunk;
+    const kind = packed?.chunkKind ?? chunk?.type;
+    const runs = kind === 'text-delta' ? visible : kind === 'reasoning-delta' ? reasoning : null;
+    if (!runs) continue;
+    if (packed) runs.push(packed.members.join(''));
+    else if (typeof chunk.text === 'string') runs.push(chunk.text);
+  }
+  const text = runs => sanitizeLogicalDetailValue(runs.join(''), { marker: '[data URL omitted]' });
+  return { visible: text(visible), reasoning: text(reasoning) };
+}
+
+function detailForAssistantMessage(event, session, parsedByOrdinal, locale) {
+  const detail = commonDetail(event, locale);
+  const partial = event.subtype === 'partial_assistant_stream' ? partialAssistantText(event, parsedByOrdinal) : null;
+  const sourceEvent = partial ? null : parsedEventsForRawIds(session, parsedByOrdinal, [event.rawRefs[0].rawId])[0];
+  const content = partial ? partial.visible : visibleTextFromContent(sourceEvent?.data?.message?.content);
+  detail.timelineSections.push(content.trim()
+    ? sectionMarkdown(content, 'content')
+    : sectionNotice(i18n.sectionTitle('No visible assistant reply was recorded.', locale), 'context'));
 
   const entries = [];
   if (sourceEvent?.data?.message?.id) {
@@ -402,7 +430,10 @@ function detailForAssistantMessage(event, session, parsedByOrdinal) {
       })),
     });
   }
-  if (event.subtype === 'partial_assistant_stream') {
+  if (partial) {
+    if (partial.reasoning.trim()) {
+      detail.inspectorSections.push(sectionMarkdown(partial.reasoning, 'context', i18n.eventKindLabel('reasoning', locale)));
+    }
     detail.inspectorSections.push(sectionNotice(
       'Reconstructed from packed assistant stream rows because no finalized assistant/message exists. '
       + 'No finalized source message is manufactured; open the Raw records for exact physical evidence.',
@@ -572,19 +603,8 @@ function uniqueDirectMetadataOwner(records, parsedByOrdinal, session, call, resu
       || !Object.hasOwn(result.data, 'meta')
       || records.filter(record => record.type === 'tool/call').length !== 1
       || records.filter(record => record.type === 'tool/result').length !== 1) return false;
-  const callId = call.data?.callId;
-  if (typeof callId !== 'string' || !callId || result.surfaceOp !== 'append'
-      || result.data?.message?.toolCallId !== callId) return false;
-  const boundary = session.forkEvidence?.seedBoundarySeq ?? -1;
-  let calls = 0;
-  let results = 0;
-  for (const record of parsedByOrdinal.values()) {
-    if (record.seq < boundary) continue;
-    if (record.type === 'tool/call' && record.data?.callId === callId) calls += 1;
-    if (record.type === 'tool/result' && record.surfaceOp === 'append'
-        && record.data?.message?.toolCallId === callId) results += 1;
-  }
-  return calls === 1 && results === 1;
+  return storage.uniqueFormat4ToolResult(call.seq, call.data, result, parsedByOrdinal.values(),
+    session.forkEvidence?.seedBoundarySeq ?? 0);
 }
 
 function requestedPatchSection(args) {
@@ -603,21 +623,21 @@ function detailForToolOperation(event, session, parsedByOrdinal, locale) {
   );
   const call = records.find((candidate) => candidate.type === 'tool/call');
   const result = records.find((candidate) => candidate.type === 'tool/result');
-  const args = parseToolArguments(call?.data?.arguments);
+  const parsed = parseToolArguments(call?.data?.arguments);
   if (call) {
     const toolName = String(call.data?.name || '').toLowerCase();
-    const argumentsText = args ? JSON.stringify(args, null, 2) : call.data.arguments;
+    const requestText = parsed ? JSON.stringify(displayValue(parsed), null, 2) : call.data.arguments;
     let request;
     if (event.kind === 'patch') {
-      request = requestedPatchSection(args);
+      request = requestedPatchSection(parsed);
     } else if (toolName === 'bash' || toolName === 'pwsh') {
-      const command = typeof args?.command === 'string' ? args.command : call.data.arguments;
+      const command = typeof parsed?.command === 'string' ? parsed.command : requestText;
       request = sectionCode(command, toolName === 'pwsh' ? 'powershell' : 'shell', 'request', 'Command');
     } else {
-      request = sectionCode(argumentsText, 'json', 'request', 'Tool arguments');
+      request = sectionCode(requestText, 'json', 'request', 'Tool arguments');
     }
     if (request) detail.timelineSections.push(i18n.localizeSection(request, locale));
-    const fullRequest = sectionCode(argumentsText, 'json', 'request', 'Full request evidence');
+    const fullRequest = sectionCode(requestText, 'json', 'request', 'Full request evidence');
     if (fullRequest) detail.inspectorSections.push(i18n.localizeSection(fullRequest, locale));
   }
   if (result) {
@@ -643,7 +663,7 @@ function detailForToolOperation(event, session, parsedByOrdinal, locale) {
     ));
   }
   if (uniqueDirectMetadataOwner(records, parsedByOrdinal, session, call, result)) {
-    appendOperationMetadata(detail, call.data.name, args, result, locale);
+    appendOperationMetadata(detail, call.data.name, parsed, result, locale);
   }
   return appendOriginalToolResultPruneDetail(appendShellResultDetail(detail, event), event, session);
 }
@@ -721,7 +741,7 @@ function detailForCodeModeOperation(event, session, parsedByOrdinal) {
   );
   const call = records.find((candidate) => candidate.type === 'tool/call');
   const result = records.find((candidate) => candidate.type === 'tool/result');
-  const args = parseToolArguments(call?.data?.arguments);
+  const args = displayValue(parseToolArguments(call?.data?.arguments));
   const code = typeof args?.code === 'string' ? args.code : '';
   // Current PTC supports multiple runtime languages, but the call records only
   // code and description. Do not infer a language from source text.
@@ -772,7 +792,7 @@ function detailForCodeDispatch(event, session, parsedByOrdinal, topology, locale
     || candidate.type === 'tool/ptc-dispatch');
   const source = start || settled;
   const request = sectionCode(
-    source ? JSON.stringify(source.data?.arguments, null, 2) : '',
+    source ? JSON.stringify(displayValue(source.data?.arguments), null, 2) : '',
     'json',
     'request',
     'Tool arguments',
@@ -1592,7 +1612,7 @@ function detailForProtocolEvent(event, session, parsedByOrdinal, locale) {
       ...(parsedByOrdinal.get(0)?.version === 4 ? []
         : [{ key: 'System prompt bytes', value: Buffer.byteLength(data.header?.system || '', 'utf8') }]),
       { key: 'Tool schemas', value: Array.isArray(data.header?.tools) ? data.header.tools.length : 0 },
-      ...(data.header?.adapterDefaults ? [{ key: 'Adapter defaults', value: JSON.stringify(data.header.adapterDefaults) }] : []),
+      ...(data.header?.adapterDefaults ? [{ key: 'Adapter defaults', value: JSON.stringify(displayValue(data.header.adapterDefaults)) }] : []),
     ], 'context', 'Request envelope'));
   } else if (event.subtype === 'assistant/attempt') {
     const facts = appendEmbeddedStreamEvidence(detail, data.stream);
@@ -1634,7 +1654,7 @@ function detailForProtocolEvent(event, session, parsedByOrdinal, locale) {
         'Request ID': recordedText(message.source.rpcId),
         'Client time zone': recordedText(message.source.clientTimeZone),
       }) : []),
-      ...(sourceEvent?.surfaceOp ? [{ key: 'Surface operation', value: typeof sourceEvent.surfaceOp === 'string' ? sourceEvent.surfaceOp : JSON.stringify(sourceEvent.surfaceOp) }] : []),
+      ...(sourceEvent?.surfaceOp ? [{ key: 'Surface operation', value: typeof sourceEvent.surfaceOp === 'string' ? sourceEvent.surfaceOp : JSON.stringify(displayValue(sourceEvent.surfaceOp)) }] : []),
       ...(Number.isSafeInteger(data.headerSeq) ? [{ key: 'Tool header seq', value: data.headerSeq }] : []),
     ], 'traceability', 'Context message evidence');
     detail.inspectorSections.push(namedContinuation ? i18n.localizeSection(context, locale) : context);
@@ -1713,7 +1733,7 @@ function detailForProtocolEvent(event, session, parsedByOrdinal, locale) {
       { key: 'Agent model', value: data.agentModel },
       ...(data.agentReasoningEffort ? [{ key: 'Agent reasoning effort', value: data.agentReasoningEffort }] : []),
       { key: 'Persona', value: data.persona },
-      { key: 'Tool filter', value: data.toolFilter ? JSON.stringify(data.toolFilter) : '' },
+      { key: 'Tool filter', value: data.toolFilter ? JSON.stringify(displayValue(data.toolFilter)) : '' },
     ], 'traceability', 'Descriptor provenance');
     if (supplemental) detail.inspectorSections.push(supplemental);
   } else if (event.subtype === 'compaction/prune') {
@@ -1743,7 +1763,7 @@ function detailForProtocolEvent(event, session, parsedByOrdinal, locale) {
 
 function buildLogicalDetail(event, session, parsedByOrdinal, locale = i18n.DEFAULT_LOCALE) {
   if (event.kind === 'user_message') return detailForUserMessage(event, session, parsedByOrdinal, locale);
-  if (event.kind === 'assistant_message') return detailForAssistantMessage(event, session, parsedByOrdinal);
+  if (event.kind === 'assistant_message') return detailForAssistantMessage(event, session, parsedByOrdinal, locale);
   if (event.kind === 'reasoning') return detailForReasoning(event, session, parsedByOrdinal);
   if (event.kind === 'compaction') return detailForCompaction(event, session, parsedByOrdinal);
   if (event.kind === 'code_mode_operation') {
@@ -1818,7 +1838,7 @@ function rawDetailFor(raw, parsed, session, parsedByOrdinal, locale) {
         purpose: 'fallback',
         type: 'raw_json',
         title: 'Physical storage record',
-        value: parsed,
+        value: displayValue(parsed),
         expanded: true,
       }]
       : [{

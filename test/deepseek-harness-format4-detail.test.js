@@ -6,7 +6,7 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { zstdCompressSync } = require('node:zlib');
-const { detailText } = require('../src/history-presentation');
+const { detailText, historyMessageSource, historyReadTextParts } = require('../src/history-presentation');
 const { buildDeepSeekIndex, deepSeekAdapter, renderMarkdownToHtml } = require('../src/deepseek-harness');
 const { projectQueryProjectionDigestAsync } = require('../src/project-query-store');
 const { buildEventDetailForSession, materializeSessionForIndex } = require('../src/source-adapters');
@@ -61,6 +61,43 @@ for (const version of [0, 4]) for (const compressed of [false, true]) {
 function message(role, content, source) {
   return { id: `synthetic-${role}`, role, content: [{ type: 'text', text: content }], source };
 }
+
+test('DeepSeek committed replies own only visible text while retaining tool, usage and interrupt evidence', async t => {
+  const thought = { type: 'reasoning', text: 'THOUGHT_MARKER' };
+  const call = { type: 'tool-call', id: 'c1', name: 'read', input: { path: 'example.txt' } };
+  const text = value => ({ type: 'text', text: value });
+  const data = await fixture(t, [[thought], [call], [text(' \t\n '), thought, call],
+    [text('  Visible '), thought, text('reply  ')]].map((content, i) => ({
+    type: 'assistant/message', surfaceOp: 'append',
+    data: { turn: 1, step: i + 1, message: { id: 'm' + i, role: 'assistant', content },
+      usage: { outputTokens: 7 }, interrupted: i === 2 },
+  })));
+  const { session, index } = data;
+  assert.equal(session.counts.assistantMessages, 4);
+  assert.equal(session.counts.reasoning, 3);
+  const hits = await deepSeekAdapter.query.filterSessions(index, { layer: 'main', q: 'THOUGHT_MARKER' });
+  assert.equal(hits.matchingEventTotal, 3);
+  for (const event of session.logicalEvents.filter(e => e.kind === 'assistant_message')) {
+    assert.doesNotMatch(event.preview + event.searchText, /THOUGHT_MARKER/);
+    const detail = await buildEventDetailForSession(index, session, event.id, 'main', { locale: 'zh-CN' });
+    validateStructuredLogicalDetailDto(detail);
+    assert.ok(detail.inspectorSections.some(section => section.type === 'token_usage'));
+    if (event.id.endsWith(':3')) {
+      assert.equal(event.preview, 'Visible reply');
+      assert.equal(historyMessageSource(event, detail), '  Visible reply  ');
+      continue;
+    }
+    assert.equal(event.preview, '');
+    assert.equal(historyMessageSource(event, detail), undefined);
+    assert.deepEqual(historyReadTextParts(event, detail), []);
+    assert.equal(detail.timelineSections[0].purpose, 'context');
+    assert.equal(detail.timelineSections[0].text, '未记录可见的助手回复正文。');
+    if (event.id.endsWith(':2')) {
+      assert.equal(event.status, 'interrupted');
+      assert.ok(detail.inspectorSections.some(s => s.entries?.some(e => e.fact === 'tool' && e.value === 'read')));
+    }
+  }
+});
 
 test('Detail readback preserves the recorded user Markdown independently of viewer HTML', async t => {
   const source = String.raw`  公式 \(x\) *强调*  ` + '\n';

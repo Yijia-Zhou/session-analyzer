@@ -11,6 +11,7 @@ const {
 const {
   CANONICAL_SCHEMA_VERSION,
   CLAUDE_SOURCE_KIND,
+  blockSearchText,
   blockText,
   claudeBashEditDiff,
   claudeRawRef,
@@ -186,21 +187,24 @@ function toolRows(raws, event) {
   let resultBlock = null;
   for (const raw of raws) {
     for (const candidate of raw.toolCalls || []) {
-      if ((event.callId && candidate.id === event.callId)
-          || (!event.callId && candidate.name === event.toolName)) {
+      // The block identifies the request even when sibling calls repeat
+      // an ID or have no usable ID and therefore cannot own a result.
+      if (raw.recordType === 'assistant' && candidate.blockIndex === event.blockIndex
+          && candidate.id === (event.callId || '')) {
         callRaw = raw;
         call = candidate;
         break;
       }
     }
-    for (const candidate of raw.toolResults || []) {
-      if ((event.callId && candidate.id === event.callId)
-          || (!event.callId && candidate.id === call?.id)) {
-        resultRaw = raw;
-        result = candidate;
-        resultBlock = raw.contentBlocks[candidate.blockIndex];
-        break;
-      }
+    // A referenced request row can itself contain ambiguous result blocks.
+    // Only use the exact match selected by the session-wide correlation.
+    if (raw.rawId !== event.resultRef?.rawId) continue;
+    const candidate = raw.toolResults.find(item => item.blockIndex === event.resultRef.blockIndex
+      && item.id === event.callId);
+    if (candidate) {
+      resultRaw = raw;
+      result = candidate;
+      resultBlock = raw.contentBlocks[candidate.blockIndex];
     }
   }
   return { callRaw, call, resultRaw, result, resultBlock };
@@ -571,7 +575,8 @@ function toolDetailSections(raws, event, locale) {
       }, 'result'));
     }
   } else if (event.kind === 'patch') {
-    const file = request.file_path || request.filePath || request.path || request.notebook_path || '';
+    const file = [request.file_path, request.filePath, request.path, request.notebook_path]
+      .find((value) => typeof value === 'string' && value.trim());
     const content = request.content || request.new_string || request.newString || '';
     const contentSection = codeSection(file || 'File content', content, '', '', 'request');
     timelineSections.push(file && contentSection ? { ...contentSection, sourceOwnedTitle: true } : contentSection);
@@ -663,7 +668,14 @@ function logicalDetailSections(event, raws, locale) {
   if (['user_message', 'assistant_message', 'reasoning'].includes(event.kind)) {
     const raw = raws[0];
     const block = raw?.contentBlocks?.[event.blockIndex ?? 0];
-    const text = blockText(block) || raw?.messageText || event.searchText;
+    // A parent message can contain other answers and search-only attribution.
+    if (event.kind === 'reasoning' && !event.hasReadableReasoning) {
+      return {
+        timelineSections: [noticeSection('', 'No readable reasoning text was recorded.', 'info', 'context')],
+        inspectorSections: [],
+      };
+    }
+    const text = block ? blockText(block) : raw?.messageText || event.searchText;
     return {
       timelineSections: [markdownSection(eventTitle(event, locale), text, { hideTitle: true, purpose: 'content' })].filter(Boolean),
       inspectorSections: [],
@@ -688,10 +700,16 @@ function logicalDetailSections(event, raws, locale) {
   if (event.kind === 'compaction') return compactionDetailSections(raws);
   if (event.kind === 'goal') return lifecycleDetailSections(event, locale);
   if (['error', 'warning', 'abort'].includes(event.kind)) {
+    const raw = raws[0];
+    // A deep API error's search text can include leaves omitted from Detail.
+    const text = raw?.isApiErrorMessage && raw._depthLimited
+      ? [...raw.contentBlocks.map(blockSearchText), raw.parsed.error, raw.parsed.apiErrorStatus,
+        event.provenance?.attributionSkill].filter(Boolean).join('\n')
+      : event.searchText;
     return {
       timelineSections: [noticeSection(
         eventTitle(event, locale),
-        event.searchText || event.preview,
+        text || event.preview,
         event.kind === 'error' ? 'error' : 'warning',
         'result',
       )].filter(Boolean),

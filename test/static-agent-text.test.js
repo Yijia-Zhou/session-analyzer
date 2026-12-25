@@ -55,8 +55,11 @@ test('plain text export matches History read and links the same events from a de
     "const web = await tools.web__run({search_query: [{q: 'synthetic code mode query'}]});",
     'text(plan); text(web);',
   ].join('\n');
+  const reasoningSummary = '**Synthetic reasoning summary**\n\\(Q_s > 0\\)';
   const records = [
     { type: 'event_msg', payload: { type: 'user_message', message } },
+    { type: 'response_item', payload: { type: 'reasoning', summary: [{ type: 'summary_text', text: reasoningSummary }], encrypted_content: '[redacted]' } },
+    { type: 'response_item', payload: { type: 'reasoning', summary: [], encrypted_content: '[redacted]' } },
     { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: answer }] } },
     { type: 'response_item', payload: { type: 'function_call', name: 'shell_command', call_id: 'controls-example',
       arguments: JSON.stringify({ command: 'synthetic-controls' }) } },
@@ -130,18 +133,29 @@ test('plain text export matches History read and links the same events from a de
   const service = await createHistoryService(options);
   t.after(() => service.close());
   const expectedById = new Map();
-  for (const [kind, query, source] of [['user_message', needle, message], ['assistant_message', 'synthetic assistant formula reply', answer]]) {
+  for (const [kind, query, source, heading] of [
+    ['user_message', needle, message, 'Message'],
+    ['assistant_message', 'synthetic assistant formula reply', answer, 'Message'],
+    ['reasoning', 'Synthetic reasoning summary', reasoningSummary, 'Reasoning'],
+  ]) {
     const { items: [hit] } = await service.execute('search', { query, kind, session: parent.id, presentation: 'full', limit: 1 });
     assert.ok(hit?.ref);
     const read = await service.execute('read', { refs: [hit.ref], parts: ['message'], textFormat: 'text', presentation: 'full' });
     const text = read.items[0].parts[0].text;
-    assert.equal(text, `[Message]\n${source}`);
+    assert.equal(text, `[${heading}]\n${source}`);
     const detail = await transport.request(`/api/sessions/${parent.id}/events/${encodeURIComponent(hit.eventId)}/detail`);
     const section = detail.timelineSections.find(({ type }) => type === 'markdown');
-    assert.deepEqual(section, { type: 'markdown', purpose: 'content', title: 'Message', hideTitle: true,
+    assert.deepEqual(section, { type: 'markdown', purpose: 'content', title: heading, hideTitle: true,
       html: codexMarkdownRenderer().render(source.trim()) });
     expectedById.set(hit.eventId, text);
   }
+  const { items: [emptyReasoning] } = await service.execute('search', {
+    layer: 'protocol', kind: 'reasoning', session: parent.id, presentation: 'full', limit: 1,
+  });
+  assert.ok(emptyReasoning?.ref);
+  const emptyRead = await service.execute('read', { refs: [emptyReasoning.ref], parts: ['message'], textFormat: 'text', presentation: 'full' });
+  assert.equal(emptyRead.items[0].parts[0].available, false);
+  assert.doesNotMatch(parentText, /This reasoning record did not contain any text\./);
   const { items: [operation] } = await service.execute('search', {
     query: 'synthetic code mode query', kind: 'code_mode_operation', session: parent.id, presentation: 'full', limit: 1,
   });

@@ -1,6 +1,7 @@
 'use strict';
 
 const { createTranscriptMarkdownRenderer } = require('./shared/transcript-markdown');
+const i18n = require('./shared/i18n');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { sanitizeLogicalDetailValue, redactEmbeddedDataUrls, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
 const { qoderRawRef, sanitizeQoderValue: safe } = require('./qoder-logical');
@@ -30,7 +31,7 @@ function bounded(detail) {
 }
 function additionalFields(row, event) {
   if (!object(row)) return row;
-  if (event.layer === 'protocol') return row;
+  if (event.layer === 'protocol' && event.kind !== 'reasoning') return row;
   const rest = { ...row };
   for (const key of ['type', 'uuid', 'parentUuid', 'timestamp', 'sessionId', 'cwd', 'version', 'userType', 'entrypoint',
     'gitBranch', 'isSidechain', 'permissionMode', 'agentId', 'parent_tool_use_id', 'sourceToolAssistantUUID',
@@ -146,7 +147,10 @@ async function buildQoderEventDetail(index, session, eventId, layer = 'main', op
     subtype: event.subtype, layer, title: event.label || event.toolName || event.kind,
     sourceLocator: event.sourceLocator, meta: { source: event.source }, rawRefs: event.rawRefs, timelineSections: [], inspectorSections: [] };
   if (event.toolName) toolSections(detail, event, facts);
-  else if (layer === 'protocol' && protocolSections(first, facts)) detail.timelineSections.push(...protocolSections(first, facts));
+  else if (event.kind === 'reasoning' && !event.hasReadableReasoning) {
+    detail.title = i18n.logicalEventLabel(event, options.locale);
+    detail.timelineSections.push(notice(i18n.sectionTitle('No readable reasoning text was recorded.', options.locale)));
+  } else if (layer === 'protocol' && protocolSections(first, facts)) detail.timelineSections.push(...protocolSections(first, facts));
   else if (layer === 'main' || facts.text) detail.timelineSections.push(...content(facts.text || event.preview));
   else detail.timelineSections.push(json('Recorded Qoder event', first, 'content'));
   const images = qoderImageSection(session, event, snapshot);
