@@ -1358,19 +1358,20 @@ function createClaudeLogicalBuilder(deps) {
   }
 
   function reasoningEvent(raw, block, blockIndex) {
-    const text = blockSearchText(block);
+    const text = typeof block.thinking === 'string' ? blockSearchText(block) : '';
+    const readable = Boolean(text.trim());
     return createEvent({
       id: `${raw.sessionId}:logical:reasoning:${raw.line}:${blockIndex}`,
       timestamp: raw.timestamp,
       turnId: raw.turnId,
       kind: 'reasoning',
       subtype: 'thinking',
-      layer: 'main',
+      layer: readable ? 'main' : 'protocol',
       role: 'assistant',
-      label: 'Reasoning',
+      label: readable ? 'Reasoning' : 'Empty reasoning',
       preview: truncate(text),
       searchText: text,
-      hasReadableReasoning: Boolean(text.trim()),
+      hasReadableReasoning: readable,
       raws: [raw],
       sourceOrder: raw.rawIndex * 100 + blockIndex,
       messageId: raw.messageId,

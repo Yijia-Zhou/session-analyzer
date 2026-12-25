@@ -202,11 +202,15 @@ test('history read exposes readable OpenCode reasoning and marks empty reasoning
   const f = await fixture(t, { messages });
   const service = await createHistoryService({ repo: f.repoRoot, source: 'opencode', opencodeHome: f.sourceHome });
   t.after(() => service.close());
-  const found = await service.execute('search', { layer: 'main', kind: 'reasoning', limit: 10, retrievalArtifacts: 'include' });
-  assert.equal(found.items.length, 2);
-  const readable = found.items.find((item) => item.eventId.endsWith(':content:0'));
-  const empty = found.items.find((item) => item.eventId.endsWith(':content:1'));
-  assert.ok(readable && empty);
+  const search = (layer) => service.execute('search', { layer, kind: 'reasoning', limit: 10, retrievalArtifacts: 'include' });
+  const { items: main } = await search('main');
+  const { items: protocol } = await search('protocol');
+  assert.equal(main.length, 1);
+  assert.equal(protocol.length, 1);
+  const [readable] = main;
+  const [empty] = protocol;
+  assert.ok(readable.eventId.endsWith(':content:0'));
+  assert.ok(empty.eventId.endsWith(':content:1'));
   for (const extra of [{ textFormat: 'text' }, {}]) {
     const read = await service.execute('read', { refs: [readable.ref, empty.ref], parts: ['message'], ...extra });
     assert.equal(read.items[0].parts[0].available, true);

@@ -303,6 +303,8 @@ While opening a project, temporary failures to query indexing status are retried
 
 ## User-facing behavior / 面向用户的行为
 
+Across all seven sources, Main counts and summarizes only reasoning with readable text. Empty or whitespace-only reasoning stays traceable in Protocol or through the parent Raw record. Expanding an empty reasoning block never presents another block or an attribution as its text. For a retained empty event, `history read --parts message` reports `available: false` in both text and structured output. / 七种来源的主时间线只计入和汇总有可读正文的推理。空推理或纯空白推理可在协议层或所属原始记录中追溯。展开空推理块时不会把其他块或归属信息当成推理正文。对保留的空事件，`history read --parts message` 的文本与结构化输出均返回 `available: false`。
+
 Claude Code Detail shows recorded choices and answers for `AskUserQuestion`. Result text stays visible when it contains additional information, such as a note. Tool durations are blank when unknown, and a recorded zero is shown as 0 ms. Multi-block results show their text without structural type tags. File changes count a history path once when the recorded directory confirms it refers to the same file. A confirmed stop labels the original background command as stopped. / Claude Code 详情展示 `AskUserQuestion` 已记录的选项和回答。含备注等附加信息的结果文本继续显示。未知的工具耗时留空，记录为零的耗时显示为 0 ms。多 block 结果展示正文，省略结构类型标记。记录的目录能够确认同一文件时，文件改动只计一次。已确认停止的后台命令显示为已停止。
 
 When a source supplies no event label, Main cards and search results show the localized event kind (for example, `Reasoning` / `推理`) instead of an empty badge. Recorded custom labels remain available; Protocol events retain their subtype labels. / 当来源未提供事件标签时，Main 卡片与搜索结果显示本地化事件类型（例如 Reasoning／推理），避免空标签。已记录的自定义标签继续保留；Protocol 事件继续使用其子类型标签。

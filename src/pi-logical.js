@@ -179,7 +179,7 @@ function makeSession(document, sourceFile, leafId, selectedRows, invalidTree) {
         const suffix = `block:${blockIndex}`;
         if (block?.type === 'text' || (block?.type === 'thinking' && message.role === 'assistant')) {
           const text = safe(string(block.type === 'thinking' ? block.thinking : block.text));
-          if (!text) continue;
+          if (!text || (block.type === 'thinking' && !text.trim())) continue;
           projected = true;
           session.logicalEvents.push(eventFor(session, raw, suffix, { kind: block.type === 'thinking' ? 'reasoning' : `${message.role}_message`,
             role: message.role, preview: text, searchText: text, hasReadableReasoning: block.type === 'thinking',

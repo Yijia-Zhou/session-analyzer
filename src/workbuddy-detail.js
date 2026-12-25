@@ -310,6 +310,9 @@ async function buildWorkbuddyEventDetail(index, session, eventId, layer = 'main'
           target: { sourceKind: 'workbuddy', repoRoot: index.repoRoot, indexRevision: options.indexRevision || 0,
             sessionId: child.id, layer: 'main' } }] });
     }
+  } else if (facts.emptyReasoning) {
+    detail.title = i18n.logicalEventLabel(event, locale);
+    detail.timelineSections.push(notice(i18n.sectionTitle('No readable reasoning text was recorded.', locale)));
   } else if (['user_message', 'assistant_message', 'reasoning', 'compaction'].includes(event.kind)) {
     if (facts.textQuotes?.length) {
       const quotation = facts.textQuotes

@@ -443,10 +443,15 @@ function makeSession(document, sourceFile, desktopOrigin) {
         } else session.logicalEvents.push(protocol(session, raw, `workbuddy_content_${n}`, 'Unmodeled saved message content'));
       }
     } else if (row.type === 'reasoning' && identified) {
-      const text = textOf(row.content, ['reasoning_text', 'summary_text', 'text']) || textOf(row.rawContent, ['reasoning_text', 'summary_text', 'text']);
-      if (text) session.logicalEvents.push(eventFor(session, raw, 'reasoning', { kind: 'reasoning', role: 'assistant', preview: text,
+      const types = ['reasoning_text', 'summary_text', 'text'];
+      const primary = textOf(row.content, types);
+      const text = primary.trim() ? primary : textOf(row.rawContent, types);
+      if (text.trim()) session.logicalEvents.push(eventFor(session, raw, 'reasoning', { kind: 'reasoning', role: 'assistant', preview: text,
         searchText: redactEmbeddedDataUrls(text), hasReadableReasoning: true, workbuddy: { text: safe(text) } }));
-      else session.logicalEvents.push(protocol(session, raw));
+      else session.logicalEvents.push(eventFor(session, raw, 'reasoning', {
+        kind: 'protocol', layer: 'protocol', subtype: 'reasoning', role: raw.role, label: 'Empty reasoning',
+        searchText: raw.searchText, workbuddy: { emptyReasoning: true },
+      }));
     } else if (row.type === 'function_call' && identified && string(row.callId) && string(row.name)) {
       const possible = calls.get(row.callId) || []; const matching = results.get(row.callId) || [];
       let resultIndex = possible.length === 1 && matching.length === 1 ? matching[0] : -1;

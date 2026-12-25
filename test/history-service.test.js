@@ -1233,12 +1233,14 @@ test('Claude Code empty thinking blocks never leak sibling answers or attributio
   const service = await createHistoryService({ source: 'claude-code', repo, claudeHome });
   t.after(() => service.close());
 
-  const reasoningHits = await service.execute('search', { layer: 'main', kind: 'reasoning', limit: 20, retrievalArtifacts: 'include' });
-  assert.equal(reasoningHits.items.length, 6);
-  const bySuffix = new Map(reasoningHits.items.map((item) => [item.eventId.split(':logical:reasoning:')[1], item]));
-  assert.deepEqual([...bySuffix.keys()].sort(), ['2:0', '3:0', '4:0', '5:0', '5:1', '6:0']);
-
-  const orderedKeys = ['2:0', '3:0', '4:0', '5:0', '5:1', '6:0'];
+  const search = (layer) => service.execute('search', { layer, kind: 'reasoning', limit: 20, retrievalArtifacts: 'include' });
+  const { items: main } = await search('main');
+  const { items: protocol } = await search('protocol');
+  const keyOf = (item) => item.eventId.split(':logical:reasoning:')[1];
+  assert.deepEqual(main.map(keyOf).sort(), ['2:0', '5:1']);
+  assert.deepEqual(protocol.map(keyOf).sort(), ['3:0', '4:0', '5:0', '6:0']);
+  const bySuffix = new Map([...main, ...protocol].map((item) => [keyOf(item), item]));
+  const orderedKeys = [...bySuffix.keys()];
   const refs = orderedKeys.map((key) => bySuffix.get(key).ref);
   const readText = await service.execute('read', { refs, parts: ['message'], textFormat: 'text' });
   const readStructured = await service.execute('read', { refs, parts: ['message'] });

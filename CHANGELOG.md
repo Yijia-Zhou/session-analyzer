@@ -4,6 +4,8 @@
 
 ### English
 
+- Keep empty and whitespace-only reasoning out of Main, its counts and History message bodies. Expanding an empty Claude Code block no longer shows the adjacent answer or skill name. Search again to refresh older OpenCode references or stale references to sessions whose event layers changed.
+
 - Show Claude Code questions with their choices and recorded answers, preserve additional result text, label stopped background commands, leave unknown tool durations blank, clean up multi-block text output, and deduplicate file-history paths when the recorded directory confirms the same file.
 
 - Show Claude PowerShell calls as commands and recover reported shell exit codes from corroborated error results. Use conversation records for tool pairing so request mirrors cannot hide a recorded result.
@@ -33,6 +35,8 @@
 - Skip browser CI for narrowly classified documentation-only pull requests while retaining Node and package checks; execute publish-workflow release checks once through the guarded directory dry-run.
 
 ### 中文
+
+- 空推理和纯空白推理不再进入主时间线、推理计数或 History 消息正文。展开 Claude Code 空推理块时不再误显相邻回答或技能名。旧版 OpenCode 引用和因事件分层变化而失效的会话引用可通过重新搜索获取。
 
 - 展示 Claude Code 提问的选项和已记录回答，保留结果中的附加内容，标明已停止的后台命令，留空未记录的工具耗时，清理多 block 结果中的类型标记，并在记录的目录能够确认同一文件时合并重复路径。
 
