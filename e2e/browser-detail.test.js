@@ -2076,6 +2076,15 @@ for (const [source, emptyCount] of [
     await cards.last().locator('.eventToggle').click();
     await cards.last().locator('.eventBody').getByText('SECOND_BODY', { exact: true }).waitFor();
 
+    if (source === 'deepseek-harness') {
+      const parent = page.locator('#timeline .event[data-event-id$=":assistant_message:4"]');
+      await parent.locator('.eventBody').getByText('No visible assistant reply was recorded.', { exact: true }).waitFor();
+      assert.doesNotMatch(await parent.innerText(), /FIRST_BODY/);
+      const reply = page.locator('#timeline .event[data-event-id$=":assistant_message:6"]');
+      await reply.locator('.eventBody').getByText('SIBLING_ANSWER', { exact: true }).waitFor();
+      assert.doesNotMatch(await reply.innerText(), /SECOND_BODY/);
+    }
+
     // pi and DeepSeek omit empty blocks while keeping the parent Raw record.
     if (!emptyCount) return;
     await page.locator('#layerSelect').selectOption('protocol');
