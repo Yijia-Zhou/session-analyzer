@@ -2195,6 +2195,18 @@ body[data-project-mode='selecting'] .searchAssist {
   color: var(--accent-2);
 }
 
+.projectRefreshStatus #sqliteLossWarning {
+  color: var(--ink);
+  display: block;
+  font-size: 0.78rem;
+  margin-top: 0.4rem;
+}
+
+.projectRefreshStatus .smallBtn {
+  display: block;
+  margin: 0.4rem 0;
+}
+
 .projectRefreshStatus.success {
   color: var(--accent);
 }

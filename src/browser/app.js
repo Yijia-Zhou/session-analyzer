@@ -246,6 +246,11 @@ const state = {
   projectRefreshRetryCount: 0,
   projectRefreshNoticeTimer: 0,
   projectRefreshing: false,
+  refreshHistoryMayBeIncomplete: false,
+  staleSessionLoad: false,
+  summaryBeforeStaleRead: null,
+  failedRefreshGeneration: 0,
+  incompleteHistoryIds: new Set(),
   projectChooserRequestId: 0,
   projectReturning: false,
   sessionsRequestId: 0,
@@ -796,9 +801,16 @@ function api(path, options = {}) {
   const { preserveLocale, onProjectSearchProgress, ...init } = options;
   let requestPath = path;
   let paginationRequest = null;
+  let historySessionId;
+  const historyIds = state.incompleteHistoryIds;
+  const refreshGeneration = state.failedRefreshGeneration;
   const method = String(init.method || 'GET').toUpperCase();
   if (method === 'GET') {
     const url = new URL(path, window.location.origin);
+    if (state.sourceKind === 'deepseek-harness') {
+      const sessionPath = url.pathname.match(/^\/api\/sessions\/([^/]+)\//);
+      if (sessionPath) historySessionId = decodeURIComponent(sessionPath[1]);
+    }
     if (!preserveLocale || !url.searchParams.has('locale')) url.searchParams.set('locale', state.locale);
     if (/^\/api\/sessions\/[^/]+\/(timeline|file-activity)$/.test(url.pathname)) {
       paginationRequest = {
@@ -827,7 +839,7 @@ function api(path, options = {}) {
     return body;
   };
   if (staticTransport) return staticTransport.request(requestPath, { ...init, onProjectSearchProgress }).then(validatePage);
-  const request = (allowBusyRetry) => fetch(requestPath, init).then(async (res) => {
+  const request = (allowRetry) => fetch(requestPath, init).then(async (res) => {
     let body;
     try {
       body = await res.json();
@@ -836,7 +848,7 @@ function api(path, options = {}) {
       throw error;
     }
     if (!res.ok) {
-      if (allowBusyRetry
+      if (allowRetry
           && method === 'GET'
           && res.status === 503
           && body?.code === 'MATERIALIZATION_BUSY') {
@@ -850,14 +862,29 @@ function api(path, options = {}) {
         await abortableDelay(delayMs, init.signal);
         return request(false);
       }
-      const error = new Error(body?.error || `HTTP ${res.status}`);
+      const error = new Error(sourceFailureMessage(body?.code, body?.error || `HTTP ${res.status}`));
       error.status = res.status;
       error.code = body?.code;
+      if (isDeepSeekStaleRead(error)) {
+        // The response may have crossed a blocked replacement without a revision change.
+        if (allowRetry && method === 'GET' && refreshGeneration !== state.failedRefreshGeneration
+            && !init.signal?.aborted) return request(false);
+        error.reason = body?.reason;
+        error.message = t(staleRecoveryKey(error));
+      }
       error.details = body?.details;
       error.sessionFallback = body?.sessionFallback;
       throw error;
     }
-    return validatePage(body);
+    validatePage(body);
+    // A cached timeline, a Detail request or a Raw read can be the first
+    // response to report that this Session's source has become uncertain.
+    if (historySessionId && historyIds === state.incompleteHistoryIds && !init.signal?.aborted
+        && (res.headers.get('X-Session-History-Incomplete') === '1'
+          || body?.historyMayBeIncomplete === true || body?.session?.historyMayBeIncomplete === true)) {
+      noteIncompleteHistory(historySessionId);
+    }
+    return body;
   });
   return request(true);
 }
@@ -908,6 +935,7 @@ function projectName(repoRoot) {
 function setProjectHeader(repoRoot, summary, status = repoRoot ? 'ready' : 'idle') {
   updateProjectSwitchControl({ displayRoot: repoRoot, returnRoot: state.repoRoot });
   if (!el.stateLine) return;
+  state.summaryBeforeStaleRead = null;
   el.stateLine.textContent = summary || '';
   el.stateLine.title = summary || '';
   el.stateLine.dataset.state = status;
@@ -1129,6 +1157,41 @@ function clearSourceError() {
   if (el.projectSourceError) el.projectSourceError.textContent = '';
 }
 
+// Discovery diagnostics, failed index jobs and read requests carry the same
+// machine codes. Keep recovery guidance consistent across those surfaces.
+const sourceFailureKeys = {
+  SOURCE_ROOT_UNREADABLE: 'sourceRootUnreadable',
+  DEEPSEEK_STORAGE_INVALID: 'sourceStorageInvalid',
+  DEEPSEEK_FORMAT_VERSION_UNSUPPORTED: 'sourceFormatUnsupported',
+  DEEPSEEK_SCHEMA_UNSUPPORTED: 'deepseekSchemaUnsupported',
+  DEEPSEEK_HISTORY_INCOMPLETE: 'deepseekHistoryIncomplete',
+  DEEPSEEK_ZSTD_UNAVAILABLE: 'sourceZstdUnavailable',
+  DEEPSEEK_SOURCE_BUSY: 'sourceBusy',
+  DEEPSEEK_DISK_FULL: 'sourceDatabaseDiskFull',
+  DEEPSEEK_PERMISSION_DENIED: 'sourceDatabasePermission',
+  DEEPSEEK_SQLITE_UNAVAILABLE: 'sourceSqliteUnavailable',
+  DEEPSEEK_SOURCE_UNREADABLE: 'sourceDatabaseUnreadable',
+  OPENCODE_DISK_FULL: 'sourceDatabaseDiskFull',
+  OPENCODE_PERMISSION_DENIED: 'sourceDatabasePermission',
+  OPENCODE_SQLITE_UNAVAILABLE: 'sourceSqliteUnavailable',
+  OPENCODE_SOURCE_UNREADABLE: 'sourceDatabaseUnreadable',
+  OPENCODE_DATABASE_NOT_FOUND: 'sourceDatabaseNotFound',
+  OPENCODE_DATABASE_INVALID: 'sourceDatabaseInvalid',
+  OPENCODE_DATA_INVALID: 'sourceStorageInvalid',
+  OPENCODE_SCHEMA_UNSUPPORTED: 'sourceDatabaseSchema',
+  OPENCODE_DATABASE_BUSY: 'sourceDatabaseBusy',
+  OPENCODE_CAPTURE_LIMIT: 'sourceCaptureLimit',
+  OPENCODE_BUDGET_EXCEEDED: 'sourceCaptureLimit',
+};
+
+function sourceFailureMessage(code, fallback) {
+  return Object.hasOwn(sourceFailureKeys, code) ? t(sourceFailureKeys[code]) : fallback;
+}
+
+function projectFailureMessage(job) {
+  return sourceFailureMessage(job.errorCode, job.error || t('indexingFailed'));
+}
+
 function renderSourceDiagnostics() {
   if (!el.sourceDiagnostics) return;
   const diagnostics = state.sourceDiagnostics;
@@ -1138,9 +1201,9 @@ function renderSourceDiagnostics() {
     return;
   }
   const explanations = {
+    ...sourceFailureKeys,
     SOURCE_ROOT_NOT_FOUND: 'sourceRootNotFound',
     SOURCE_ROOT_NOT_DIRECTORY: 'sourceRootNotDirectory',
-    SOURCE_ROOT_UNREADABLE: 'sourceRootUnreadable',
     CODEX_CURRENT_ROLLOUT_UNAVAILABLE: 'codexRolloutDatabaseUnavailable',
     CODEX_HISTORY_HEAD_INFERRED: 'codexRolloutInferred',
     CODEX_CURRENT_ROLLOUT_INVALID: 'codexRolloutPointerInvalid',
@@ -1149,15 +1212,6 @@ function renderSourceDiagnostics() {
     CLAUDE_SESSION_ID_AMBIGUOUS: 'claudeSessionIdAmbiguous',
     DEEPSEEK_SESSION_ID_AMBIGUOUS: 'deepseekSessionIdAmbiguous',
     PI_SESSION_ID_AMBIGUOUS: 'piSessionIdAmbiguous',
-    DEEPSEEK_STORAGE_INVALID: 'sourceStorageInvalid',
-    DEEPSEEK_FORMAT_VERSION_UNSUPPORTED: 'sourceFormatUnsupported',
-    DEEPSEEK_ZSTD_UNAVAILABLE: 'sourceZstdUnavailable',
-    DEEPSEEK_SOURCE_BUSY: 'sourceBusy',
-    OPENCODE_PERMISSION_DENIED: 'sourceDatabasePermission',
-    OPENCODE_SCHEMA_UNSUPPORTED: 'sourceDatabaseSchema',
-    OPENCODE_DATABASE_BUSY: 'sourceDatabaseBusy',
-    OPENCODE_CAPTURE_LIMIT: 'sourceCaptureLimit',
-    OPENCODE_BUDGET_EXCEEDED: 'sourceCaptureLimit',
     PROJECT_PATH_LEGACY_ASSUMPTION: 'projectPathLegacyBadge',
     PROJECT_PATH_NAMESPACE_COMPATIBILITY: 'projectPathNamespaceCompatibility',
     PROJECT_PATH_CONFLICT: 'projectPathConflict',
@@ -1194,7 +1248,7 @@ function renderProjectFailure() {
     el.projectFailure.innerHTML = '';
     return;
   }
-  el.projectFailure.innerHTML = `<strong>${escapeHtml(t('projectStartupFailed'))}</strong><p>${escapeHtml(job.repoRoot || '')}</p><p>${escapeHtml(job.error || t('indexingFailed'))}</p><button type="button" class="ghostBtn" data-project-retry${sourceConfigBusy() ? ' disabled' : ''}>${escapeHtml(t('retryProject'))}</button> <button type="button" class="ghostBtn" data-project-config${sourceConfigBusy() ? ' disabled' : ''}>${escapeHtml(t('changeSourceConfiguration'))}</button>`;
+  el.projectFailure.innerHTML = `<strong>${escapeHtml(t('projectStartupFailed'))}</strong><p>${escapeHtml(job.repoRoot || '')}</p><p>${escapeHtml(projectFailureMessage(job))}</p><button type="button" class="ghostBtn" data-project-retry${sourceConfigBusy() ? ' disabled' : ''}>${escapeHtml(t('retryProject'))}</button> <button type="button" class="ghostBtn" data-project-config${sourceConfigBusy() ? ' disabled' : ''}>${escapeHtml(t('changeSourceConfiguration'))}</button>`;
 }
 
 async function showFailedProjectJob(job) {
@@ -1760,7 +1814,9 @@ function projectJobStatusText(job) {
   const progress = job?.progress || {};
   const phase = progress.phase || job?.status || 'queued';
   const parts = [];
-  if (phase === 'selecting') {
+  if (job?.status === 'failed') {
+    parts.push(projectFailureMessage(job));
+  } else if (phase === 'selecting') {
     parts.push(t((job?.sourceKind || state.sourceKind) === 'opencode' ? 'scanningSessions' : 'scanningFiles', { done: progress.filesScanned || 0, total: progress.filesTotal || 0 }));
     parts.push(t('candidates', { count: progress.candidateFileCount || 0 }));
     parts.push(t('skipped', { count: progress.skippedFileCount || 0 }));
@@ -1772,8 +1828,6 @@ function projectJobStatusText(job) {
     parts.push(t('capturingSessions', { count: progress.capturedSessionCount || progress.sessionCount || 0 }));
   } else if (job?.status === 'cancelled') {
     parts.push(t('indexingCancelled'));
-  } else if (job?.status === 'failed') {
-    parts.push(job.error || t('indexingFailed'));
   } else {
     parts.push(t('preparingIndex', { name: projectName(job?.repoRoot || progress.repoRoot || '') }));
   }
@@ -1811,6 +1865,28 @@ function setProjectRefreshStatus(message = '', kind = '') {
   el.projectRefreshStatus.classList.toggle('success', kind === 'success');
 }
 
+function offerSqliteReindex(job) {
+  const count = job?.sqliteLossCount;
+  const jobId = job?.jobId || job?.id;
+  if (state.sourceKind !== 'deepseek-harness' || state.historyViewer || !jobId
+      || !Number.isSafeInteger(count) || count < 1 || job.retainedIndexRevision !== state.indexRevision) return;
+  const warning = document.createElement('span');
+  warning.id = 'sqliteLossWarning';
+  warning.textContent = t('deepseekReindexLoss', { count });
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'confirmSqliteLossBtn';
+  button.className = 'smallBtn';
+  button.setAttribute('aria-describedby', warning.id);
+  button.textContent = t('deepseekReindexAnyway');
+  button.addEventListener('click', () => {
+    if (button.isConnected && !button.disabled && job.retainedIndexRevision === state.indexRevision) {
+      refreshCurrentProject(jobId).catch(handleProjectRefreshError);
+    }
+  });
+  el.projectRefreshStatus.append(warning, button);
+}
+
 function updateProjectRefreshControl() {
   if (!el.projectRefreshBtn) return;
   const refreshing = Boolean(state.projectRefreshing || state.projectRefreshJobId);
@@ -1820,6 +1896,8 @@ function updateProjectRefreshControl() {
     || state.projectReturning
     || Boolean(state.projectLoadingRoot || state.projectJobId);
   el.projectRefreshBtn.disabled = disabled;
+  const confirmation = el.projectRefreshStatus?.querySelector('#confirmSqliteLossBtn');
+  if (confirmation) confirmation.disabled = disabled;
   el.projectRefreshBtn.dataset.refreshing = refreshing ? 'true' : 'false';
   el.projectRefreshBtn.setAttribute('aria-busy', refreshing ? 'true' : 'false');
 }
@@ -1873,11 +1951,13 @@ function handleProjectRefreshError(error) {
   state.projectRefreshJobId = '';
   state.projectRefreshRetryCount = 0;
   clearProjectRefreshPollTimer();
+  clearProjectRefreshNoticeTimer();
   const failure = t('projectRefreshFailed', {
     message: error?.message || t('indexingFailed'),
   });
-  setProjectRefreshStatus(state.sourceKind === 'opencode'
+  setProjectRefreshStatus(state.sourceKind === 'opencode' || error?.dataMayBeStale
     ? `${failure} ${t('projectRefreshSnapshotStale')}` : failure, 'error');
+  offerSqliteReindex(error?.refreshJob);
   updateProjectChrome();
 }
 
@@ -1891,6 +1971,34 @@ function handleProjectRefreshPollError(error, jobId, requestId) {
   }
   handleProjectRefreshError(error);
   return false;
+}
+
+function renderRetainedHistoryWarnings() {
+  renderSessions();
+  if (state.searchScope === 'session') {
+    renderSessionHistoryNotice(state.sessions.find(item => item.id === state.selectedSessionId));
+  }
+}
+
+// A moved route can affect just one retained Session, including one in a
+// previous search. Merge warnings without restarting searches or session reads.
+async function syncRetainedHistoryWarnings(job, requestId) {
+  if (job.retainedIndexRevision !== state.indexRevision) return;
+  const ids = state.incompleteHistoryIds;
+  let data;
+  try {
+    data = await api('/api/sessions');
+  } catch {
+    // A failed warning lookup must not displace the original failure or its confirmation.
+    return;
+  }
+  if (requestId !== state.projectRefreshRequestId || ids !== state.incompleteHistoryIds
+      || data.indexRevision !== job.retainedIndexRevision) return;
+  const previousSize = ids.size;
+  for (const session of data.sessions) {
+    if (session.historyMayBeIncomplete) ids.add(session.id);
+  }
+  if (ids.size !== previousSize) renderRetainedHistoryWarnings();
 }
 
 async function pollProjectRefreshJob(jobId, requestId) {
@@ -1910,12 +2018,23 @@ async function pollProjectRefreshJob(jobId, requestId) {
     await finishProjectRefresh(appState, requestId);
     return;
   }
-  if (job.status === 'failed') throw new Error(job.error || t('indexingFailed'));
-  if (job.status === 'cancelled') throw new Error(t('indexingCancelled'));
+  if (job.status === 'failed' || job.status === 'cancelled') {
+    const incomplete = job.historyMayBeIncomplete === true;
+    if (state.refreshHistoryMayBeIncomplete !== incomplete) {
+      state.refreshHistoryMayBeIncomplete = incomplete;
+      renderRetainedHistoryWarnings();
+    }
+    if (job.status === 'cancelled') throw new Error(t('indexingCancelled'));
+    if (state.sourceKind === 'deepseek-harness') {
+      syncRetainedHistoryWarnings(job, requestId);
+      refreshStaleSessionReads();
+    }
+    throw Object.assign(new Error(projectFailureMessage(job)), { dataMayBeStale: job.dataMayBeStale, refreshJob: job });
+  }
   scheduleProjectRefreshPoll(jobId, requestId);
 }
 
-async function refreshCurrentProject() {
+async function refreshCurrentProject(confirmSqliteLossJobId = '') {
   if (!state.repoRoot || state.projectRefreshing || state.projectRefreshJobId) return false;
   const requestId = state.projectRefreshRequestId + 1;
   const policyId = state.projectPathPolicyId;
@@ -1929,6 +2048,7 @@ async function refreshCurrentProject() {
     const started = await api('/api/project', {
       method: 'POST',
       body: { repoRoot: state.repoRoot, locale: state.locale,
+        ...(confirmSqliteLossJobId ? { confirmSqliteLossJobId } : {}),
         ...(state.projectPath?.status === 'valid' ? { projectPathSemantics: state.projectPath.semantics, projectPathKey: state.projectPath.key } : {}),
         ...(policyId ? { projectPathPolicyId: policyId } : {}) },
     });
@@ -2121,6 +2241,7 @@ function recordTimelineEventState(desiredContext = state.timelineDataContext) {
 }
 
 function resetCommittedTimelineEventState() {
+  clearStaleSessionError();
   timelineEventStateApi.resetTimelineEventState(state);
   return recordTimelineEventState('');
 }
@@ -3851,9 +3972,11 @@ function sessionRelationshipLabel(session, relationships = sessionRelationshipIn
     const parentLabel = shortSessionTitle(earlierBranch.title) || shortId(earlierBranch.id);
     return t('continuesFromEarlierBranch', { parent: parentLabel });
   }
-  if (session.derivedKind === 'side') {
-    const parent = shortSessionTitle(session.parentSessionTitle) || shortId(session.parentSessionId);
-    return parent ? t('derivedFrom', { kind: t('sideConversationKind'), nickname: '', parent }) : t('sideConversationKind');
+  if (session.derivedKind === 'side' || session.forkEvidence?.origin === 'rewind') {
+    const kind = t(session.derivedKind === 'side' ? 'sideConversationKind' : 'rewindKind');
+    const parent = shortSessionTitle(session.parentSessionTitle || session.forkedFromSessionTitle)
+      || shortId(session.forkEvidence?.sourceSessionId || session.derivedRelationship?.sourceParentSessionId || session.parentSessionId);
+    return parent ? t('derivedFrom', { kind, nickname: '', parent }) : kind;
   }
   if (session.isDerivedSession) {
     const parent = shortId(session.parentSessionId);
@@ -3869,10 +3992,15 @@ function sessionRelationshipLabel(session, relationships = sessionRelationshipIn
     if (parentLabel) return t('derivedFrom', { kind, nickname, parent: parentLabel });
     return t('derivedSession', { kind, nickname });
   }
-  const forkedFrom = shortId(session.forkedFromSessionId);
+  const forkedFrom = shortId(session.forkEvidence?.sourceSessionId || session.forkedFromSessionId);
   const forkedFromLabel = shortSessionTitle(session.forkedFromSessionTitle) || forkedFrom;
   if (forkedFromLabel) return t('forkFrom', { parent: forkedFromLabel });
   return '';
+}
+
+function sessionListRelationshipLabel(session, relationships) {
+  return sessionRelationshipLabel(session, relationships)
+    || (session.forkStorageMode === 'materialized' ? t('materializedFork') : '');
 }
 
 function sessionRelationshipTitle(session, fallback = '', relationships = sessionRelationshipIndex()) {
@@ -4044,12 +4172,40 @@ function renderInspectorSource(event, detail = null) {
   </section>`;
 }
 
+// The retained revision can now have a different explanation for the same 409.
+// Re-read failed views only. A replacement index still requires an explicit click.
+function refreshStaleSessionReads() {
+  state.failedRefreshGeneration += 1;
+  if (state.searchScope !== 'session' || !state.selectedSessionId) return;
+  let staleDetail = false;
+  for (const [key, error] of Object.entries(state.detailErrors)) {
+    if (!isIndexedSourceStaleError(error)) continue;
+    delete state.detailErrors[key];
+    staleDetail = true;
+  }
+  if (state.staleSessionLoad) {
+    selectSession(state.selectedSessionId, { preserveReadingHistory: true }).catch(showError);
+    return;
+  }
+  clearStaleSessionError();
+  if (staleDetail) {
+    advancePresentationRevision('detailPresentationRevision');
+    renderTimeline({ preserveAttemptDisclosures: true });
+  }
+  if (el.detail.querySelector('[data-source-stale]')) {
+    const view = state.mobileView;
+    renderCurrentDetailView();
+    if (state.mobileView !== view) setMobileView(view, { scroll: false });
+  }
+}
+
 function detailErrorState(error) {
   if (error && typeof error === 'object' && typeof error.message === 'string') {
     return {
       message: error.message,
       status: error.status,
       code: error.code,
+      reason: error.reason,
     };
   }
   return { message: String(error || '') };
@@ -4059,13 +4215,32 @@ function isIndexedSourceStaleError(error) {
   return error?.status === 409 && error?.code === 'INDEXED_SOURCE_STALE';
 }
 
-function renderDetailFailure(error, actionAttribute) {
+function isDeepSeekStaleRead(error) {
+  return state.sourceKind === 'deepseek-harness' && isIndexedSourceStaleError(error);
+}
+
+function staleRecoveryKey(error) {
+  switch (error.reason) {
+    case 'sqlite_pending':
+    case 'sqlite_shorter':
+      // Another tab may have attempted the refresh. Offer a local reindex first.
+      if (!el.projectRefreshStatus?.querySelector('#confirmSqliteLossBtn:enabled')) return 'indexedSourceStaleRecovery';
+      return error.reason === 'sqlite_pending' ? 'deepseekSessionPending' : 'deepseekSessionShorter';
+    case 'sqlite_missing': return 'deepseekSessionMissing';
+    case 'sqlite_missing_import': return 'deepseekSessionMissingImport';
+    default: return 'indexedSourceStaleRecovery';
+  }
+}
+
+function renderDetailFailure(error, actionAttribute, retryAction = 'retry-detail') {
   if (isIndexedSourceStaleError(error)) {
-    return `<div class="notice warning"><p>${escapeHtml(t('indexedSourceStaleRecovery'))}</p></div>
-      <button class="smallBtn" type="button" ${actionAttribute}="reindex-project">${escapeHtml(t('reindexCurrentProject'))}</button>`;
+    const key = staleRecoveryKey(error);
+    const warning = `<div class="notice warning" data-source-stale><p>${escapeHtml(t(key))}</p></div>`;
+    if (key !== 'indexedSourceStaleRecovery') return warning;
+    return `${warning}<button class="smallBtn" type="button" ${actionAttribute}="reindex-project">${escapeHtml(t('reindexCurrentProject'))}</button>`;
   }
   return `<div class="notice error"><p>${escapeHtml(error?.message || String(error || ''))}</p></div>
-    <button class="smallBtn" type="button" ${actionAttribute}="retry-detail">${escapeHtml(t('retryDetail'))}</button>`;
+    <button class="smallBtn" type="button" ${actionAttribute}="${retryAction}">${escapeHtml(t(retryAction === 'retry-raw' ? 'retryRaw' : 'retryDetail'))}</button>`;
 }
 
 function renderInspectorDetail(event) {
@@ -4581,6 +4756,7 @@ async function refreshFileSuggestions(options = {}) {
         || requestId !== state.fileSuggestionRequestId
         || requestContext !== fileSuggestionContextKey()) return result(false);
     if (!(await acceptRevisionBearingQueryResponse(data))) return result(false);
+    if (data.historyMayBeIncomplete && params.has('sessionId')) noteIncompleteHistory(params.get('sessionId'));
     state.fileSuggestions = data.files || [];
     renderFileSuggestions();
     return result(true);
@@ -5037,6 +5213,10 @@ function resetProjectViewState() {
   clearContextReveal({ render: false });
   clearNavigationEventReveal();
   state.sessions = [];
+  state.refreshHistoryMayBeIncomplete = false;
+  state.incompleteHistoryIds = new Set();
+  clearProjectRefreshNoticeTimer();
+  setProjectRefreshStatus();
   state.expandedSessionGroups.clear();
   state.projectResults = [];
   state.legacyRawLookup = null;
@@ -5293,7 +5473,13 @@ async function applyAppState(appState) {
   applyStaticLocale();
   applySourceConfig(appState);
   state.repoRoot = appState.repoRoot || '';
-  state.indexRevision = isTransportRevision(appState.indexRevision) ? appState.indexRevision : 0;
+  const revision = isTransportRevision(appState.indexRevision) ? appState.indexRevision : 0;
+  if (state.indexRevision !== revision) {
+    state.incompleteHistoryIds = new Set();
+    setProjectRefreshStatus();
+  }
+  state.indexRevision = revision;
+  state.refreshHistoryMayBeIncomplete = appState.refreshFailure?.historyMayBeIncomplete === true;
   state.legacyRawLookup = appState.capabilities?.legacyRawLookup || null;
   state.legacyRawNoticeKey = JSON.stringify([
     state.sourceKind, state.repoRoot, state.indexRevision, appState.generatedAt || '',
@@ -5329,7 +5515,8 @@ async function applyAppState(appState) {
   syncSearchAssistControls();
   resetDetailPane();
   if (appState.refreshFailure?.dataMayBeStale) {
-    handleProjectRefreshError(new Error(appState.refreshFailure.error || t('indexingFailed')));
+    handleProjectRefreshError({ message: projectFailureMessage(appState.refreshFailure),
+      dataMayBeStale: true, refreshJob: appState.refreshFailure });
   }
 }
 
@@ -6196,6 +6383,7 @@ async function openHistoryEvidence(reference, options = {}) {
     if (!target?.eventId || !target.sessionId || !['main', 'protocol', 'raw'].includes(target.layer)) {
       throw new Error(t('historyMissing'));
     }
+    if (target.historyMayBeIncomplete) state.incompleteHistoryIds.add(target.sessionId);
     state.historyEvidence = { ...resolved, ref: resolved.evidenceRef, originalRef, active: true,
       mode: 'excerpts', events: new Map(), displayOverrides: { [target.eventId]: 'expanded', ...options.displayOverrides } };
     state.layerId = target.layer;
@@ -6725,6 +6913,7 @@ async function loadSessions(options = {}) {
         preserveReadingHistory: sameReadingScope && delegatedSessionId === previousSessionId,
       });
       recordAutomaticSelectionSettled();
+      if (suggestionResult === false) return false;
     }
   }
   renderSearchAssistChips();
@@ -6971,8 +7160,9 @@ async function drillDownProjectResult(sessionId) {
   const result = state.projectResults.find((item) => item.id === sessionId);
   const latest = result?.searchMatch?.latestEvent;
   if (!result || !latest) return false;
+  if (result.historyMayBeIncomplete) state.incompleteHistoryIds.add(sessionId);
   leaveHistoryEvidence();
-  state.readingNavigationId += 1;
+  const readingNavigationId = ++state.readingNavigationId;
   state.readingHistory = [];
   const returnContext = {
     sessionId,
@@ -7010,13 +7200,14 @@ async function drillDownProjectResult(sessionId) {
       <span class="sessionSource" title="${escapeHtml(session.sourceFile)}">${escapeHtml(session.sourceFile)}</span>
     </div>
     ${renderHeaderProjectReturnAction()}${renderSessionReadingRelations(session)}`;
+  renderSessionHistoryNotice(session);
   loadPiOverview(sessionId).catch(showError);
   const loaded = await Promise.all([
     loadAnalysis(sessionId),
     loadTimelineThroughIndex(latest.timelineIndex),
     refreshFileSuggestions(),
-  ]);
-  if (!loaded[1]
+  ]).catch(error => handleSessionLoadError(error, readingNavigationId, 'events'));
+  if (!loaded || !loaded[1]
       || state.searchScope !== 'session'
       || state.selectedSessionId !== sessionId
       || !state.projectReturnContext
@@ -7053,13 +7244,69 @@ function renderProjectResultSnippet(text) {
   )).join('');
 }
 
+function noteIncompleteHistory(sessionId) {
+  if (state.incompleteHistoryIds.has(sessionId)) return;
+  const session = state.sessions.find(item => item.id === sessionId);
+  const alreadyVisible = sessionHistoryMayBeIncomplete(session);
+  state.incompleteHistoryIds.add(sessionId);
+  if (!session || alreadyVisible) return;
+  renderSessions();
+  if (state.selectedSessionId === sessionId && state.searchScope === 'session') renderSessionHistoryNotice(session);
+}
+
+function sessionHistoryMayBeIncomplete(session) {
+  return session?.sourceKind === 'deepseek-harness'
+    && (session.historyMayBeIncomplete === true
+      || state.incompleteHistoryIds.has(session.id)
+      || (state.refreshHistoryMayBeIncomplete && /\.jsonl(?:\.zstd)?$/.test(session.sourceFile)));
+}
+
+function renderSessionHistoryBadge(session) {
+  return sessionHistoryMayBeIncomplete(session)
+    ? `<span class="projectBadge warning">${escapeHtml(t('deepseekHistoryBadge'))}</span>`
+    : '';
+}
+
+function clearStaleSessionError() {
+  if (state.staleSessionLoad) el.loadMoreBtn.hidden = false;
+  state.staleSessionLoad = false;
+  if (state.summaryBeforeStaleRead !== null) setProjectHeader(state.repoRoot, state.summaryBeforeStaleRead);
+}
+
+function handleSessionLoadError(error, readingNavigationId, mobileView) {
+  if (!isDeepSeekStaleRead(error)) throw error;
+  if (state.searchScope !== 'session' || state.readingNavigationId !== readingNavigationId) return false;
+  state.staleSessionLoad = true;
+  showError(error);
+  el.sessionHeader.querySelector('[data-incomplete-history]')?.remove();
+  el.sessionHeader.insertAdjacentHTML('beforeend',
+    `<p class="notice warning" data-source-stale>${escapeHtml(error.message)}</p>`);
+  el.analysisPanel.replaceChildren();
+  el.resultSummary.replaceChildren();
+  if (!state.currentEvents.length) replaceTimelineRoot('', 'non-main');
+  resetTimelineScroll();
+  updateLoadMoreButton();
+  if (mobileView) setMobileView(mobileView);
+  return false;
+}
+
+function renderSessionHistoryNotice(session) {
+  el.sessionHeader.querySelector('[data-incomplete-history]')?.remove();
+  if (!state.staleSessionLoad && sessionHistoryMayBeIncomplete(session)) {
+    const message = session.sourceFile?.endsWith('.sqlite') ? 'deepseekSqliteHistoryNotice' : 'deepseekHistoryNotice';
+    el.sessionHeader.querySelector('.sessionMeta')?.insertAdjacentHTML('afterend',
+      `<p class="notice warning" data-incomplete-history>${escapeHtml(t(message))}</p>`);
+  }
+}
+
 function renderProjectResultCard(session, relationships = sessionRelationshipIndex()) {
   const latest = session.searchMatch?.latestEvent || {};
-  const relationship = sessionRelationshipLabel(session, relationships);
+  const relationship = sessionListRelationshipLabel(session, relationships);
   return `<button class="sessionItem projectResultCard" type="button" data-project-result-session-id="${escapeHtml(session.id)}">
     <span class="sessionTitle">${escapeHtml(session.sourceKind === 'pi' ? piSessionTitle(session) : session.title)}</span>
     ${session.sourceKind === 'pi' ? `<span class="chip piBranchLabel">${escapeHtml(t('piBranchLeaf', { leaf: session.sourceDerivedId || session.id }))}</span>` : ''}
     <span class="meta">${escapeHtml(fmtDate(session.updatedAt || session.startedAt))} | ${escapeHtml(fmtBytes(session.bytes))}</span>
+    ${renderSessionHistoryBadge(session)}
     ${relationship ? `<span class="chip relationshipChip">${escapeHtml(relationship)}</span>` : ''}
     <span class="projectResultCount">${escapeHtml(t('projectResultCount', { count: session.searchMatch?.eventCount || 0 }))}</span>
     <span class="projectLatestMatch">
@@ -7096,7 +7343,7 @@ function renderSessions() {
     : '';
   const renderSessionBranch = (session) => {
     const active = session.id === state.selectedSessionId;
-    const relationship = sessionRelationshipLabel(session, relationships);
+    const relationship = sessionListRelationshipLabel(session, relationships);
     const relationshipTitle = sessionRelationshipTitle(session, relationship, relationships);
     const children = hierarchy.childrenByParentId.get(session.id) || [];
     const expanded = children.length > 0 && state.expandedSessionGroups.has(session.id);
@@ -7135,6 +7382,7 @@ function renderSessions() {
           <span class="sessionTitle">${escapeHtml(session.sourceKind === 'pi' ? piSessionTitle(session) : session.title)}</span>
           <span class="meta">${escapeHtml(fmtDate(session.updatedAt || session.startedAt))} | ${escapeHtml(fmtBytes(session.bytes))}</span>
           <span class="chips">
+            ${renderSessionHistoryBadge(session)}
             ${renderPiBranchLabel(session)}
             ${relationship ? `<span class="chip relationshipChip" title="${escapeHtml(relationshipTitle)}">${escapeHtml(relationship)}</span>` : ''}
             ${session.forkContinuationState === 'waiting_for_prompt' ? `<span class="chip forkStateChip">${escapeHtml(t('forkWaitingForPrompt'))}</span>` : ''}
@@ -7167,6 +7415,7 @@ function renderSessions() {
 
 function renderProjectSearchView() {
   if (state.searchScope !== 'project') return;
+  clearStaleSessionError();
   syncMainPresentationUi();
   const active = hasActiveSearchExpression();
   const noResults = active && !state.projectSearchLoading && state.projectSearchTotal === 0;
@@ -7197,10 +7446,15 @@ function renderInheritedContextCard() {
   const context = session?.inheritedContext;
   if (!context) return '';
   const sourceSessionId = context.sourceSessionId || context.ownerSessionId || session.forkedFromSessionId;
-  const canOpenSource = sourceSessionId && (session.derivedKind !== 'side' || session.parentSessionTitle
+  const isDeepSeek = session.sourceKind === 'deepseek-harness';
+  const canOpenSource = sourceSessionId && (!isDeepSeek || session.forkedFromSessionTitle
     || state.sessions.some((candidate) => candidate.id === sourceSessionId));
-  const parentLabel = shortSessionTitle(session.forkedFromSessionTitle) || shortId(sourceSessionId);
+  const parentLabel = shortSessionTitle(session.forkedFromSessionTitle)
+    || shortId(session.forkEvidence?.sourceSessionId || sourceSessionId);
   const forkTime = fmtDate(session.forkedAt || session.startedAt);
+  const forkPoint = Number.isSafeInteger(context.seedBoundarySeq)
+    ? `seq ${context.seedBoundarySeq}`
+    : shortId(context.forkPointUuid || context.forkPointRawId);
   const previewEvents = Array.isArray(context.previewEvents) ? context.previewEvents : [];
   const previewItems = previewEvents.map((event) => `<li class="inheritedContextEvent">
     <div class="inheritedContextEventHeader">
@@ -7224,7 +7478,7 @@ function renderInheritedContextCard() {
         <strong>${escapeHtml(t('inheritedContextTitle'))}</strong>
         <p>${escapeHtml(sourceSessionId
           ? t('inheritedContextFrom', { parent: parentLabel, time: forkTime })
-          : t('inheritedContextAt', { time: forkTime }))}</p>
+          : t(isDeepSeek ? 'inheritedContextNoParent' : 'inheritedContextAt', { time: forkTime }))}</p>
       </div>
       <span class="chip inheritedContextOwner">${escapeHtml(t('inheritedContextSource'))}</span>
     </div>
@@ -7235,7 +7489,7 @@ function renderInheritedContextCard() {
     }))}</p>
     ${preview}
     <div class="inheritedContextActions">
-      <span>${escapeHtml(t('inheritedContextForkPoint', { id: shortId(context.forkPointUuid || context.forkPointRawId) }))}</span>
+      <span>${escapeHtml(t('inheritedContextForkPoint', { id: forkPoint }))}</span>
       ${canOpenSource ? `<button class="smallBtn" type="button" data-inherited-parent-session="${escapeHtml(sourceSessionId)}" data-inherited-target-layer="${escapeHtml(context.forkPointTarget?.layer || '')}" data-inherited-target-event="${escapeHtml(context.forkPointTarget?.eventId || '')}" data-inherited-target-index="${escapeHtml(context.forkPointTarget?.timelineIndex ?? '')}">${escapeHtml(t('openParentSession'))}</button>` : ''}
     </div>
   </aside>`;
@@ -7331,6 +7585,7 @@ async function selectSession(sessionId, options = {}) {
         <span class="sessionMetaChip">${escapeHtml(fmtDate(session.startedAt))} - ${escapeHtml(fmtDate(session.updatedAt))}</span>
         <span class="sessionSource" title="${escapeHtml(session.sourceFile)}">${escapeHtml(session.sourceFile)}</span>
       </div>${renderHeaderProjectReturnAction()}${renderSessionReadingRelations(session)}`;
+    renderSessionHistoryNotice(session);
   }
   renderSearchAssistChips();
   renderTimeline();
@@ -7360,7 +7615,8 @@ async function selectSession(sessionId, options = {}) {
       if (result.status === 'rejected') throw result.reason;
       return result.value;
     })
-    : await Promise.all(requests);
+    : await Promise.all(requests).catch(error => handleSessionLoadError(error, readingNavigationId, options.mobileView));
+  if (!loaded) return false;
   if (readingNavigationId === state.readingNavigationId
       && selectionIntentId === state.eventSelectionIntentId && options.mobileView) setMobileView(options.mobileView);
   return loaded[2];
@@ -8170,6 +8426,7 @@ async function changeLayer(layerId, options = {}) {
 
 function updateLoadMoreButton() {
   if (!el.loadMoreBtn) return;
+  el.loadMoreBtn.hidden = state.staleSessionLoad;
   const readingPending = state.readingRestoration?.current();
   const replacementRetry = currentTimelineReplacementRetry();
   const hasMore = !historyExcerptActive() && (Boolean(replacementRetry) || state.offset < state.timelineTotal);
@@ -11238,14 +11495,14 @@ async function showRaw(event, options = {}) {
   } catch (error) {
     if (isIntentionalAbort(error)) return false;
     owner.controller.abort();
-    if (isIndexedSourceStaleError(error)
+    if ((isIndexedSourceStaleError(error) || Object.hasOwn(sourceFailureKeys, error?.code))
         && requestOwners.rawReferences.isCurrent(owner)
         && isCurrentDetailSelection('rawRefs', rawKey, event.id, selectionContext)) {
       renderDetailShell({
         title: t('rawRefs'),
         subtitle: rawRefsSubtitle(event),
         actions: [renderBackToProjectResultsAction(), renderPiEntryActions(event), renderReadFromHereAction(), `<button class="smallBtn" type="button" data-detail-action="inspect">${escapeHtml(t('inspectEvent'))}</button>`].filter(Boolean).join(''),
-        body: `<div class="rawRefsView">${renderDetailFailure(detailErrorState(error), 'data-detail-action')}</div>`,
+        body: `<div class="rawRefsView">${renderDetailFailure(detailErrorState(error), 'data-detail-action', 'retry-raw')}</div>`,
       });
       return true;
     }
@@ -11723,8 +11980,8 @@ el.detail.addEventListener('click', (event) => {
   if (!item) return;
   if (action === 'inspect') {
     showInspector(item, { replace: true, origin: DETAIL_VIEW_ORIGIN_USER, retryNavigation: true });
-  } else if (action === 'raw') {
-    showRaw(item).catch(showError);
+  } else if (action === 'raw' || action === 'retry-raw') {
+    showRaw(item, { replace: action === 'retry-raw' }).catch(showError);
   } else if (action === 'retry-detail') {
     delete state.detailErrors[key];
     delete state.detailCache[key];
@@ -12258,6 +12515,7 @@ function showError(error) {
   if (state.selectingProject) {
     setProjectHeader('', error.message, 'error');
   } else {
+    if (isDeepSeekStaleRead(error)) state.summaryBeforeStaleRead ??= el.stateLine.textContent;
     el.stateLine.textContent = error.message;
     el.stateLine.title = error.message;
     el.stateLine.dataset.state = 'error';

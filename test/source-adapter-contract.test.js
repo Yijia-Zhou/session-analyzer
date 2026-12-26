@@ -63,6 +63,14 @@ test('source adapter descriptor fills only the bounded shared unsupported operat
   assert.equal(await adapter.readLegacyRaw(), null);
 });
 
+test('source adapters may check current routing without changing the committed Session', () => {
+  for (const key of ['historyWarningsForIndex', 'verifySessionRead']) {
+    const operation = async () => {};
+    assert.equal(defineSourceAdapter(descriptor({ [key]: operation }))[key], operation);
+    assert.throws(() => defineSourceAdapter(descriptor({ [key]: true })), new RegExp(key));
+  }
+});
+
 test('source adapter descriptor accepts explicit paired optional capabilities', () => {
   const resolveLegacyRaw = () => ({ rawId: 'raw-1' });
   const readLegacyRaw = async () => ({ rawId: 'raw-1' });

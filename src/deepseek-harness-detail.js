@@ -167,7 +167,8 @@ function deepSeekProtocolFacts(type, data, ignorable) {
       const cwd = recordedDirectory(data.cwd);
       if (!cwd) return null;
       const current = type === 'workspace-root/change';
-      const environment = current && data.environment;
+      // Older workspace-root records used environment for the selected host.
+      const environment = current && (data.host === undefined ? data.environment : data.host);
       const environmentId = recordedText(environment?.id);
       const environmentCwd = recordedDirectory(environment?.cwd);
       return {
@@ -175,7 +176,7 @@ function deepSeekProtocolFacts(type, data, ignorable) {
         preview: environmentId && environmentCwd ? `${cwd} · ${environmentId}: ${environmentCwd}` : cwd,
         entries: recordedFields({
           [current ? 'Local workspace directory' : 'Working directory']: cwd,
-          'Tool environment': current && data.environment === undefined ? 'Local'
+          'Tool environment': environment === undefined ? 'Local'
             : (environmentCwd ? environmentId : ''),
           'Environment directory': environmentId ? environmentCwd : '',
         }),
@@ -606,8 +607,15 @@ function uniqueDirectMetadataOwner(records, parsedByOrdinal, session, call, resu
     session.forkEvidence?.seedBoundarySeq ?? 0);
 }
 
+function requestedPatchSection(args) {
+  return {
+    type: 'diff', purpose: 'request', title: 'Requested patch',
+    text: sanitizeLogicalDetailValue(args.input, { maxStringChars: 100_000 }),
+  };
+}
+
 function detailForToolOperation(event, session, parsedByOrdinal, locale) {
-  const detail = commonDetail(event, i18n.DEFAULT_LOCALE);
+  const detail = commonDetail(event, locale);
   const records = parsedEventsForRawIds(
     session,
     parsedByOrdinal,
@@ -616,40 +624,29 @@ function detailForToolOperation(event, session, parsedByOrdinal, locale) {
   const call = records.find((candidate) => candidate.type === 'tool/call');
   const result = records.find((candidate) => candidate.type === 'tool/result');
   const parsed = parseToolArguments(call?.data?.arguments);
-  const args = displayValue(parsed);
-  const requestText = args ? JSON.stringify(args, null, 2) : call?.data?.arguments;
   if (call) {
     const toolName = String(call.data?.name || '').toLowerCase();
-    if (toolName === 'bash' || toolName === 'pwsh') {
+    const requestText = parsed ? JSON.stringify(displayValue(parsed), null, 2) : call.data.arguments;
+    let request;
+    if (event.kind === 'patch') {
+      request = requestedPatchSection(parsed);
+    } else if (toolName === 'bash' || toolName === 'pwsh') {
       const command = typeof parsed?.command === 'string' ? parsed.command : requestText;
-      const request = sectionCode(command, toolName === 'pwsh' ? 'powershell' : 'shell', 'request', 'Command', '');
-      if (request) detail.timelineSections.push(request);
+      request = sectionCode(command, toolName === 'pwsh' ? 'powershell' : 'shell', 'request', 'Command');
     } else {
-      const request = sectionCode(
-        requestText,
-        'json',
-        'request',
-        'Tool arguments',
-      );
-      if (request) detail.timelineSections.push(request);
+      request = sectionCode(requestText, 'json', 'request', 'Tool arguments');
     }
+    if (request) detail.timelineSections.push(i18n.localizeSection(request, locale));
+    const fullRequest = sectionCode(requestText, 'json', 'request', 'Full request evidence');
+    if (fullRequest) detail.inspectorSections.push(i18n.localizeSection(fullRequest, locale));
   }
   if (result) {
     const resultText = toolResultTextFromEvent(result);
     const resultSection = sectionTerminal(resultText, 'result', 'Tool result', '');
-    if (resultSection) detail.timelineSections.push(resultSection);
+    if (resultSection) detail.timelineSections.push(i18n.localizeSection(resultSection, locale));
   }
   const entries = [];
   if (call?.data?.callId) entries.push({ key: 'Call ID', value: call.data.callId });
-  if (call) {
-    const fullRequest = sectionCode(
-      requestText,
-      'json',
-      'request',
-      'Full request evidence',
-    );
-    if (fullRequest) detail.inspectorSections.push(fullRequest);
-  }
   if (call?.data?.turn != null && call.data.step != null) {
     entries.push({ key: 'Turn / Step', value: `${call.data.turn} / ${call.data.step}` });
   }
@@ -657,7 +654,7 @@ function detailForToolOperation(event, session, parsedByOrdinal, locale) {
     entries.push({ key: 'Tool error', value: `${result.data.error.name || ''} ${result.data.error.code || ''}`.trim(), fact: 'recordType' });
   }
   const kv = sectionKv(entries, 'context', 'Call evidence');
-  if (kv) detail.inspectorSections.push(kv);
+  if (kv) detail.inspectorSections.push(i18n.localizeSection(kv, locale));
   if (!result) {
     detail.inspectorSections.push(sectionNotice(
       'The durable log contains a tool/call without a matching tool/result. The operation is kept incomplete rather than inventing a completion.',
@@ -761,7 +758,7 @@ function detailForCodeModeOperation(event, session, parsedByOrdinal) {
   if (resultSection) detail.timelineSections.push(resultSection);
   if (!result) {
     detail.timelineSections.push(sectionNotice(
-      'The durable log contains the outer run_code call without a matching tool/result.',
+      `The durable log contains the outer ${event.toolName} call without a matching tool/result.`,
       'result',
       'Code Mode operation incomplete',
       'warning',
@@ -783,7 +780,7 @@ function detailForCodeModeOperation(event, session, parsedByOrdinal) {
 }
 
 function detailForCodeDispatch(event, session, parsedByOrdinal, topology, locale) {
-  const detail = commonDetail(event, i18n.DEFAULT_LOCALE);
+  const detail = commonDetail(event, locale);
   const records = parsedEventsForRawIds(
     session,
     parsedByOrdinal,
@@ -800,7 +797,10 @@ function detailForCodeDispatch(event, session, parsedByOrdinal, topology, locale
     'request',
     'Tool arguments',
   );
-  if (request) detail.timelineSections.push(request);
+  if (event.kind === 'patch') {
+    detail.timelineSections.push(i18n.localizeSection(requestedPatchSection(source.data.arguments), locale));
+    if (request) detail.inspectorSections.push(i18n.localizeSection(request, locale));
+  } else if (request) detail.timelineSections.push(i18n.localizeSection(request, locale));
   const resultText = settled ? visibleTextFromContent(settled.data?.content) : '';
   const result = sectionTerminal(
     resultText,
@@ -808,7 +808,7 @@ function detailForCodeDispatch(event, session, parsedByOrdinal, topology, locale
     settled?.data?.isError === true ? 'Nested tool error' : 'Nested tool result',
     settled?.data?.isError === true ? 'stderr' : 'stdout',
   );
-  if (result) detail.timelineSections.push(result);
+  if (result) detail.timelineSections.push(i18n.localizeSection(result, locale));
   if (!settled) {
     detail.timelineSections.push(sectionNotice(
       'A nested dispatch started but no durable settlement is present in the committed Session prefix.',
@@ -1698,18 +1698,21 @@ function detailForProtocolEvent(event, session, parsedByOrdinal, locale) {
       'Effective preset evidence',
     ));
   } else if (event.subtype === 'session/end-seed') {
-    detail.timelineSections.push(sectionNotice(
+    detail.timelineSections.push(i18n.localizeSection(sectionNotice(
       data.inherited === true
         ? "This tagged marker records an inherited-prefix cut. The last inherited marker identifies this session's current fork boundary."
         : `This durable marker records the end of one Session constructor seed at seq ${sourceEvent?.seq ?? ''}. `
           + 'The seed may come from resume, fork, or replay; this marker alone does not establish inherited ownership.',
       'content',
       'Session constructor seed ended',
-    ));
+    ), locale));
     if (data.inherited === true) {
-      detail.inspectorSections.push(sectionKv([
+      const fork = session.forkEvidence;
+      detail.inspectorSections.push(i18n.localizeSection(sectionKv([
         { key: 'Source seq', value: sourceEvent?.seq },
-      ], 'traceability', 'Inherited boundary evidence'));
+        ...(fork?.origin ? [{ key: 'Session origin', value: fork.origin }] : []),
+        ...(fork?.sourceSessionId ? [{ key: 'Parent session ID', value: fork.sourceSessionId }] : []),
+      ], 'traceability', 'Inherited boundary evidence'), locale));
     }
   } else if (event.subtype === 'subagent/descriptor') {
     const entries = [
@@ -1809,7 +1812,7 @@ function buildLogicalDetail(event, session, parsedByOrdinal, locale = i18n.DEFAU
   if (event.layer === 'protocol' && event.subtype === 'tool/result' && event.toolResultPrune) {
     return detailForPrunedToolResult(event, session, parsedByOrdinal);
   }
-  if (event.kind === 'command' || event.kind === 'other_tool_call') {
+  if (event.kind === 'command' || event.kind === 'patch' || event.kind === 'other_tool_call') {
     return detailForToolOperation(event, session, parsedByOrdinal, locale);
   }
   return detailForProtocolEvent(event, session, parsedByOrdinal, locale);

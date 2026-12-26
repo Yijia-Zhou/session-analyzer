@@ -8,6 +8,8 @@ const path = require('node:path');
 const { analyzerSessionId, buildClaudeSourceBackedIndex } = require('../src/claude');
 const { requireSourceAdapter } = require('../src/source-adapters');
 const { disposeProjectQueryStore } = require('../src/project-query-store');
+const { fixture: deepSeekSqliteFixture, sha, user: sqliteUserMessage } = require('../test/helpers/deepseek-sqlite');
+const { deepSeekSqliteError } = require('../src/sqlite-errors');
 const codex = require('../src/codex');
 const {
   buildIndex: buildResidentCodexIndex,
@@ -29,6 +31,9 @@ const {
   confirmSourceAction,
   waitForProjectRoot,
   selectPrimarySession,
+  switchToProjectScope,
+  fillSearch,
+  waitForProjectCards,
   writeJsonl,
 } = require('./browser-helpers');
 
@@ -1641,6 +1646,351 @@ test('browser onboarding keeps mixed source diagnostics visible beside readable 
   assert.equal(await page.locator('#sourceDiagnostics').isVisible(), true);
   assert.match(await page.locator('#sourceDiagnostics').textContent(), /unsupported format/);
   assert.equal(await page.locator('.sessionItem.active').count(), 1);
+});
+
+test('browser marks only the affected DeepSeek JSONL history in the list, search results and both reading paths', async t => {
+  const f = await deepSeekSqliteFixture(t);
+  const header = f.session('native', 1);
+  f.insert(1, sqliteUserMessage(0, 'shared phrase in SQLite'));
+  await f.legacy({ ...header, id: 'affected' }, 'shared phrase in retained JSONL');
+  await f.legacy({ ...header, id: 'independent' }, 'shared phrase in independent JSONL');
+  await fsp.writeFile(path.join(f.dir, sha('affected') + '.json.unreadable-2026-12-26T01-00-00-000Z'), 'damaged');
+  const index = await requireSourceAdapter('deepseek-harness').buildIndex(f);
+  const { page } = await openApp(t, index, {
+    locale: 'en', skipProjectReindex: true, beforeGoto: installWave1bM2SourceBundle,
+  });
+  const affected = page.locator('[data-session-id="deepseek-harness:affected"]');
+  const badge = page.getByText('History may be incomplete', { exact: true });
+  const notice = page.locator('#sessionHeader [data-incomplete-history]');
+  const diagnostics = page.locator('#sourceDiagnostics ul').first();
+  assert.match(await diagnostics.textContent(), /Some sessions may be missing messages saved in SQLite/);
+  assert.equal(await badge.count(), 1);
+  assert.ok(await affected.locator(badge).isVisible());
+  await affected.click();
+  await notice.waitFor();
+  assert.match(await notice.textContent(), /JSONL.*Later messages saved in SQLite may be missing/);
+  await page.locator('[data-session-id="deepseek-harness:independent"]').click();
+  assert.equal(await notice.count(), 0);
+
+  await switchToProjectScope(page);
+  await fillSearch(page, 'shared phrase');
+  await waitForProjectCards(page, 3);
+  const result = page.locator('[data-project-result-session-id="deepseek-harness:affected"]');
+  assert.equal(await badge.count(), 1);
+  assert.ok(await result.locator(badge).isVisible());
+  await result.click();
+  await notice.waitFor();
+  assert.match(await notice.textContent(), /JSONL.*Later messages saved in SQLite may be missing/);
+  await page.locator('#localeSelect').selectOption('zh-CN', { force: true });
+  await affected.getByText('历史可能不完整').waitFor();
+  assert.match(await notice.textContent(), /JSONL.*可能缺少.*SQLite.*后续消息/);
+  assert.match(await diagnostics.textContent(), /部分会话可能缺少.*SQLite.*消息/);
+});
+
+test('browser syncs moved DeepSeek markers on a blocked refresh without replacing the current reading or search', async t => {
+  const f = await deepSeekSqliteFixture(t);
+  const header = f.session('native', 1);
+  f.insert(1, sqliteUserMessage(0, 'shared phrase in SQLite'));
+  f.insert(1, sqliteUserMessage(1, 'missing continuation'));
+  await f.legacy({ ...header, id: 'legacy' }, 'shared phrase in JSONL');
+  await f.legacy({ ...header, id: 'other' }, 'shared phrase in independent JSONL');
+  const index = await requireSourceAdapter('deepseek-harness').buildIndex(f);
+  const { page, requestedPaths } = await openApp(t, index, {
+    locale: 'en', skipProjectReindex: true, beforeGoto: installWave1bM2SourceBundle,
+  });
+  const moved = id => fsp.writeFile(path.join(f.dir, sha(id) + '.json.unreadable-2026-12-26T01-00-00-000Z'), '{}');
+  const refresh = page.locator('#projectRefreshBtn');
+  const confirm = page.locator('#confirmSqliteLossBtn');
+  const badge = page.getByText('History may be incomplete', { exact: true });
+  const legacy = page.locator('[data-session-id="deepseek-harness:legacy"]');
+  await legacy.click();
+  await page.locator('#timeline').getByText('shared phrase in JSONL').first().waitFor();
+  const timelineReads = () => requestedPaths.filter(p => p.endsWith('/timeline')).length;
+  const before = timelineReads();
+  await moved('legacy');
+  f.db.exec('DELETE FROM events WHERE seq=1');
+  await refresh.click();
+  await confirm.waitFor();
+  await legacy.locator(badge).waitFor();
+  assert.equal(await badge.count(), 1);
+  assert.equal(await legacy.getAttribute('aria-current'), 'true');
+  assert.match(await page.locator('#sessionHeader [data-incomplete-history]').textContent(), /JSONL/);
+  assert.equal(timelineReads(), before);
+
+  await switchToProjectScope(page);
+  await fillSearch(page, 'shared phrase');
+  await waitForProjectCards(page, 3);
+  assert.equal(await badge.count(), 1);
+  await moved('native');
+  await refresh.click();
+  await page.locator('[data-project-result-session-id="deepseek-harness:native"]').locator(badge).waitFor();
+  assert.equal(await badge.count(), 2);
+  assert.equal(await page.locator('#searchInput').inputValue(), 'shared phrase');
+  assert.ok(await confirm.isEnabled());
+});
+
+test('browser points another DeepSeek tab to a local reindex when only the first tab offers confirmation', async t => {
+  const f = await deepSeekSqliteFixture(t);
+  f.session('shorter', 1, { createdAt: 100 });
+  f.insert(1, { ...sqliteUserMessage(0, 'shorter history'), time: 100 });
+  f.insert(1, { ...sqliteUserMessage(1, 'removed message'), time: 101 });
+  f.session('latest', 2);
+  f.insert(2, sqliteUserMessage(0, 'current reading'));
+  const index = await requireSourceAdapter('deepseek-harness').buildIndex(f);
+  const { page, baseUrl } = await openApp(t, index, {
+    locale: 'en', skipProjectReindex: true, beforeGoto: installWave1bM2SourceBundle, serverOptions: { sessionPrewarm: false },
+  });
+  const other = await page.context().newPage();
+  await installWave1bM2SourceBundle(other);
+  await other.goto(baseUrl);
+  await other.locator('#timeline').getByText('current reading').first().waitFor();
+  f.db.exec('DELETE FROM events WHERE seq=1');
+  await page.locator('#projectRefreshBtn').click();
+  await page.locator('#confirmSqliteLossBtn').waitFor();
+  await other.locator('[data-session-id="deepseek-harness:shorter"]').click();
+  const stale = other.locator('#sessionHeader [data-source-stale]');
+  assert.match(await stale.textContent(), /Reindex the current project/);
+  assert.equal(await other.locator('#confirmSqliteLossBtn').count(), 0);
+  await other.locator('#projectRefreshBtn').click();
+  await other.locator('#confirmSqliteLossBtn').waitFor();
+  await stale.filter({ hasText: 'Reindex anyway' }).waitFor();
+});
+
+test('browser warns only on retained DeepSeek JSONL after an unsupported SQLite upgrade until a successful refresh', async t => {
+  const f = await deepSeekSqliteFixture(t);
+  const header = f.session('native', 1);
+  f.insert(1, sqliteUserMessage(0, 'database message'));
+  await f.legacy({ ...header, id: 'legacy' }, 'legacy message');
+  const index = await requireSourceAdapter('deepseek-harness').buildIndex(f);
+  const { page } = await openApp(t, index, {
+    locale: 'zh-CN', skipProjectReindex: true, beforeGoto: installWave1bM2SourceBundle,
+  });
+  const legacy = page.locator('[data-session-id="deepseek-harness:legacy"]');
+  const badge = page.getByText('历史可能不完整', { exact: true });
+  const notice = page.locator('#sessionHeader [data-incomplete-history]');
+  const refresh = page.locator('#projectRefreshBtn');
+  const failure = page.locator('#projectRefreshStatus.error');
+  await legacy.click();
+  await page.locator('#timeline').getByText('legacy message').first().waitFor();
+  assert.equal(await badge.count(), 0);
+  assert.equal(await notice.count(), 0);
+
+  f.db.exec('PRAGMA user_version=4');
+  await refresh.click();
+  await failure.waitFor();
+  assert.match(await failure.textContent(), /暂不支持此 SQLite 数据库版本.*可能不是最新/);
+  assert.match(await failure.textContent(), /1 个会话.*源文件不会改变/);
+  assert.ok(await failure.getByRole('button', { name: '仍然重新索引' }).isVisible());
+  assert.equal(await badge.count(), 1);
+  assert.ok(await legacy.locator(badge).isVisible());
+  assert.ok(await notice.isVisible());
+  await page.reload();
+  await legacy.locator(badge).waitFor();
+  assert.equal(await badge.count(), 1);
+  await legacy.click();
+  await notice.waitFor();
+  assert.match(await failure.textContent(), /暂不支持此 SQLite 数据库版本/);
+
+  f.db.exec('PRAGMA user_version=3');
+  await refresh.click();
+  await page.locator('#projectRefreshStatus.success').waitFor();
+  assert.equal(await page.locator('#confirmSqliteLossBtn').count(), 0);
+  assert.equal(await badge.count(), 0);
+  assert.equal(await notice.count(), 0);
+});
+
+for (const locale of ['en', 'zh-CN']) {
+  test(`browser updates retained DeepSeek Session, Detail and Raw guidance after each blocked reindex (${locale})`, async t => {
+    const f = await deepSeekSqliteFixture(t);
+    const header = f.session('missing', 1, { createdAt: 100 });
+    f.insert(1, { ...sqliteUserMessage(0, 'removed session'), time: 100 });
+    f.session('shorter', 2, { createdAt: 200 });
+    f.insert(2, { ...sqliteUserMessage(0, 'shorter history'), time: 200 });
+    f.insert(2, { ...sqliteUserMessage(1, 'removed message'), time: 201 });
+    f.session('other', 4, { createdAt: 300 });
+    f.insert(4, { ...sqliteUserMessage(0, 'unaffected session'), time: 300 });
+    await f.legacy({ ...header, id: 'target', createdAt: 1234 }, 'original session');
+    const index = await requireSourceAdapter('deepseek-harness').buildIndex(f);
+    const collapsed = { id: 'custom:collapsed', name: 'Collapsed', rules: { fallback: 'collapsed', kindStates: {}, conditions: [] } };
+    const { page, requestedPaths } = await openApp(t, index, {
+      locale, skipProjectReindex: true, beforeGoto: installWave1bM2SourceBundle,
+      localStorage: { 'sessionAnalyzer.customProfiles': JSON.stringify([collapsed]), 'sessionAnalyzer.profile': collapsed.id },
+    });
+    const zh = locale === 'zh-CN';
+    const action = zh ? '仍然重新索引' : 'Reindex anyway';
+    const readError = zh ? /上次重新索引.*无法.*读取/ : /last reindex could not read/;
+    const disabled = zh ? /旧 JSONL 副本已停用/ : /old JSONL copy is disabled/;
+    const session = id => page.locator(`[data-session-id="deepseek-harness:${id}"]`);
+    const notice = page.locator('#sessionHeader [data-source-stale]');
+    const raw = page.locator('#detail .rawRefsView [data-source-stale]');
+    const inline = page.locator('#timeline .eventBody [data-source-stale]');
+    const inspector = page.locator('#detail .inspectorDetailBody [data-source-stale]');
+    const refresh = page.locator('#projectRefreshBtn');
+    const confirm = page.getByRole('button', { name: action });
+    const failedRead = async (id, pattern) => {
+      await session(id).click();
+      await notice.filter({ hasText: pattern }).waitFor();
+      assert.equal(await notice.textContent(), await page.locator('#stateLine').textContent());
+      assert.equal(await page.locator('#loadMoreBtn').isVisible(), false);
+      assert.ok(await confirm.isVisible());
+      return notice.textContent();
+    };
+
+    // Claim the JSONL after we loaded the timeline. The first read only knows that the index is stale.
+    await page.locator('#timeline').getByText('original session').first().waitFor();
+    await fsp.writeFile(path.join(f.dir, sha('target') + '.json'), '{}');
+    f.db.exec("DELETE FROM sessions WHERE session_id='missing'; DELETE FROM events WHERE seq=1");
+    await page.locator('#timeline .eventKind').first().click();
+    await page.locator('#detail [data-detail-action="reindex-project"]').waitFor();
+    await page.locator('#detail [data-detail-action="raw"]').click();
+    await page.locator('#detail .rawRefsView [data-detail-action="reindex-project"]').click();
+    await confirm.waitFor();
+    await raw.filter({ hasText: disabled }).waitFor();
+    const missingImport = await raw.textContent();
+    assert.match(missingImport, readError);
+    assert.ok(!missingImport.includes(action));
+    await inline.filter({ hasText: missingImport }).waitFor();
+    assert.doesNotMatch(await page.locator('#stateLine').textContent(), /来源转录已发生变化|source transcript changed/);
+    await page.locator('#detail [data-detail-action="inspect"]').click();
+    assert.equal(await inspector.textContent(), missingImport);
+    assert.equal(await page.locator('[data-action="reindex-project"], [data-detail-action="reindex-project"], [data-action="retry-detail"], [data-detail-action^="retry-"]').count(), 0);
+    assert.equal(await failedRead('target', disabled), missingImport);
+    assert.equal(await failedRead('target', disabled), missingImport);
+    await session('other').click();
+    await page.locator('#timeline').getByText('unaffected session').waitFor();
+    assert.equal(await notice.count(), 0);
+    assert.equal(await page.locator('#stateLine').getAttribute('data-state'), 'ready');
+    assert.ok(await confirm.isVisible());
+    assert.doesNotMatch(await failedRead('missing', readError), /JSONL/);
+    assert.ok((await failedRead('shorter', zh ? /可能不完整/ : /may be incomplete/)).includes(action));
+
+    // The import is now readable in the candidate, but another loss still blocks the commit.
+    await failedRead('target', disabled);
+    f.session('target', 3);
+    f.insert(3, sqliteUserMessage(0, 'imported session'));
+    await refresh.click();
+    await notice.filter({ hasText: action }).waitFor();
+    assert.match(await notice.textContent(), zh ? /其他会话/ : /another session/);
+    assert.equal(requestedPaths.filter(p => p === '/api/project').length, 2);
+    await confirm.click();
+    await page.locator('#projectRefreshStatus.success').waitFor();
+    await page.locator('#timeline').getByText('imported session').first().waitFor();
+    assert.equal(await notice.count(), 0);
+    assert.equal(await page.locator('#stateLine').getAttribute('data-state'), 'ready');
+  });
+}
+
+test('browser allows an explicit one-time DeepSeek reindex after a shortened SQLite history', async t => {
+  const f = await deepSeekSqliteFixture(t);
+  const header = f.session('reimported', 1);
+  f.insert(1, sqliteUserMessage(0, 'initial message'));
+  f.insert(1, sqliteUserMessage(1, 'missing continuation'));
+  const marker = path.join(f.dir, sha(header.id) + '.json');
+  await fsp.writeFile(marker, '{}');
+  const index = await requireSourceAdapter('deepseek-harness').buildIndex(f);
+  const { page } = await openApp(t, index, {
+    locale: 'en', skipProjectReindex: true, beforeGoto: installWave1bM2SourceBundle,
+  });
+  const posts = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/project') posts.push(request.postDataJSON());
+  });
+  const ordinary = page.locator('#projectRefreshBtn');
+  const confirmation = page.getByRole('button', { name: 'Reindex anyway' });
+  const failure = page.locator('#projectRefreshStatus.error');
+  const notice = page.locator('#sessionHeader [data-incomplete-history]');
+  // Model the result of DSH moving a damaged DB aside and reimporting its older JSONL.
+  await fsp.copyFile(marker, marker + '.unreadable-2026-12-26T01-00-00-000Z');
+  f.db.exec('DELETE FROM events WHERE seq=1');
+  await ordinary.click();
+  await confirmation.waitFor();
+  await notice.waitFor();
+  assert.match(await notice.textContent(), /SQLite session may be missing messages/);
+  assert.equal(await page.getByText('History may be incomplete', { exact: true }).count(), 1);
+  assert.match(await failure.textContent(), /1 session may disappear or show fewer messages/);
+  assert.equal(posts[0].confirmSqliteLossJobId, undefined);
+  const { refreshFailure } = await page.evaluate(() => fetch('/api/state').then(response => response.json()));
+  await page.reload();
+  await confirmation.click();
+  await page.locator('#projectRefreshStatus.success').waitFor();
+  assert.equal(posts[1].confirmSqliteLossJobId, refreshFailure.jobId);
+  assert.equal(await confirmation.count(), 0);
+  await notice.waitFor();
+  assert.match(await notice.textContent(), /SQLite session may be missing messages/);
+  assert.doesNotMatch(await notice.textContent(), /JSONL/);
+  assert.equal(await page.getByText('History may be incomplete', { exact: true }).count(), 1);
+  assert.equal(await page.locator('#timeline .event[data-event-id]').count(), 1);
+  await ordinary.click();
+  await page.locator('#projectRefreshStatus.success').waitFor();
+  assert.equal(posts.length, 3);
+  assert.equal(posts[2].confirmSqliteLossJobId, undefined);
+});
+
+test('browser shows DeepSeek JSONL uncertainty on warm and cold reads before any refresh', async t => {
+  const f = await deepSeekSqliteFixture(t);
+  const header = f.session('native', 1);
+  f.insert(1, sqliteUserMessage(0, 'native history'));
+  await f.legacy({ ...header, id: 'warm' }, 'warm history');
+  await f.legacy({ ...header, id: 'cold' }, 'cold history');
+  const index = await requireSourceAdapter('deepseek-harness').buildIndex(f);
+  const { page, requestedPaths } = await openApp(t, index, {
+    locale: 'en', skipProjectReindex: true, beforeGoto: installWave1bM2SourceBundle,
+  });
+  const notice = page.locator('#sessionHeader [data-incomplete-history]');
+  const badge = page.getByText('History may be incomplete', { exact: true });
+  const warm = page.locator('[data-session-id="deepseek-harness:warm"]');
+  const cold = page.locator('[data-session-id="deepseek-harness:cold"]');
+  await warm.click();
+  await page.locator('#timeline').getByText('warm history').first().waitFor();
+  assert.equal(await badge.count(), 0);
+  f.db.exec('PRAGMA user_version=4');
+  await page.locator('#timeline .event .eventKind').first().click();
+  await page.locator('#detail [data-detail-action="raw"]').click();
+  await page.waitForFunction(() => document.querySelector('#detail .rawRefsView')?.textContent.includes('warm history'));
+  await notice.waitFor();
+  assert.ok(await warm.locator(badge).isVisible());
+  await cold.click();
+  await page.locator('#timeline').getByText('cold history').first().waitFor();
+  assert.ok(await cold.locator(badge).isVisible());
+  assert.match(await notice.textContent(), /JSONL/);
+  assert.equal(await badge.count(), 2);
+  assert.ok(!requestedPaths.includes('/api/project'));
+  f.db.exec('PRAGMA user_version=3');
+  await page.locator('#projectRefreshBtn').click();
+  await page.locator('#projectRefreshStatus.success').waitFor();
+  assert.equal(await notice.count(), 0);
+  assert.equal(await badge.count(), 0);
+});
+
+test('browser localizes SQLite Raw retry and warns about a retained index after refresh and reload', async t => {
+  const f = await deepSeekSqliteFixture(t);
+  f.session('reader', 1);
+  f.insert(1, sqliteUserMessage(0, 'synthetic Raw payload'));
+  const index = await requireSourceAdapter('deepseek-harness').buildIndex(f);
+  const { page } = await openApp(t, index, {
+    locale: 'zh-CN', skipProjectReindex: true,
+    serverOptions: { buildIndex: async () => { throw deepSeekSqliteError({ code: 'ENOSPC' }); } },
+    beforeGoto: installWave1bM2SourceBundle,
+  });
+  await page.route('**/api/sessions/*/raw/**', route => route.fulfill({
+    status: 403, json: { code: 'DEEPSEEK_PERMISSION_DENIED', error: 'Access denied' },
+  }), { times: 1 });
+  await page.locator('#timeline .event .eventKind').first().click();
+  await page.locator('#detail [data-detail-action="raw"]').click();
+  const retry = page.locator('#detail [data-detail-action="retry-raw"]');
+  await retry.waitFor();
+  assert.match(await page.locator('#detail .rawRefsView').textContent(), /访问被拒绝.*临时目录/);
+  await retry.click();
+  await page.waitForFunction(() => document.querySelector('#detail .rawRefsView')?.textContent.includes('synthetic Raw payload'));
+
+  const warning = page.locator('#projectRefreshStatus.error');
+  await page.locator('#projectRefreshBtn').click();
+  await warning.waitFor();
+  assert.match(await warning.textContent(), /磁盘空间不足.*可能不是最新/);
+  assert.equal(await page.locator('#confirmSqliteLossBtn').count(), 0);
+  await page.reload();
+  await warning.waitFor();
+  assert.match(await warning.textContent(), /磁盘空间不足.*可能不是最新/);
 });
 
 test('browser onboarding preserves failed startup across reload and retries the specified project', async (t) => {

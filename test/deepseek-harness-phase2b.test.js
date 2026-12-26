@@ -273,6 +273,7 @@ test('M1 malformed or unowned DeepSeek dispatch identities fail closed to separa
   ));
   assert.ok(duplicateFallback);
   assert.match(duplicateFallback.searchText, /is not an outer run_code call/);
+  assert.doesNotMatch(duplicateFallback.searchText, /cua_run_code/);
   assert.deepEqual(rawSeqs(duplicateFallback), [3]);
 });
 

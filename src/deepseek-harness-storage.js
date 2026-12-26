@@ -142,8 +142,16 @@ function dependencySetId(entries) {
 }
 
 function materializationSnapshotId(dependencySet, descriptorPayload) {
+  // History refs bind to this Session. The full dependency ID still checks
+  // the live routing revision, warning flags and capture metadata separately.
+  const [entry] = dependencySet.entries;
+  const { compression, fileIdentity, sessionId, torn } = entry.evidence;
+  const evidence = compression === 'per-row'
+    ? { compression, sessionId, torn, fileIdentity: { device: fileIdentity.device, inode: fileIdentity.inode } }
+    : { compression, torn, fileIdentity };
+  const entries = [{ ...entry, evidence }];
   return `dsh-snapshot:${hashPlainValue({
-    dependencySet,
+    dependencySet: { ...dependencySet, id: dependencySetId(entries), entries },
     payload: descriptorPayload,
   })}`;
 }
@@ -175,6 +183,16 @@ async function statRegularArtifact(filePath, options) {
   return stat;
 }
 
+function busyError() {
+  const error = storageError(
+    'DeepSeek session artifact changed repeatedly while reading. Retry when the session has paused writing.',
+    'DEEPSEEK_SOURCE_BUSY',
+  );
+  error.statusCode = 503;
+  error.retryAfterSeconds = 1;
+  return error;
+}
+
 async function readStableFile(filePath, signal) {
   const startedAt = performance.now();
   try {
@@ -192,15 +210,43 @@ async function readStableFile(filePath, signal) {
         return { buffer, identity: fileIdentity(after) };
       }
     }
-    const error = storageError(
-      'DeepSeek session artifact changed repeatedly while reading. Retry when the session has paused writing.',
-      'DEEPSEEK_SOURCE_BUSY',
-    );
-    error.statusCode = 503;
-    error.retryAfterSeconds = 1;
-    throw error;
+    throw busyError();
   } catch (error) {
     throwIfAborted(signal);
+    throw error;
+  }
+}
+
+// A v0 import folds stream records into messages, so a smaller Raw count
+// alone cannot establish loss. Check only the accepted physical bytes of
+// the retired JSONL (including compressed frames), without reopening it
+// as an active source or requiring its timestamps to match.
+async function retainedLegacyPrefixMatches(index, session, signal) {
+  if (parseSessionArtifactName(session.sourceFile)?.version !== 0) return false;
+  const evidence = materializationEvidenceForSession(index, session);
+  if (!evidence) return false;
+  const { target, acceptedSnapshot: { acceptedBytes, digest } } = evidence;
+  throwIfAborted(signal);
+  try {
+    const stat = await statRegularArtifact(target);
+    throwIfAborted(signal);
+    if (stat.size < acceptedBytes) return false;
+    const hash = createHash('sha256');
+    const stream = fs.createReadStream(target, {
+      flags: ARTIFACT_READ_FLAGS, start: 0, end: acceptedBytes - 1, signal: signal ?? undefined,
+    });
+    let length = 0;
+    for await (const chunk of stream) {
+      hash.update(chunk);
+      length += chunk.length;
+    }
+    throwIfAborted(signal);
+    return length === acceptedBytes && hash.digest('base64url') === digest;
+  } catch (error) {
+    throwIfAborted(signal);
+    if (['ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'EACCES', 'EPERM', 'SOURCE_ARTIFACT_UNREADABLE'].includes(error.code)) {
+      return false;
+    }
     throw error;
   }
 }
@@ -275,7 +321,7 @@ function decompressFrame(buffer, start, end) {
 
 // Parse the immutable header record. Future versions fail explicitly before
 // any event interpretation is attempted.
-function parseHeaderLine(text, expectedVersion) {
+function parseHeaderLine(text, expectedVersion, skipSession) {
   let parsed;
   try {
     parsed = JSON.parse(text);
@@ -285,6 +331,9 @@ function parseHeaderLine(text, expectedVersion) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.type !== 'session') {
     throw storageError('corrupt session log: first line is not a session header');
   }
+  // DSH retains the original generation (including v3) on SQLite import.
+  // Only check the version of the artifact that still owns this Session.
+  if (typeof parsed.id === 'string' && skipSession?.(parsed.id)) return null;
   if (typeof parsed.version !== 'number' || !Number.isSafeInteger(parsed.version)) {
     throw storageError('corrupt session log: header version is invalid');
   }
@@ -329,7 +378,7 @@ function parseHeaderLine(text, expectedVersion) {
     throw storageError('corrupt session log: header seedLength is invalid');
   }
   if (Object.hasOwn(parsed, 'origin') && parsed.origin !== 'subagent'
-      && !(parsed.version === 4 && parsed.origin === 'side')) {
+      && !(parsed.version === 4 && (parsed.origin === 'side' || parsed.origin === 'rewind'))) {
     throw storageError('corrupt session log: header origin is invalid');
   }
   if (Object.hasOwn(parsed, 'agentPreset')
@@ -523,7 +572,7 @@ async function* firstFrameChunks(handle, signal) {
 // separate plain/compressed/decoded processing and cancellable I/O. maxChars is
 // a test seam for the runtime JSON-string capacity, never a byte budget.
 async function readSessionHeader(filePath, compression = compressionForArtifact(filePath), signal,
-  { maxChars = bufferConstants.MAX_STRING_LENGTH } = {}) {
+  { maxChars = bufferConstants.MAX_STRING_LENGTH, skipSession } = {}) {
   throwIfAborted(signal);
   const expectedVersion = parseSessionArtifactName(filePath)?.version;
   if (!['none', 'zstd'].includes(compression)) {
@@ -553,7 +602,7 @@ async function readSessionHeader(filePath, compression = compressionForArtifact(
       text = await collectHeaderText(firstLineChunks(handle, signal), signal, maxChars);
     }
     throwIfAborted(signal);
-    return parseHeaderText(text, expectedVersion);
+    return parseHeaderLine(text, expectedVersion, skipSession);
   } catch (error) {
     throwIfAborted(signal);
     if (['ERR_STRING_TOO_LONG', 'ERR_BUFFER_TOO_LARGE', 'ENOMEM', 'ZSTD_error_memory_allocation'].includes(error?.code)
@@ -572,15 +621,29 @@ async function readSessionHeader(filePath, compression = compressionForArtifact(
   }
 }
 
-// A successor can be published without changing a predecessor's bytes or
-// identity. Verify the directory choice on both index admission and readback.
-async function isSelectedGeneration(filePath, signal) {
+// A successor or a SQLite import can supersede unchanged JSONL bytes.
+// During admission a changed selection is busy, on readback it is stale.
+async function isSelectedGeneration(filePath, signal, candidate) {
   let siblings;
   try {
+    if (candidate) {
+      await require('./deepseek-harness-sqlite').assertNotImported({
+        sessionsRoot: candidate.sessionsRoot,
+        sessionId: candidate.header.id,
+        routingDigest: candidate.routingDigest,
+        historyMayBeIncomplete: candidate.historyMayBeIncomplete,
+        pendingClaims: candidate.pendingClaims,
+      }, signal);
+    }
     siblings = await fsp.readdir(path.dirname(filePath), { withFileTypes: true });
   } catch (error) {
     throwIfAborted(signal);
-    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return false;
+    // A route observed during admission can be moved aside again before
+    // the final batch check. Never publish that omission as a deletion.
+    if (candidate?.previouslyIndexedJsonl && error?.code === 'INDEXED_SOURCE_STALE') {
+      throw Object.assign(busyError(), { sharedDatabase: true });
+    }
+    if (['ENOENT', 'ENOTDIR', 'INDEXED_SOURCE_STALE'].includes(error?.code)) return false;
     throw error;
   }
   throwIfAborted(signal);
@@ -592,6 +655,51 @@ async function isSelectedGeneration(filePath, signal) {
   return selected.length === 1 && selected[0].name === path.basename(filePath);
 }
 
+// A warm logical page can keep using the original Session after an append.
+// Only a fully verified read can seed this per-revision check. Retain a
+// digest, never transcript bytes or a reference to the source buffer.
+const TAIL_BYTES = 4096;
+const acceptedTails = new WeakMap();
+
+function coversAcceptedBytes(stat, snapshot) {
+  return stat.isFile() && String(stat.dev) === snapshot.fileIdentity.device
+    && String(stat.ino) === snapshot.fileIdentity.inode
+    && stat.size >= BigInt(snapshot.acceptedBytes);
+}
+
+async function verifyCachedArtifact(filePath, snapshot, signal) {
+  throwIfAborted(signal);
+  const { dependencySet, acceptedBytes } = snapshot;
+  const before = await statRegularArtifact(filePath, { bigint: true });
+  if (!coversAcceptedBytes(before, snapshot)) throw indexedSourceStaleError();
+  const identity = fileIdentity(before);
+  const tail = acceptedTails.get(dependencySet);
+  if (sameFileIdentity(identity, snapshot.fileIdentity) || sameFileIdentity(identity, tail?.verified)) return;
+  if (!tail) throw indexedSourceStaleError();
+
+  // DSH can discard an uncommitted suffix before appending. Check the end
+  // of the accepted prefix, not the current EOF. This catches rollbacks
+  // affecting the tail without scanning a growing transcript on every page.
+  const length = Math.min(acceptedBytes, TAIL_BYTES);
+  const bytes = Buffer.allocUnsafe(length);
+  const handle = await fsp.open(filePath, ARTIFACT_READ_FLAGS);
+  try {
+    if (!coversAcceptedBytes(await handle.stat({ bigint: true }), snapshot)) throw indexedSourceStaleError();
+    for (let offset = 0; offset < length;) {
+      throwIfAborted(signal);
+      const { bytesRead } = await handle.read(bytes, offset, length - offset, acceptedBytes - length + offset);
+      if (!bytesRead) throw indexedSourceStaleError();
+      offset += bytesRead;
+    }
+  } finally { await handle.close(); }
+  throwIfAborted(signal);
+  if (hashBuffer(bytes) !== tail.digest) throw indexedSourceStaleError();
+  const after = await statRegularArtifact(filePath, { bigint: true });
+  if (!coversAcceptedBytes(after, snapshot)) throw indexedSourceStaleError();
+  // Never certify a newer file state observed only after the read.
+  if (sameFileIdentity(identity, fileIdentity(after))) tail.verified = identity;
+}
+
 // DeepSeek-owned accepted-snapshot read boundary. Indexing reads the current
 // stable artifact without an accepted snapshot; every request-time read of an
 // already Indexed/Materialized Session must pass the committed dependency
@@ -599,6 +707,9 @@ async function isSelectedGeneration(filePath, signal) {
 // before any physical record is exposed.
 async function readCommittedArtifactPrefix(filePath, compression, signal, acceptedSnapshot = null) {
   throwIfAborted(signal);
+  if (compression === 'per-row' && acceptedSnapshot?.sessionId) {
+    return require('./deepseek-harness-sqlite').readSnapshot(filePath, acceptedSnapshot.sessionId, signal, acceptedSnapshot);
+  }
   let stable;
   try {
     stable = await readStableFile(filePath, signal);
@@ -611,6 +722,7 @@ async function readCommittedArtifactPrefix(filePath, compression, signal, accept
   }
   let buffer = stable.buffer;
   if (acceptedSnapshot) {
+    await require('./deepseek-harness-sqlite').assertNotImported(acceptedSnapshot, signal);
     const expectedIdentity = acceptedSnapshot.fileIdentity;
     const acceptedBytes = acceptedSnapshot.acceptedBytes;
     const digest = acceptedSnapshot.digest;
@@ -624,6 +736,10 @@ async function readCommittedArtifactPrefix(filePath, compression, signal, accept
     }
     buffer = stable.buffer.subarray(0, acceptedBytes);
     if (!await isSelectedGeneration(filePath, signal)) throw indexedSourceStaleError();
+    const { dependencySet } = acceptedSnapshot;
+    if (dependencySet && !acceptedTails.has(dependencySet)) {
+      acceptedTails.set(dependencySet, { digest: hashBuffer(buffer.subarray(-TAIL_BYTES)) });
+    }
   }
   const prefix = committedArtifactPrefix(buffer, compression);
   return {
@@ -949,11 +1065,12 @@ function uniqueFormat4ToolResult(callSeq, call, result, records, boundary = 0) {
 
 function inferDescriptorPayload(session) {
   const sourceFile = session?.sourceFile || '';
-  const compression = String(sourceFile).endsWith('.jsonl.zstd')
+  const compression = sourceFile === require('./deepseek-harness-sqlite').SOURCE_FILE ? 'per-row'
+    : String(sourceFile).endsWith('.jsonl.zstd')
     ? 'zstd'
     : (String(sourceFile).endsWith('.jsonl') ? 'none' : '');
   if (!sourceFile
-      || !['zstd', 'none'].includes(compression)
+      || !['zstd', 'none', 'per-row'].includes(compression)
       || !Number.isSafeInteger(session?.lineCount)
       || !Number.isSafeInteger(session?.bytes)) {
     return null;
@@ -989,6 +1106,16 @@ function dependencyEvidenceForSession(index, session) {
   return null;
 }
 
+function acceptedEvidence(sessionsRoot, sessionId, dependencySet) {
+  const entry = dependencySet.entries[0];
+  return {
+    sessionsRoot, sessionId, routingDigest: entry.evidence.routingDigest,
+    historyMayBeIncomplete: entry.evidence.historyMayBeIncomplete,
+    dependencySet,
+    acceptedBytes: entry.acceptedBytes, digest: entry.digest, fileIdentity: entry.evidence.fileIdentity,
+  };
+}
+
 // Resolve the one accepted-source snapshot that owns a Detail or Raw read.
 // Callers feed the returned acceptedSnapshot back through
 // readCommittedArtifactPrefix/readPhysicalRecordText; they never read the
@@ -1012,19 +1139,20 @@ function materializationEvidenceForSession(index, session) {
     target,
     sourceFile: payload.sourceFile,
     compression: payload.compression,
-    acceptedSnapshot: {
-      acceptedBytes: entry.acceptedBytes,
-      digest: entry.digest,
-      fileIdentity: entry.evidence.fileIdentity,
-    },
+    acceptedSnapshot: acceptedEvidence(sessionsRoot, session.sourceSessionId, dependencySet),
   };
 }
 
 module.exports = {
+  verifyCachedArtifact,
+  acceptedEvidence,
   DEEPSEEK_FORMAT_VERSION,
   DEEPSEEK_SUPPORTED_FORMAT_VERSIONS,
   DEEPSEEK_SOURCE_KIND,
   DEEPSEEK_STORAGE_LOCATOR_TYPE,
+  STABLE_READ_MAX_ATTEMPTS,
+  STABLE_READ_BUDGET_MS,
+  busyError,
   committedArtifactPrefix,
   compressionForArtifact,
   decodePackedStorageRecordFacts,
@@ -1049,6 +1177,7 @@ module.exports = {
   readPhysicalRecordText,
   readSessionHeader,
   readStableFile,
+  retainedLegacyPrefixMatches,
   safeIso,
   sameFileIdentity,
   scanZstdFrames,

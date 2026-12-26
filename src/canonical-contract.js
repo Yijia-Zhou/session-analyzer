@@ -72,6 +72,7 @@ const INDEXED_SESSION_RELATIONSHIP_STRING_FIELDS = Object.freeze([
   'supersededReason',
 ]);
 const INDEXED_SESSION_OPTIONAL_FIELDS = Object.freeze([
+  'historyMayBeIncomplete',
   'attachedThread',
   'codexAgentPath',
   'codexRootSessionId',
@@ -450,6 +451,9 @@ function validateCanonicalIndexedSessionShape(
   const sourceKind = requireCanonicalSourceKind(session.sourceKind, owner);
   if (expectedSourceKind && sourceKind !== expectedSourceKind) {
     throw ownershipMismatch(owner, expectedSourceKind, sourceKind);
+  }
+  if (Object.hasOwn(session, 'historyMayBeIncomplete') && session.historyMayBeIncomplete !== true) {
+    throw contractError(owner, 'historyMayBeIncomplete', 'must be true when present');
   }
   requireNonNegativeSafeInteger(session.bytes, owner, 'bytes');
   requireNonNegativeSafeInteger(session.lineCount, owner, 'lineCount');
