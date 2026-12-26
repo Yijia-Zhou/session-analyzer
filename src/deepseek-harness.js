@@ -3822,10 +3822,11 @@ async function discoverConfiguredProjects() {
 
 function reportArtifactFailure(error, filePath, onDiagnostic, signal) {
   throwIfAborted(signal);
-  if (error?.name === 'AbortError') throw error;
+  if (error?.name === 'AbortError' || error?.sharedDatabase) throw error;
   const expected = new Set(['DEEPSEEK_STORAGE_INVALID', 'DEEPSEEK_FORMAT_VERSION_UNSUPPORTED',
     'DEEPSEEK_STORAGE_EMPTY', 'DEEPSEEK_HEADER_UNCOMMITTED', 'DEEPSEEK_HEADER_RESOURCE_EXHAUSTED',
     'DEEPSEEK_ZSTD_UNAVAILABLE', 'DEEPSEEK_SOURCE_BUSY', 'SOURCE_ARTIFACT_UNREADABLE',
+    'DEEPSEEK_SOURCE_UNREADABLE', 'DEEPSEEK_PERMISSION_DENIED',
     'ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'EACCES', 'EPERM', 'EIO', 'EBUSY']);
   if (!expected.has(error?.code)) throw error;
   onDiagnostic?.({ code: error.code.startsWith('DEEPSEEK_') ? error.code : 'SOURCE_ARTIFACT_UNREADABLE',

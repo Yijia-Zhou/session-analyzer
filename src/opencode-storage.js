@@ -12,6 +12,7 @@ const { performance } = require('node:perf_hooks');
 const { isPathInsideOrSame, resolveFsPath } = require('./shared/fs-path');
 const { createProjectPathContext, projectPathFor, projectSelection } = require('./project-path-context');
 const { projectPathContains } = require('./shared/project-path');
+const { loadSqlite, sqliteFailureKind } = require('./sqlite-errors');
 
 const INLINE_PROFILE = 'opencode-2.1.4';
 const BLOB_PROFILE = 'opencode-2.2.0';
@@ -63,13 +64,13 @@ function stale(message = 'The captured OpenCode snapshot changed or is unavailab
 }
 function normalizeError(cause) {
   if (cause?.name === 'AbortError' || /^OPENCODE_|^INDEXED_SOURCE_STALE$/.test(cause?.code || '')) return cause;
-  const code = cause?.code || '';
-  const sqliteCode = Number(cause?.errcode || cause?.errno || 0) & 255;
-  if (code === 'ENOSPC' || sqliteCode === 13) return error('OPENCODE_DISK_FULL', 'Insufficient disk space while capturing OpenCode', cause);
-  if (['EACCES', 'EPERM', 'EROFS'].includes(code) || [3, 8, 23].includes(sqliteCode)) return error('OPENCODE_PERMISSION_DENIED', 'OpenCode database or WAL side files are not accessible with the required permissions', cause);
-  if ([5, 6].includes(sqliteCode) || /database (?:is )?locked|database (?:is )?busy/i.test(cause?.message || '')) return error('OPENCODE_DATABASE_BUSY', 'OpenCode database remained locked past the read timeout', cause);
-  if ([11, 26].includes(sqliteCode)) return error('OPENCODE_DATABASE_INVALID', 'OpenCode database or WAL data is invalid', cause);
-  if (code === 'ENOENT' || code === 'ENOTDIR') return error('OPENCODE_DATABASE_NOT_FOUND', 'OpenCode database was not found at the selected source', cause);
+  const kind = sqliteFailureKind(cause);
+  if (kind === 'unavailable') return error('OPENCODE_SQLITE_UNAVAILABLE', 'OpenCode requires a supported Node.js release with built-in node:sqlite enabled.', cause);
+  if (kind === 'full') return error('OPENCODE_DISK_FULL', 'Insufficient disk space while capturing OpenCode', cause);
+  if (kind === 'permission') return error('OPENCODE_PERMISSION_DENIED', 'Check access to the OpenCode database, WAL side files and temporary directory.', cause);
+  if (kind === 'busy') return error('OPENCODE_DATABASE_BUSY', 'OpenCode database is busy. Retry when writing pauses.', cause);
+  if (kind === 'corrupt' || kind === 'notDatabase') return error('OPENCODE_DATABASE_INVALID', 'OpenCode database or WAL data is invalid', cause);
+  if (kind === 'missing') return error('OPENCODE_DATABASE_NOT_FOUND', 'OpenCode database was not found at the selected source', cause);
   return error('OPENCODE_SOURCE_UNREADABLE', 'OpenCode source could not be read', cause);
 }
 function budget(name, limit) { throw error('OPENCODE_CAPTURE_LIMIT', `OpenCode capture exceeded ${name} (${limit})`); }
@@ -115,13 +116,6 @@ async function resolveOpenCodeDatabase(sourceHome = defaultOpenCodeHome()) {
   // Stable/default channels use opencode.db. Other channel databases are
   // selected explicitly rather than silently combining independent histories.
   return path.join(selected, 'opencode.db');
-}
-function loadSqlite() {
-  try {
-    const sqlite = require('node:sqlite');
-    if (typeof sqlite.DatabaseSync !== 'function') throw new Error('DatabaseSync unavailable');
-    return sqlite.DatabaseSync;
-  } catch (cause) { throw error('OPENCODE_SQLITE_UNAVAILABLE', 'This Node runtime does not provide the required node:sqlite reader; use a supported Node 22/24 release', cause); }
 }
 function walChecksum(buffer, littleEndian, initial = [0, 0]) {
   let [s0, s1] = initial;

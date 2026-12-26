@@ -74,6 +74,7 @@ const allowedZhTermsByPath = new Map([
   ['ui.lineageCurrent', new Set(['turn'])],
   ['section.summary is compatibility-only evidence. realtime_active does not identify an audio session.', new Set(['summary', 'realtime_active'])],
   ['ui.sourceZstdUnavailable', new Set(['node', 'zstd'])],
+  ['ui.sourceSqliteUnavailable', new Set(['node', 'sqlite'])],
   ['foldingCondition.codeModeScriptOperation.1', new Set(['code', 'mode'])],
   ['kind.code_mode_operation', new Set(['code', 'mode'])],
   ['logicalLabel.Code Mode operation', new Set(['code', 'mode'])],

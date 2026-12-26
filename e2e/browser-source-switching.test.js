@@ -8,6 +8,8 @@ const path = require('node:path');
 const { analyzerSessionId, buildClaudeSourceBackedIndex } = require('../src/claude');
 const { requireSourceAdapter } = require('../src/source-adapters');
 const { disposeProjectQueryStore } = require('../src/project-query-store');
+const { fixture: deepSeekSqliteFixture, user: sqliteUserMessage } = require('../test/helpers/deepseek-sqlite');
+const { deepSeekSqliteError } = require('../src/sqlite-errors');
 const codex = require('../src/codex');
 const {
   buildIndex: buildResidentCodexIndex,
@@ -1641,6 +1643,36 @@ test('browser onboarding keeps mixed source diagnostics visible beside readable 
   assert.equal(await page.locator('#sourceDiagnostics').isVisible(), true);
   assert.match(await page.locator('#sourceDiagnostics').textContent(), /unsupported format/);
   assert.equal(await page.locator('.sessionItem.active').count(), 1);
+});
+
+test('browser localizes SQLite Raw retry and warns about a retained index after refresh and reload', async t => {
+  const f = await deepSeekSqliteFixture(t);
+  f.session('reader', 1);
+  f.insert(1, sqliteUserMessage(0, 'synthetic Raw payload'));
+  const index = await requireSourceAdapter('deepseek-harness').buildIndex(f);
+  const { page } = await openApp(t, index, {
+    locale: 'zh-CN', skipProjectReindex: true,
+    serverOptions: { buildIndex: async () => { throw deepSeekSqliteError({ code: 'ENOSPC' }); } },
+    beforeGoto: installWave1bM2SourceBundle,
+  });
+  await page.route('**/api/sessions/*/raw/**', route => route.fulfill({
+    status: 403, json: { code: 'DEEPSEEK_PERMISSION_DENIED', error: 'Access denied' },
+  }), { times: 1 });
+  await page.locator('#timeline .event .eventKind').first().click();
+  await page.locator('#detail [data-detail-action="raw"]').click();
+  const retry = page.locator('#detail [data-detail-action="retry-raw"]');
+  await retry.waitFor();
+  assert.match(await page.locator('#detail .rawRefsView').textContent(), /访问被拒绝.*临时目录/);
+  await retry.click();
+  await page.waitForFunction(() => document.querySelector('#detail .rawRefsView')?.textContent.includes('synthetic Raw payload'));
+
+  const warning = page.locator('#projectRefreshStatus.error');
+  await page.locator('#projectRefreshBtn').click();
+  await warning.waitFor();
+  assert.match(await warning.textContent(), /磁盘空间不足.*可能不是最新/);
+  await page.reload();
+  await warning.waitFor();
+  assert.match(await warning.textContent(), /磁盘空间不足.*可能不是最新/);
 });
 
 test('browser onboarding preserves failed startup across reload and retries the specified project', async (t) => {

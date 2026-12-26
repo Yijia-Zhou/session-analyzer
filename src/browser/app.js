@@ -850,7 +850,7 @@ function api(path, options = {}) {
         await abortableDelay(delayMs, init.signal);
         return request(false);
       }
-      const error = new Error(body?.error || `HTTP ${res.status}`);
+      const error = new Error(sourceFailureMessage(body?.code, body?.error || `HTTP ${res.status}`));
       error.status = res.status;
       error.code = body?.code;
       error.details = body?.details;
@@ -1129,6 +1129,38 @@ function clearSourceError() {
   if (el.projectSourceError) el.projectSourceError.textContent = '';
 }
 
+// Discovery diagnostics, failed index jobs and read requests carry the same
+// machine codes. Keep recovery guidance consistent across those surfaces.
+const sourceFailureKeys = {
+  DEEPSEEK_STORAGE_INVALID: 'sourceStorageInvalid',
+  DEEPSEEK_FORMAT_VERSION_UNSUPPORTED: 'sourceFormatUnsupported',
+  DEEPSEEK_ZSTD_UNAVAILABLE: 'sourceZstdUnavailable',
+  DEEPSEEK_SOURCE_BUSY: 'sourceBusy',
+  DEEPSEEK_DISK_FULL: 'sourceDatabaseDiskFull',
+  DEEPSEEK_PERMISSION_DENIED: 'sourceDatabasePermission',
+  DEEPSEEK_SQLITE_UNAVAILABLE: 'sourceSqliteUnavailable',
+  DEEPSEEK_SOURCE_UNREADABLE: 'sourceDatabaseUnreadable',
+  OPENCODE_DISK_FULL: 'sourceDatabaseDiskFull',
+  OPENCODE_PERMISSION_DENIED: 'sourceDatabasePermission',
+  OPENCODE_SQLITE_UNAVAILABLE: 'sourceSqliteUnavailable',
+  OPENCODE_SOURCE_UNREADABLE: 'sourceDatabaseUnreadable',
+  OPENCODE_DATABASE_NOT_FOUND: 'sourceDatabaseNotFound',
+  OPENCODE_DATABASE_INVALID: 'sourceDatabaseInvalid',
+  OPENCODE_DATA_INVALID: 'sourceStorageInvalid',
+  OPENCODE_SCHEMA_UNSUPPORTED: 'sourceDatabaseSchema',
+  OPENCODE_DATABASE_BUSY: 'sourceDatabaseBusy',
+  OPENCODE_CAPTURE_LIMIT: 'sourceCaptureLimit',
+  OPENCODE_BUDGET_EXCEEDED: 'sourceCaptureLimit',
+};
+
+function sourceFailureMessage(code, fallback) {
+  return Object.hasOwn(sourceFailureKeys, code) ? t(sourceFailureKeys[code]) : fallback;
+}
+
+function projectFailureMessage(job) {
+  return sourceFailureMessage(job.errorCode, job.error || t('indexingFailed'));
+}
+
 function renderSourceDiagnostics() {
   if (!el.sourceDiagnostics) return;
   const diagnostics = state.sourceDiagnostics;
@@ -1138,6 +1170,7 @@ function renderSourceDiagnostics() {
     return;
   }
   const explanations = {
+    ...sourceFailureKeys,
     SOURCE_ROOT_NOT_FOUND: 'sourceRootNotFound',
     SOURCE_ROOT_NOT_DIRECTORY: 'sourceRootNotDirectory',
     SOURCE_ROOT_UNREADABLE: 'sourceRootUnreadable',
@@ -1149,15 +1182,6 @@ function renderSourceDiagnostics() {
     CLAUDE_SESSION_ID_AMBIGUOUS: 'claudeSessionIdAmbiguous',
     DEEPSEEK_SESSION_ID_AMBIGUOUS: 'deepseekSessionIdAmbiguous',
     PI_SESSION_ID_AMBIGUOUS: 'piSessionIdAmbiguous',
-    DEEPSEEK_STORAGE_INVALID: 'sourceStorageInvalid',
-    DEEPSEEK_FORMAT_VERSION_UNSUPPORTED: 'sourceFormatUnsupported',
-    DEEPSEEK_ZSTD_UNAVAILABLE: 'sourceZstdUnavailable',
-    DEEPSEEK_SOURCE_BUSY: 'sourceBusy',
-    OPENCODE_PERMISSION_DENIED: 'sourceDatabasePermission',
-    OPENCODE_SCHEMA_UNSUPPORTED: 'sourceDatabaseSchema',
-    OPENCODE_DATABASE_BUSY: 'sourceDatabaseBusy',
-    OPENCODE_CAPTURE_LIMIT: 'sourceCaptureLimit',
-    OPENCODE_BUDGET_EXCEEDED: 'sourceCaptureLimit',
     PROJECT_PATH_LEGACY_ASSUMPTION: 'projectPathLegacyBadge',
     PROJECT_PATH_NAMESPACE_COMPATIBILITY: 'projectPathNamespaceCompatibility',
     PROJECT_PATH_CONFLICT: 'projectPathConflict',
@@ -1194,7 +1218,7 @@ function renderProjectFailure() {
     el.projectFailure.innerHTML = '';
     return;
   }
-  el.projectFailure.innerHTML = `<strong>${escapeHtml(t('projectStartupFailed'))}</strong><p>${escapeHtml(job.repoRoot || '')}</p><p>${escapeHtml(job.error || t('indexingFailed'))}</p><button type="button" class="ghostBtn" data-project-retry${sourceConfigBusy() ? ' disabled' : ''}>${escapeHtml(t('retryProject'))}</button> <button type="button" class="ghostBtn" data-project-config${sourceConfigBusy() ? ' disabled' : ''}>${escapeHtml(t('changeSourceConfiguration'))}</button>`;
+  el.projectFailure.innerHTML = `<strong>${escapeHtml(t('projectStartupFailed'))}</strong><p>${escapeHtml(job.repoRoot || '')}</p><p>${escapeHtml(projectFailureMessage(job))}</p><button type="button" class="ghostBtn" data-project-retry${sourceConfigBusy() ? ' disabled' : ''}>${escapeHtml(t('retryProject'))}</button> <button type="button" class="ghostBtn" data-project-config${sourceConfigBusy() ? ' disabled' : ''}>${escapeHtml(t('changeSourceConfiguration'))}</button>`;
 }
 
 async function showFailedProjectJob(job) {
@@ -1760,7 +1784,9 @@ function projectJobStatusText(job) {
   const progress = job?.progress || {};
   const phase = progress.phase || job?.status || 'queued';
   const parts = [];
-  if (phase === 'selecting') {
+  if (job?.status === 'failed') {
+    parts.push(projectFailureMessage(job));
+  } else if (phase === 'selecting') {
     parts.push(t((job?.sourceKind || state.sourceKind) === 'opencode' ? 'scanningSessions' : 'scanningFiles', { done: progress.filesScanned || 0, total: progress.filesTotal || 0 }));
     parts.push(t('candidates', { count: progress.candidateFileCount || 0 }));
     parts.push(t('skipped', { count: progress.skippedFileCount || 0 }));
@@ -1772,8 +1798,6 @@ function projectJobStatusText(job) {
     parts.push(t('capturingSessions', { count: progress.capturedSessionCount || progress.sessionCount || 0 }));
   } else if (job?.status === 'cancelled') {
     parts.push(t('indexingCancelled'));
-  } else if (job?.status === 'failed') {
-    parts.push(job.error || t('indexingFailed'));
   } else {
     parts.push(t('preparingIndex', { name: projectName(job?.repoRoot || progress.repoRoot || '') }));
   }
@@ -1876,7 +1900,7 @@ function handleProjectRefreshError(error) {
   const failure = t('projectRefreshFailed', {
     message: error?.message || t('indexingFailed'),
   });
-  setProjectRefreshStatus(state.sourceKind === 'opencode'
+  setProjectRefreshStatus(state.sourceKind === 'opencode' || error?.dataMayBeStale
     ? `${failure} ${t('projectRefreshSnapshotStale')}` : failure, 'error');
   updateProjectChrome();
 }
@@ -1910,7 +1934,7 @@ async function pollProjectRefreshJob(jobId, requestId) {
     await finishProjectRefresh(appState, requestId);
     return;
   }
-  if (job.status === 'failed') throw new Error(job.error || t('indexingFailed'));
+  if (job.status === 'failed') throw Object.assign(new Error(projectFailureMessage(job)), { dataMayBeStale: job.dataMayBeStale });
   if (job.status === 'cancelled') throw new Error(t('indexingCancelled'));
   scheduleProjectRefreshPoll(jobId, requestId);
 }
@@ -4066,13 +4090,13 @@ function isIndexedSourceStaleError(error) {
   return error?.status === 409 && error?.code === 'INDEXED_SOURCE_STALE';
 }
 
-function renderDetailFailure(error, actionAttribute) {
+function renderDetailFailure(error, actionAttribute, retryAction = 'retry-detail') {
   if (isIndexedSourceStaleError(error)) {
     return `<div class="notice warning"><p>${escapeHtml(t('indexedSourceStaleRecovery'))}</p></div>
       <button class="smallBtn" type="button" ${actionAttribute}="reindex-project">${escapeHtml(t('reindexCurrentProject'))}</button>`;
   }
   return `<div class="notice error"><p>${escapeHtml(error?.message || String(error || ''))}</p></div>
-    <button class="smallBtn" type="button" ${actionAttribute}="retry-detail">${escapeHtml(t('retryDetail'))}</button>`;
+    <button class="smallBtn" type="button" ${actionAttribute}="${retryAction}">${escapeHtml(t(retryAction === 'retry-raw' ? 'retryRaw' : 'retryDetail'))}</button>`;
 }
 
 function renderInspectorDetail(event) {
@@ -5336,7 +5360,7 @@ async function applyAppState(appState) {
   syncSearchAssistControls();
   resetDetailPane();
   if (appState.refreshFailure?.dataMayBeStale) {
-    handleProjectRefreshError(new Error(appState.refreshFailure.error || t('indexingFailed')));
+    handleProjectRefreshError({ message: projectFailureMessage(appState.refreshFailure), dataMayBeStale: true });
   }
 }
 
@@ -11250,14 +11274,14 @@ async function showRaw(event, options = {}) {
   } catch (error) {
     if (isIntentionalAbort(error)) return false;
     owner.controller.abort();
-    if (isIndexedSourceStaleError(error)
+    if ((isIndexedSourceStaleError(error) || Object.hasOwn(sourceFailureKeys, error?.code))
         && requestOwners.rawReferences.isCurrent(owner)
         && isCurrentDetailSelection('rawRefs', rawKey, event.id, selectionContext)) {
       renderDetailShell({
         title: t('rawRefs'),
         subtitle: rawRefsSubtitle(event),
         actions: [renderBackToProjectResultsAction(), renderPiEntryActions(event), renderReadFromHereAction(), `<button class="smallBtn" type="button" data-detail-action="inspect">${escapeHtml(t('inspectEvent'))}</button>`].filter(Boolean).join(''),
-        body: `<div class="rawRefsView">${renderDetailFailure(detailErrorState(error), 'data-detail-action')}</div>`,
+        body: `<div class="rawRefsView">${renderDetailFailure(detailErrorState(error), 'data-detail-action', 'retry-raw')}</div>`,
       });
       return true;
     }
@@ -11735,8 +11759,8 @@ el.detail.addEventListener('click', (event) => {
   if (!item) return;
   if (action === 'inspect') {
     showInspector(item, { replace: true, origin: DETAIL_VIEW_ORIGIN_USER, retryNavigation: true });
-  } else if (action === 'raw') {
-    showRaw(item).catch(showError);
+  } else if (action === 'raw' || action === 'retry-raw') {
+    showRaw(item, { replace: action === 'retry-raw' }).catch(showError);
   } else if (action === 'retry-detail') {
     delete state.detailErrors[key];
     delete state.detailCache[key];

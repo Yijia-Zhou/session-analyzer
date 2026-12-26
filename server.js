@@ -63,7 +63,9 @@ const MIME = {
   '.woff2': 'font/woff2',
 };
 
-const OPENCODE_PUBLIC_ERROR_CODES = new Set([
+const PUBLIC_SOURCE_ERROR_CODES = new Set([
+  'DEEPSEEK_SOURCE_BUSY', 'DEEPSEEK_SQLITE_UNAVAILABLE', 'DEEPSEEK_DISK_FULL',
+  'DEEPSEEK_PERMISSION_DENIED', 'DEEPSEEK_SOURCE_UNREADABLE',
   'OPENCODE_CAPTURE_LIMIT', 'OPENCODE_BUDGET_EXCEEDED', 'OPENCODE_DISK_FULL',
   'OPENCODE_PERMISSION_DENIED', 'OPENCODE_DATABASE_BUSY', 'OPENCODE_DATABASE_INVALID',
   'OPENCODE_DATABASE_NOT_FOUND', 'OPENCODE_SOURCE_UNREADABLE', 'OPENCODE_SOURCE_UNSUPPORTED',
@@ -72,9 +74,8 @@ const OPENCODE_PUBLIC_ERROR_CODES = new Set([
 ]);
 const PUBLIC_RUNTIME_ERROR_CODES = new Set([
   'MATERIALIZATION_BUSY',
-  'DEEPSEEK_SOURCE_BUSY',
   'MATERIALIZATION_CONTRACT_VIOLATION',
-  ...OPENCODE_PUBLIC_ERROR_CODES,
+  ...PUBLIC_SOURCE_ERROR_CODES,
 ]);
 
 function sendJson(res, status, payload) {
@@ -1621,6 +1622,16 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
       if (res.destroyed) return;
       const safeError = normalizeCaughtError(error);
       if (safeError.name === 'AbortError') return;
+      // These codes also come from JSONL readers. Their diagnostic messages
+      // can contain file paths or record details and are not HTTP responses.
+      if (safeError.code === 'DEEPSEEK_STORAGE_INVALID') {
+        sendError(res, 422, 'Invalid DeepSeek session storage.', undefined, safeError.code);
+        return;
+      }
+      if (safeError.code === 'DEEPSEEK_ZSTD_UNAVAILABLE') {
+        sendError(res, 501, 'DeepSeek compressed data requires built-in Zstandard support.', undefined, safeError.code);
+        return;
+      }
       const statusCode = safeError.statusCode || 500;
       if (safeError.retryAfterSeconds && !res.headersSent) {
         res.setHeader('retry-after', String(safeError.retryAfterSeconds));
@@ -1631,8 +1642,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
       sendError(
         res,
         statusCode,
-        statusCode >= 500 && safeError.code !== 'DEEPSEEK_SOURCE_BUSY'
-          && !OPENCODE_PUBLIC_ERROR_CODES.has(safeError.code) ? 'Internal server error' : safeError.message,
+        statusCode >= 500 && !PUBLIC_SOURCE_ERROR_CODES.has(safeError.code) ? 'Internal server error' : safeError.message,
         details,
         statusCode < 500 || PUBLIC_RUNTIME_ERROR_CODES.has(safeError.code)
           ? safeError.code
