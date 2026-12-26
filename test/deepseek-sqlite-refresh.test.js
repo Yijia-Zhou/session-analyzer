@@ -681,3 +681,44 @@ for (const condition of ['damaged page', 'truncated file', 'unsupported schema']
     }
   });
 }
+
+test('loss confirmation from an earlier server instance cannot authorize different losses', async t => {
+  const f = await fixture(t);
+  for (const [name, segment] of [['first', 1], ['second', 2]]) {
+    f.session(name, segment);
+    f.insert(segment, user(0, name));
+    f.insert(segment, user(1, 'continuation'));
+  }
+  const old = await projectApi(t, f);
+  await old.refresh();
+  f.db.exec('DELETE FROM events WHERE seq=1 AND segment_id=1');
+  const earlier = await old.refresh();
+  assert.equal(earlier.job.sqliteLossCount, 1);
+
+  f.insert(1, user(1, 'continuation'));
+  const current = await projectApi(t, f);
+  await current.refresh();
+  f.db.exec('DELETE FROM events WHERE seq=1 AND segment_id=2');
+  const later = await current.refresh();
+  assert.equal(later.job.sqliteLossCount, 1);
+  const rejected = await current.request('/api/project', { repoRoot: f.repoRoot, confirmSqliteLossJobId: earlier.job.id }, 409);
+  assert.equal(rejected.code, 'INDEX_REVISION_RETIRED');
+  assert.equal((await current.refresh(f.repoRoot, later.job.id)).job.status, 'succeeded');
+});
+
+test('a denied root probe reports root permissions and preserves the current project', async t => {
+  const f = await fixture(t);
+  f.session('kept', 1);
+  f.insert(1, user(0, 'still listed'));
+  const { refresh, request } = await projectApi(t, f);
+  const first = await refresh();
+  const { lstat, access } = fs;
+  const denied = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+  t.mock.method(fs, 'lstat', (target, ...args) => target === f.dir ? denied() : lstat(target, ...args));
+  assert.equal((await refresh()).job.errorCode, 'DEEPSEEK_PERMISSION_DENIED');
+  t.mock.method(fs, 'access', (target, ...args) => target === f.sourceHome ? denied() : access(target, ...args));
+  const failed = await refresh();
+  assert.equal(failed.job.status, 'failed');
+  assert.equal(failed.job.errorCode, 'SOURCE_ROOT_UNREADABLE');
+  assert.equal((await request('/api/sessions')).indexRevision, first.state.indexRevision);
+});

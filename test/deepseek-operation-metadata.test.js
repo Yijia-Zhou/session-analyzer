@@ -171,6 +171,10 @@ test('stopped native apply_patch reports an incomplete commit in direct and PTC 
   // DSH 0.2.2-rc.5 and 0.2.3-alpha.4 fs/tool-fs/src/apply-patch-output.ts.
   const args = { input: '*** Begin Patch\n*** End Patch' };
   const stopped = { stopped: true, diffs: [{ path: 'example.txt', oldText: 'before', newText: 'after' }] };
+  const interrupted = result('interrupted', stopped);
+  const unconfirmed = result('unconfirmed', { ...stopped, stopped: false });
+  delete interrupted.data.message.isError;
+  delete unconfirmed.data.message.isError;
   const rejected = result('rejected', stopped);
   rejected.data.message.isError = true;
   const unknown = result('unknown', stopped);
@@ -179,6 +183,8 @@ test('stopped native apply_patch reports an incomplete commit in direct and PTC 
   const records = [
     call('outer', 'run_code', { code: 'return 1' }),
     call('direct-patch', 'apply_patch', args), result('direct-patch', stopped),
+    call('interrupted', 'apply_patch', args), interrupted,
+    call('unconfirmed', 'apply_patch', args), unconfirmed,
     ...nested('nested-patch', 'apply_patch', args, stopped),
     ...nested('legacy-patch', 'apply_patch', args),
     call('completed', 'apply_patch', args), result('completed', { stopped: false, diffs: [] }),
@@ -197,8 +203,10 @@ test('stopped native apply_patch reports an incomplete commit in direct and PTC 
   ];
   const data = await fixture(t, records, true);
   const statusOf = id => data.session.logicalEvents.find(event => event.id.endsWith(`:${id}`))?.status;
-  assert.equal(data.session.counts.patches, 12);
-  assert.deepEqual(data.session.analysis.patchedFiles, [{ file: 'example.txt', count: 2 }]);
+  assert.equal(data.session.counts.patches, 14);
+  assert.deepEqual(data.session.analysis.patchedFiles, [{ file: 'example.txt', count: 3 }]);
+  assert.equal(statusOf('interrupted'), 'incomplete');
+  assert.equal(statusOf('unconfirmed'), 'completed');
   for (const id of ['direct-patch', 'nested-patch', 'unknown']) assert.equal(statusOf(id), 'incomplete');
   for (const id of ['completed', 'other', 'wrong-name', 'malformed']) assert.equal(statusOf(id), 'success');
   for (const id of ['legacy-patch', 'absent', 'invalid-meta', 'broken', 'duplicate-result']) {

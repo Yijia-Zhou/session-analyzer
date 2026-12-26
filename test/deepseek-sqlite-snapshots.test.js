@@ -320,3 +320,24 @@ test('DSH cancelling a Raw read after acquisition returns the verified snapshot 
   assert.deepEqual(JSON.parse((await readDeepSeekRawRecord(index, s, s.rawEvents[1])).raw), user(0, 'current'));
   assert.deepEqual(copies, { main: 1, wal: 1 });
 });
+
+test('a stable partial WAL header leaves checkpointed SQLite and independent JSONL readable', async t => {
+  const f = await project(t);
+  await f.legacy({ ...f.header, id: 'independent' }, 'legacy');
+  f.db.close();
+  for (const size of [0, 1, 31, 32]) {
+    const wal = Buffer.alloc(size, 1);
+    await fs.writeFile(f.file + '-wal', wal);
+    const projects = await discoverDeepSeekProjects(f);
+    assert.equal(projects.find(p => p.repoRoot === f.repoRoot).sessionCount, 2);
+    const index = await buildDeepSeekIndex(f);
+    assert.equal(index.sourceDiagnostics.totalCount, 0);
+    assert.equal(index.sessions.length, 2);
+    for (const entry of index.sessions) {
+      const session = await materializeSessionForIndex(index, entry);
+      assert.equal(session.rawEvents.length, 2);
+      assert.equal(session.historyMayBeIncomplete, undefined);
+    }
+    assert.deepEqual(await fs.readFile(f.file + '-wal'), wal);
+  }
+});

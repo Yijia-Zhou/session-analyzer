@@ -2,12 +2,13 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { appendFileSync, writeFileSync } = require('node:fs');
+const { appendFileSync, unlinkSync, writeFileSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { zstdCompressSync } = require('node:zlib');
 const { buildDeepSeekIndex, discoverDeepSeekProjects, deepSeekAdapter, readDeepSeekRawRecord } = require('../src/deepseek-harness');
 const { buildEventDetailForSession, materializeSessionForIndex, validateIndexOwnershipForCommit } = require('../src/source-adapters');
+const { createHistoryService } = require('../src/history-service');
 const { fixture, sha, user } = require('./helpers/deepseek-sqlite');
 
 async function contents(dir) {
@@ -76,10 +77,11 @@ test('DSH SQLite resolves inherited segments at their exact cut and isolates unr
   assert.deepEqual(await contents(f.dir), before);
 });
 
-test('DSH SQLite reads a verified cold archive without restoring it and refuses damaged archives', async t => {
-  const f = await fixture(t);
+async function coldSession(f) {
   const header = f.session('cold', 1);
-  const message = user(0, 'from archive');
+  // rc.5 serializes data before the optional envelope fields in cold.ts.
+  const { surfaceOp, ...event } = user(0, 'from archive');
+  const message = { ...event, surfaceOp };
   f.insert(1, message, 254);
   const archive = 'c8ccae51-fb89-4b7f-a302-cd86a48b983b';
   const body = zstdCompressSync([JSON.stringify(header), JSON.stringify(message), ''].join('\n'));
@@ -87,6 +89,18 @@ test('DSH SQLite reads a verified cold archive without restoring it and refuses 
   const coldPath = path.join(f.file + '.cold', archive + '.jsonl.zst');
   await fs.writeFile(coldPath, body);
   f.db.prepare('INSERT INTO cold_segments VALUES(1,?,?,?)').run(archive, sha(body), body.length);
+  function restore() {
+    f.db.exec('BEGIN');
+    f.db.prepare('UPDATE events SET codec=0, data=? WHERE segment_id=1').run(JSON.stringify(message.data));
+    f.db.exec('DELETE FROM cold_segments WHERE segment_id=1; COMMIT');
+    unlinkSync(coldPath);
+  }
+  return { coldPath, message, body, restore };
+}
+
+test('DSH SQLite reads a verified cold archive without restoring it and refuses damaged archives', async t => {
+  const f = await fixture(t);
+  const { coldPath, message, body } = await coldSession(f);
   const index = await buildDeepSeekIndex(f);
   assert.equal(index.sessions[0]?.title, 'from archive');
   const session = await materializeSessionForIndex(index, index.sessions[0]);
@@ -97,6 +111,76 @@ test('DSH SQLite reads a verified cold archive without restoring it and refuses 
   const damaged = await buildDeepSeekIndex(f);
   assert.equal(damaged.sessions.length, 0);
   assert.equal(damaged.sourceDiagnostics.counts.DEEPSEEK_STORAGE_INVALID, 1);
+});
+
+test('History can still resolve a cold event after DSH moves it inline', async t => {
+  const f = await fixture(t);
+  const { restore } = await coldSession(f);
+  const options = { source: 'deepseek-harness', repo: f.repoRoot, dshHome: f.sourceHome };
+  const cold = await createHistoryService(options);
+  t.after(() => cold.close());
+  const [{ ref }] = (await cold.execute('search', { query: 'from archive', presentation: 'full' })).items;
+  restore();
+  assert.equal((await cold.execute('read', { refs: [ref], parts: ['raw'] })).items.length, 1);
+  const warm = await createHistoryService(options);
+  t.after(() => warm.close());
+  assert.equal((await warm.execute('read', { refs: [ref] })).items.length, 1);
+
+  f.db.prepare('UPDATE events SET data=?').run(JSON.stringify(user(0, 'changed text').data));
+  const changed = await createHistoryService(options);
+  t.after(() => changed.close());
+  await assert.rejects(changed.execute('read', { refs: [ref] }), { code: 'STALE_REFERENCE' });
+});
+
+for (const refresh of [false, true]) {
+  test('DSH SQLite retries only the Session restored during ' + (refresh ? 'refresh' : 'first index'), async t => {
+    const f = await fixture(t);
+    const { coldPath, restore } = await coldSession(f);
+    f.session('other', 2);
+    f.insert(2, user(0, 'other'));
+    const previousIndex = refresh ? await buildDeepSeekIndex(f) : undefined;
+    function warm() {
+      restore();
+      f.insert(1, user(1, 'new after restore'));
+      f.insert(2, user(1, 'outside the pinned snapshot'));
+    }
+    // Exercise both disappearance before stat and unlink between stat and open.
+    if (refresh) {
+      const read = fs.readFile;
+      t.mock.method(fs, 'readFile', (file, ...args) => {
+        if (file === coldPath) warm();
+        return read(file, ...args);
+      });
+    }
+    const index = await buildDeepSeekIndex({ ...f, previousIndex, onProgress({ phase, sessionId }) {
+      if (!refresh && phase === 'parsing' && sessionId === 'cold') warm();
+    } });
+    assert.equal(index.sourceDiagnostics.totalCount, 0);
+    assert.equal(index.sessionsById.get('deepseek-harness:other').rawEventCount, 2);
+    const session = await materializeSessionForIndex(index, index.sessionsById.get('deepseek-harness:cold'));
+    assert.deepEqual(session.logicalEvents.map(event => event.preview), ['from archive', 'new after restore']);
+  });
+}
+
+test('a missing SQLite archive stays isolated during unrelated writes and cannot switch projects', async t => {
+  const f = await fixture(t);
+  const { coldPath } = await coldSession(f);
+  await fs.unlink(coldPath);
+  f.session('healthy', 2);
+  f.insert(2, user(0, 'healthy'));
+  const previousIndex = await buildDeepSeekIndex(f);
+  for (const changeProject of [false, true]) {
+    const index = await buildDeepSeekIndex({ ...f, previousIndex, onProgress({ phase, sessionId }) {
+      if (phase !== 'parsing' || sessionId !== 'cold') return;
+      f.insert(2, user(changeProject ? 2 : 1, 'unrelated write'));
+      if (changeProject) {
+        f.db.exec("DELETE FROM cold_segments; UPDATE sessions SET header=json_set(header,'$.cwd','/elsewhere') WHERE session_id='cold'");
+        f.db.prepare('UPDATE events SET codec=0, data=? WHERE segment_id=1').run(JSON.stringify(user(0, 'foreign').data));
+      }
+    } });
+    assert.deepEqual(index.sessions.map(s => s.sourceSessionId), ['healthy']);
+    assert.deepEqual(index.sourceDiagnostics.counts, { DEEPSEEK_STORAGE_INVALID: 1 });
+  }
 });
 
 test('DSH routing markers prevent stale JSONL fallback after a database is lost', async t => {

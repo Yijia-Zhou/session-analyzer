@@ -142,8 +142,16 @@ function dependencySetId(entries) {
 }
 
 function materializationSnapshotId(dependencySet, descriptorPayload) {
+  // History refs bind to this Session. The full dependency ID still checks
+  // the live routing revision, warning flags and capture metadata separately.
+  const [entry] = dependencySet.entries;
+  const { compression, fileIdentity, sessionId, torn } = entry.evidence;
+  const evidence = compression === 'per-row'
+    ? { compression, sessionId, torn, fileIdentity: { device: fileIdentity.device, inode: fileIdentity.inode } }
+    : { compression, torn, fileIdentity };
+  const entries = [{ ...entry, evidence }];
   return `dsh-snapshot:${hashPlainValue({
-    dependencySet,
+    dependencySet: { ...dependencySet, id: dependencySetId(entries), entries },
     payload: descriptorPayload,
   })}`;
 }
@@ -205,6 +213,40 @@ async function readStableFile(filePath, signal) {
     throw busyError();
   } catch (error) {
     throwIfAborted(signal);
+    throw error;
+  }
+}
+
+// A v0 import folds stream records into messages, so a smaller Raw count
+// alone cannot establish loss. Check only the accepted physical bytes of
+// the retired JSONL (including compressed frames), without reopening it
+// as an active source or requiring its timestamps to match.
+async function retainedLegacyPrefixMatches(index, session, signal) {
+  if (parseSessionArtifactName(session.sourceFile)?.version !== 0) return false;
+  const evidence = materializationEvidenceForSession(index, session);
+  if (!evidence) return false;
+  const { target, acceptedSnapshot: { acceptedBytes, digest } } = evidence;
+  throwIfAborted(signal);
+  try {
+    const stat = await statRegularArtifact(target);
+    throwIfAborted(signal);
+    if (stat.size < acceptedBytes) return false;
+    const hash = createHash('sha256');
+    const stream = fs.createReadStream(target, {
+      flags: ARTIFACT_READ_FLAGS, start: 0, end: acceptedBytes - 1, signal: signal ?? undefined,
+    });
+    let length = 0;
+    for await (const chunk of stream) {
+      hash.update(chunk);
+      length += chunk.length;
+    }
+    throwIfAborted(signal);
+    return length === acceptedBytes && hash.digest('base64url') === digest;
+  } catch (error) {
+    throwIfAborted(signal);
+    if (['ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'EACCES', 'EPERM', 'SOURCE_ARTIFACT_UNREADABLE'].includes(error.code)) {
+      return false;
+    }
     throw error;
   }
 }
@@ -1135,6 +1177,7 @@ module.exports = {
   readPhysicalRecordText,
   readSessionHeader,
   readStableFile,
+  retainedLegacyPrefixMatches,
   safeIso,
   sameFileIdentity,
   scanZstdFrames,

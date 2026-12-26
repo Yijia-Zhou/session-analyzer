@@ -67,7 +67,9 @@ async function walIdentity(file) {
     if (error.layoutDigest) throw storage.storageError('DeepSeek SQLite: invalid WAL layout');
     throw error;
   });
-  if (!stat || stat.size === '0') return stat;
+  // No complete WAL header yet. Keep the file in the capture and revision
+  // checks, and let SQLite decide what is readable on the private copy.
+  if (!stat || Number(stat.size) < 32) return stat;
   const handle = await fs.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
   try {
     const header = Buffer.alloc(32);

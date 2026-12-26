@@ -169,3 +169,42 @@ test('History warns on reimported SQLite even when a different continuation rest
   assert.equal(opened.target.historyMayBeIncomplete, true);
   assert.match(opened.excerpt.text, /replacement continuation/);
 });
+
+test('History refs survive unrelated WAL writes, checkpoints and warnings but reject changed evidence', async t => {
+  const f = await fixture(t);
+  const header = f.session('local', 1);
+  f.insert(1, user(0, 'SQLite needle'));
+  const file = await f.legacy({ ...header, id: 'legacy' }, 'JSONL needle');
+  f.session('other', 2, { cwd: path.dirname(f.repoRoot) });
+  f.insert(2, user(0, 'another project'));
+  f.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+
+  const initial = await history(t, f);
+  const hits = await initial.execute('search', { query: 'needle', presentation: 'full' });
+  assert.equal(hits.items.length, 2);
+  const legacy = hits.items.find(hit => hit.sessionId === 'deepseek-harness:legacy').ref;
+  const local = hits.items.find(hit => hit.sessionId === 'deepseek-harness:local').ref;
+  const refs = [legacy, local];
+  f.insert(2, user(1, 'unrelated WAL write'));
+  const appended = await history(t, f);
+  assert.equal((await appended.execute('read', { refs })).items.length, 2);
+
+  f.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  await fs.writeFile(path.join(f.dir, sha('local') + '.json.unreadable-1'), '');
+  const checkpoint = await history(t, f);
+  const read = await checkpoint.execute('read', { refs, presentation: 'full' });
+  assert.equal(read.items.length, 2);
+  assert.equal(read.items[0].historyMayBeIncomplete, undefined);
+  assert.equal(read.items[1].historyMayBeIncomplete, true);
+  f.insert(1, user(1, 'new record'));
+  const changed = await history(t, f);
+  await assert.rejects(changed.execute('read', { refs: [local] }), { code: 'STALE_REFERENCE' });
+
+  f.db.close();
+  await fs.writeFile(f.file, 'damaged');
+  const damaged = await history(t, f);
+  assert.equal((await damaged.execute('read', { refs: [legacy] })).items[0].historyMayBeIncomplete, true);
+  await fs.appendFile(file, JSON.stringify(user(1, 'new record')) + '\n');
+  const changedFile = await history(t, f);
+  await assert.rejects(changedFile.execute('read', { refs: [legacy] }), { code: 'STALE_REFERENCE' });
+});

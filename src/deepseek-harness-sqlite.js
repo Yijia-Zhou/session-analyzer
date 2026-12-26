@@ -176,6 +176,17 @@ async function withCatalog(root, signal, onDiagnostic, consume) {
       } else if (markers.claimed.size) catalog.issue = invalid('routing records exist but the database is missing');
     } catch (error) {
       storage.throwIfAborted(signal);
+      // The very first probe descends into the source root, even in a
+      // JSONL-only home. Keep access failures operational during refresh.
+      if (!markers && sqliteFailureKind(error) === 'permission') {
+        try { await fs.access(root, fs.constants.R_OK | fs.constants.X_OK); }
+        catch (cause) {
+          if (sqliteFailureKind(cause) === 'permission') {
+            throw Object.assign(new Error('Cannot read the DeepSeek sessions root. Check access permissions.', { cause }),
+              { code: 'SOURCE_ROOT_UNREADABLE', statusCode: 403 });
+          }
+        }
+      }
       if (!error.layoutDigest) throw deepSeekSqliteError(error);
       catalog.routingDigest = error.layoutDigest;
       catalog.unverified = true;
@@ -341,10 +352,17 @@ async function readArchive(snapshot, row, header, locator, signal) {
   }
   const dir = snapshot.file + '.cold';
   const file = path.join(dir, locator.archive + '.jsonl.zst');
-  if (!(await fs.lstat(dir)).isDirectory() || (await statFile(file))?.size !== String(locator.bytes)) {
-    throw invalid('missing archive or length mismatch');
+  let bytes;
+  try {
+    if (!(await fs.lstat(dir)).isDirectory()) throw invalid('invalid archive directory');
+    const stat = await statFile(file);
+    if (!stat) return null;
+    if (stat.size !== String(locator.bytes)) throw invalid('cold archive length mismatch');
+    bytes = await fs.readFile(file, { signal });
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
   }
-  const bytes = await fs.readFile(file, { signal });
   if (bytes.length !== locator.bytes || hash(bytes) !== locator.sha256) throw invalid('cold archive checksum mismatch');
   const lines = decompress(bytes, 256 * 1024 * 1024).split('\n');
   if (lines.pop() !== '') throw invalid('incomplete cold archive');
@@ -370,9 +388,12 @@ function eventText(row, archived) {
   if (archived) {
     if (row.codec !== 254 || !(row.data instanceof Uint8Array) || row.data.length) throw invalid('invalid archived payload');
     const text = archived[row.seq + 1];
-    const { data, ...stored } = JSON.parse(text);
+    const parsed = JSON.parse(text);
+    const { data, ...stored } = parsed;
     if (data === undefined || !isDeepStrictEqual(stored, envelope)) throw invalid('archive event mismatch');
-    return text;
+    // rc.5 puts data before optional envelope fields in an archive. Rebuild
+    // the same row as the inline reader, only for lossless round trips.
+    return JSON.stringify(parsed) === text ? JSON.stringify({ ...envelope, data }) : text;
   }
   let data;
   if (row.codec === 0 && typeof row.data === 'string') data = row.data;
@@ -405,7 +426,21 @@ function segmentRanges(db, head, end) {
   }
 }
 
-async function readSession(snapshot, id, signal) {
+// DSH restores inline events and deletes their locator in one commit, then
+// unlinks the archive. Retry only that Session, never the rest of the catalog.
+async function readRestoredSession({ file, identity }, row, signal) {
+  storage.throwIfAborted(signal);
+  if (!await segmentDirectory(path.dirname(path.dirname(file)))) throw invalid('missing cold archive');
+  const lease = await openSnapshot(file, signal);
+  try {
+    const { snapshot } = lease;
+    if (snapshot.issue || snapshot.version !== 3 || snapshot.identity.device !== identity.device
+        || snapshot.identity.inode !== identity.inode) throw invalid('missing cold archive');
+    return await readSession(snapshot, row.session_id, signal, row);
+  } finally { await lease.release(); }
+}
+
+async function readSession(snapshot, id, signal, coldRow) {
   const { db, identity, version } = snapshot;
   const row = db.prepare(`SELECT n.session_id,n.header,n.inherited_count,n.head_segment_id,h.base_seq,h.segment_uuid,
     COALESCE((SELECT max(seq)+1 FROM events WHERE segment_id=n.head_segment_id), h.base_seq) AS event_count
@@ -413,12 +448,22 @@ async function readSession(snapshot, id, signal) {
   if (!row) throw invalid('missing Session or head Segment');
   const header = checkedHeader(row);
   const locator = version === 3 && db.prepare('SELECT * FROM cold_segments WHERE segment_id=?').get(row.head_segment_id);
+  // A different Session must not inherit the original project selection.
+  // A locator still present after the retry means the archive really is missing.
+  if (coldRow && (locator || row.header !== coldRow.header || row.inherited_count !== coldRow.inherited_count
+      || row.head_segment_id !== coldRow.head_segment_id || row.segment_uuid !== coldRow.segment_uuid
+      || row.base_seq !== coldRow.base_seq || row.event_count < coldRow.event_count)) {
+    throw invalid('missing cold archive or changed Session');
+  }
   const archived = locator && await readArchive(snapshot, row, header, locator, signal);
+  if (locator && !archived) return readRestoredSession(snapshot, row, signal);
   const ranges = segmentRanges(db, row.head_segment_id, row.event_count);
   const events = db.prepare(`SELECT event_no,seq,type,time,surface_op,source_seqs,ignorable,codec,data
     FROM events WHERE segment_id=? AND seq>=? AND seq<? ORDER BY seq`);
   const recordTexts = [row.header];
-  const digest = createHash('sha256').update(JSON.stringify([row, ranges, locator]));
+  // The archive locator and codec can change without changing the event.
+  // Keep the actual header, segment lineage, event identities and contents.
+  const digest = createHash('sha256').update(JSON.stringify([row, ranges]));
   let committedBytes = Buffer.byteLength(row.header);
   for (const { id, start, end } of ranges) {
     for (const event of events.iterate(id, start, end)) {
@@ -426,7 +471,7 @@ async function readSession(snapshot, id, signal) {
       storage.throwIfAborted(signal);
       if (event.seq !== recordTexts.length - 1) throw invalid('non-contiguous Session history');
       const text = eventText(event, archived);
-      digest.update(JSON.stringify([event.event_no, event.codec])).update(text);
+      digest.update(JSON.stringify(event.event_no)).update(text);
       committedBytes += Buffer.byteLength(text);
       recordTexts.push(text);
     }

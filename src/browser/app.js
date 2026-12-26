@@ -1160,6 +1160,7 @@ function clearSourceError() {
 // Discovery diagnostics, failed index jobs and read requests carry the same
 // machine codes. Keep recovery guidance consistent across those surfaces.
 const sourceFailureKeys = {
+  SOURCE_ROOT_UNREADABLE: 'sourceRootUnreadable',
   DEEPSEEK_STORAGE_INVALID: 'sourceStorageInvalid',
   DEEPSEEK_FORMAT_VERSION_UNSUPPORTED: 'sourceFormatUnsupported',
   DEEPSEEK_SCHEMA_UNSUPPORTED: 'deepseekSchemaUnsupported',
@@ -1203,7 +1204,6 @@ function renderSourceDiagnostics() {
     ...sourceFailureKeys,
     SOURCE_ROOT_NOT_FOUND: 'sourceRootNotFound',
     SOURCE_ROOT_NOT_DIRECTORY: 'sourceRootNotDirectory',
-    SOURCE_ROOT_UNREADABLE: 'sourceRootUnreadable',
     CODEX_CURRENT_ROLLOUT_UNAVAILABLE: 'codexRolloutDatabaseUnavailable',
     CODEX_HISTORY_HEAD_INFERRED: 'codexRolloutInferred',
     CODEX_CURRENT_ROLLOUT_INVALID: 'codexRolloutPointerInvalid',
@@ -1973,6 +1973,34 @@ function handleProjectRefreshPollError(error, jobId, requestId) {
   return false;
 }
 
+function renderRetainedHistoryWarnings() {
+  renderSessions();
+  if (state.searchScope === 'session') {
+    renderSessionHistoryNotice(state.sessions.find(item => item.id === state.selectedSessionId));
+  }
+}
+
+// A moved route can affect just one retained Session, including one in a
+// previous search. Merge warnings without restarting searches or session reads.
+async function syncRetainedHistoryWarnings(job, requestId) {
+  if (job.retainedIndexRevision !== state.indexRevision) return;
+  const ids = state.incompleteHistoryIds;
+  let data;
+  try {
+    data = await api('/api/sessions');
+  } catch {
+    // A failed warning lookup must not displace the original failure or its confirmation.
+    return;
+  }
+  if (requestId !== state.projectRefreshRequestId || ids !== state.incompleteHistoryIds
+      || data.indexRevision !== job.retainedIndexRevision) return;
+  const previousSize = ids.size;
+  for (const session of data.sessions) {
+    if (session.historyMayBeIncomplete) ids.add(session.id);
+  }
+  if (ids.size !== previousSize) renderRetainedHistoryWarnings();
+}
+
 async function pollProjectRefreshJob(jobId, requestId) {
   clearProjectRefreshPollTimer();
   const data = await api(`/api/project/status?jobId=${encodeURIComponent(jobId)}`);
@@ -1994,11 +2022,13 @@ async function pollProjectRefreshJob(jobId, requestId) {
     const incomplete = job.historyMayBeIncomplete === true;
     if (state.refreshHistoryMayBeIncomplete !== incomplete) {
       state.refreshHistoryMayBeIncomplete = incomplete;
-      renderSessions();
-      renderSessionHistoryNotice(state.sessions.find(item => item.id === state.selectedSessionId));
+      renderRetainedHistoryWarnings();
     }
     if (job.status === 'cancelled') throw new Error(t('indexingCancelled'));
-    if (state.sourceKind === 'deepseek-harness') refreshStaleSessionReads();
+    if (state.sourceKind === 'deepseek-harness') {
+      syncRetainedHistoryWarnings(job, requestId);
+      refreshStaleSessionReads();
+    }
     throw Object.assign(new Error(projectFailureMessage(job)), { dataMayBeStale: job.dataMayBeStale, refreshJob: job });
   }
   scheduleProjectRefreshPoll(jobId, requestId);
@@ -4191,8 +4221,11 @@ function isDeepSeekStaleRead(error) {
 
 function staleRecoveryKey(error) {
   switch (error.reason) {
-    case 'sqlite_pending': return 'deepseekSessionPending';
-    case 'sqlite_shorter': return 'deepseekSessionShorter';
+    case 'sqlite_pending':
+    case 'sqlite_shorter':
+      // Another tab may have attempted the refresh. Offer a local reindex first.
+      if (!el.projectRefreshStatus?.querySelector('#confirmSqliteLossBtn:enabled')) return 'indexedSourceStaleRecovery';
+      return error.reason === 'sqlite_pending' ? 'deepseekSessionPending' : 'deepseekSessionShorter';
     case 'sqlite_missing': return 'deepseekSessionMissing';
     case 'sqlite_missing_import': return 'deepseekSessionMissingImport';
     default: return 'indexedSourceStaleRecovery';

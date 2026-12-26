@@ -2,6 +2,7 @@
 'use strict';
 
 const http = require('node:http');
+const { randomUUID } = require('node:crypto');
 const { createSourceDiagnostics } = require('./src/source-diagnostics');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -903,7 +904,8 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
   repoRoot = projectPath.path;
   cancelProjectJob(state.activeProjectJob);
 
-  const id = String(state.nextProjectJobId++);
+  // A retained tab can submit a loss confirmation after a server restart.
+  const id = randomUUID();
   const controller = new AbortController();
   const resolvedLocale = i18n.resolveLocale(locale);
   const startedAtMs = Date.now();
@@ -1130,7 +1132,6 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
     sessionPrewarmPolicy: options.sessionPrewarm === false || options.historyViewer
       ? null
       : { ...(options.sessionPrewarm || {}) },
-    nextProjectJobId: 1,
     activeProjectJob: null,
     projectCache: null,
     settledProjectScan: null,

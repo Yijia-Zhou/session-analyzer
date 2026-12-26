@@ -1687,6 +1687,75 @@ test('browser marks only the affected DeepSeek JSONL history in the list, search
   assert.match(await diagnostics.textContent(), /部分会话可能缺少.*SQLite.*消息/);
 });
 
+test('browser syncs moved DeepSeek markers on a blocked refresh without replacing the current reading or search', async t => {
+  const f = await deepSeekSqliteFixture(t);
+  const header = f.session('native', 1);
+  f.insert(1, sqliteUserMessage(0, 'shared phrase in SQLite'));
+  f.insert(1, sqliteUserMessage(1, 'missing continuation'));
+  await f.legacy({ ...header, id: 'legacy' }, 'shared phrase in JSONL');
+  await f.legacy({ ...header, id: 'other' }, 'shared phrase in independent JSONL');
+  const index = await requireSourceAdapter('deepseek-harness').buildIndex(f);
+  const { page, requestedPaths } = await openApp(t, index, {
+    locale: 'en', skipProjectReindex: true, beforeGoto: installWave1bM2SourceBundle,
+  });
+  const moved = id => fsp.writeFile(path.join(f.dir, sha(id) + '.json.unreadable-2026-12-26T01-00-00-000Z'), '{}');
+  const refresh = page.locator('#projectRefreshBtn');
+  const confirm = page.locator('#confirmSqliteLossBtn');
+  const badge = page.getByText('History may be incomplete', { exact: true });
+  const legacy = page.locator('[data-session-id="deepseek-harness:legacy"]');
+  await legacy.click();
+  await page.locator('#timeline').getByText('shared phrase in JSONL').first().waitFor();
+  const timelineReads = () => requestedPaths.filter(p => p.endsWith('/timeline')).length;
+  const before = timelineReads();
+  await moved('legacy');
+  f.db.exec('DELETE FROM events WHERE seq=1');
+  await refresh.click();
+  await confirm.waitFor();
+  await legacy.locator(badge).waitFor();
+  assert.equal(await badge.count(), 1);
+  assert.equal(await legacy.getAttribute('aria-current'), 'true');
+  assert.match(await page.locator('#sessionHeader [data-incomplete-history]').textContent(), /JSONL/);
+  assert.equal(timelineReads(), before);
+
+  await switchToProjectScope(page);
+  await fillSearch(page, 'shared phrase');
+  await waitForProjectCards(page, 3);
+  assert.equal(await badge.count(), 1);
+  await moved('native');
+  await refresh.click();
+  await page.locator('[data-project-result-session-id="deepseek-harness:native"]').locator(badge).waitFor();
+  assert.equal(await badge.count(), 2);
+  assert.equal(await page.locator('#searchInput').inputValue(), 'shared phrase');
+  assert.ok(await confirm.isEnabled());
+});
+
+test('browser points another DeepSeek tab to a local reindex when only the first tab offers confirmation', async t => {
+  const f = await deepSeekSqliteFixture(t);
+  f.session('shorter', 1, { createdAt: 100 });
+  f.insert(1, { ...sqliteUserMessage(0, 'shorter history'), time: 100 });
+  f.insert(1, { ...sqliteUserMessage(1, 'removed message'), time: 101 });
+  f.session('latest', 2);
+  f.insert(2, sqliteUserMessage(0, 'current reading'));
+  const index = await requireSourceAdapter('deepseek-harness').buildIndex(f);
+  const { page, baseUrl } = await openApp(t, index, {
+    locale: 'en', skipProjectReindex: true, beforeGoto: installWave1bM2SourceBundle, serverOptions: { sessionPrewarm: false },
+  });
+  const other = await page.context().newPage();
+  await installWave1bM2SourceBundle(other);
+  await other.goto(baseUrl);
+  await other.locator('#timeline').getByText('current reading').first().waitFor();
+  f.db.exec('DELETE FROM events WHERE seq=1');
+  await page.locator('#projectRefreshBtn').click();
+  await page.locator('#confirmSqliteLossBtn').waitFor();
+  await other.locator('[data-session-id="deepseek-harness:shorter"]').click();
+  const stale = other.locator('#sessionHeader [data-source-stale]');
+  assert.match(await stale.textContent(), /Reindex the current project/);
+  assert.equal(await other.locator('#confirmSqliteLossBtn').count(), 0);
+  await other.locator('#projectRefreshBtn').click();
+  await other.locator('#confirmSqliteLossBtn').waitFor();
+  await stale.filter({ hasText: 'Reindex anyway' }).waitFor();
+});
+
 test('browser warns only on retained DeepSeek JSONL after an unsupported SQLite upgrade until a successful refresh', async t => {
   const f = await deepSeekSqliteFixture(t);
   const header = f.session('native', 1);
@@ -1835,6 +1904,9 @@ test('browser allows an explicit one-time DeepSeek reindex after a shortened SQL
   f.db.exec('DELETE FROM events WHERE seq=1');
   await ordinary.click();
   await confirmation.waitFor();
+  await notice.waitFor();
+  assert.match(await notice.textContent(), /SQLite session may be missing messages/);
+  assert.equal(await page.getByText('History may be incomplete', { exact: true }).count(), 1);
   assert.match(await failure.textContent(), /1 session may disappear or show fewer messages/);
   assert.equal(posts[0].confirmSqliteLossJobId, undefined);
   const { refreshFailure } = await page.evaluate(() => fetch('/api/state').then(response => response.json()));

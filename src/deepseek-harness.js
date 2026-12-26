@@ -3776,7 +3776,10 @@ async function reconstructSessionArtifact(
     if (header.version !== 4 || event.surfaceOp !== 'append' || call.eventSeq < childOwnedStartSeq
         || (logical.kind !== 'patch' && !shortHandoff)
         || !storage.uniqueFormat4ToolResult(call.eventSeq, call, event, nativeOperationsByCall.get(call.callId))) continue;
-    if (logical.kind === 'patch' && event.data.message.isError === false) {
+    // Older direct results can omit isError. A recorded stop is still
+    // evidence of interruption, but success requires an explicit false.
+    if (logical.kind === 'patch' && (event.data.message.isError === false
+        || (event.data.message.isError === undefined && event.data.meta?.stopped === true))) {
       applyPatchResultMetadata(logical, event.data.meta);
     } else if (shortHandoff && logical.status === 'success') {
       logical.status = 'incomplete';
@@ -4121,7 +4124,7 @@ async function collectSessionHeaders(root, signal, onDiagnostic, catalog, previo
   return { records, fileCount: fileCount + catalog.sessions.length, skipped };
 }
 
-function collectSqliteLosses(previous, index, catalog) {
+async function collectSqliteLosses(previous, index, catalog, signal) {
   // A route or SQL claim can hide a previously readable JSONL even when
   // the import itself failed to parse. Do not count ordinary JSONL deletions.
   const losses = new Map();
@@ -4129,7 +4132,9 @@ function collectSqliteLosses(previous, index, catalog) {
     const next = index.sessionsById.get(old.id);
     const wasSqlite = old.sourceFile === sqlite.SOURCE_FILE;
     if (next?.sourceFile === sqlite.SOURCE_FILE) {
-      if (next.rawEventCount < old.rawEventCount) losses.set(old.id, { kind: 'sqlite', count: next.rawEventCount });
+      if (next.rawEventCount >= old.rawEventCount) continue;
+      if (!wasSqlite && await storage.retainedLegacyPrefixMatches(previous, old, signal)) continue;
+      losses.set(old.id, { kind: 'sqlite', count: next.rawEventCount });
     } else if (!next && (wasSqlite || catalog.owns(old.sourceSessionId))) {
       losses.set(old.id, { kind: wasSqlite ? 'missing' : 'missing_import', count: 0 });
     } else {
@@ -4160,8 +4165,13 @@ async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, on
     const index = await indexSessionHeaders(headers, {
       resolvedRepo, sessionsRoot, startedAt, diagnostics, signal, onProgress, context, sqliteCatalog: catalog,
     });
-    const losses = previous && collectSqliteLosses(previous, index, catalog);
-    return { index, issue: catalog.issue, unverified: catalog.unverified, losses };
+    try {
+      const losses = previous && await collectSqliteLosses(previous, index, catalog, signal);
+      return { index, issue: catalog.issue, unverified: catalog.unverified, losses };
+    } catch (error) {
+      disposeProjectQueryStore(index.projectQueryStore);
+      throw error;
+    }
   });
   if (!previous) return index;
 
