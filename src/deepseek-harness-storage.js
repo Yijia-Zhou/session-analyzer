@@ -589,6 +589,8 @@ async function isSelectedGeneration(filePath, signal, candidate) {
         sessionsRoot: candidate.sessionsRoot,
         sessionId: candidate.header.id,
         routingDigest: candidate.routingDigest,
+        historyMayBeIncomplete: candidate.historyMayBeIncomplete,
+        pendingClaims: candidate.pendingClaims,
       }, signal);
     }
     siblings = await fsp.readdir(path.dirname(filePath), { withFileTypes: true });
@@ -1008,6 +1010,26 @@ function dependencyEvidenceForSession(index, session) {
   return null;
 }
 
+// Only the exact dependencies of a retained, visibly stale project may
+// tolerate newly unreadable ownership evidence. Never relax file identity,
+// committed bytes, generation selection or a positive SQLite claim.
+const retained = new WeakSet();
+function retainJsonlReads(index) {
+  for (const dependency of index.materializationDependencies.values()) {
+    if (dependency.entries[0].evidence.compression !== 'per-row') retained.add(dependency);
+  }
+}
+
+function acceptedEvidence(sessionsRoot, sessionId, dependencySet) {
+  const entry = dependencySet.entries[0];
+  return {
+    sessionsRoot, sessionId, routingDigest: entry.evidence.routingDigest,
+    historyMayBeIncomplete: entry.evidence.historyMayBeIncomplete,
+    retained: retained.has(dependencySet),
+    acceptedBytes: entry.acceptedBytes, digest: entry.digest, fileIdentity: entry.evidence.fileIdentity,
+  };
+}
+
 // Resolve the one accepted-source snapshot that owns a Detail or Raw read.
 // Callers feed the returned acceptedSnapshot back through
 // readCommittedArtifactPrefix/readPhysicalRecordText; they never read the
@@ -1031,16 +1053,13 @@ function materializationEvidenceForSession(index, session) {
     target,
     sourceFile: payload.sourceFile,
     compression: payload.compression,
-    acceptedSnapshot: {
-      sessionsRoot, sessionId: session.sourceSessionId, routingDigest: entry.evidence.routingDigest,
-      acceptedBytes: entry.acceptedBytes,
-      digest: entry.digest,
-      fileIdentity: entry.evidence.fileIdentity,
-    },
+    acceptedSnapshot: acceptedEvidence(sessionsRoot, session.sourceSessionId, dependencySet),
   };
 }
 
 module.exports = {
+  acceptedEvidence,
+  retainJsonlReads,
   DEEPSEEK_FORMAT_VERSION,
   DEEPSEEK_SUPPORTED_FORMAT_VERSIONS,
   DEEPSEEK_SOURCE_KIND,

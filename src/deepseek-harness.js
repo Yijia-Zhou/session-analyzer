@@ -3183,6 +3183,9 @@ async function reconstructSessionArtifact(
     throw storage.storageError('DeepSeek artifact changed after project selection. Reindex to retry.', 'DEEPSEEK_SOURCE_BUSY');
   }
   const session = makeEmptySession(filePath, relFile, header, prefix.committedBytes);
+  if (candidate?.historyMayBeIncomplete || options.acceptedSnapshot?.historyMayBeIncomplete) {
+    session.historyMayBeIncomplete = true;
+  }
   if (header.version === 4) {
     let inheritedBoundary = null;
     for (let ordinal = 1; ordinal < prefix.recordTexts.length; ordinal += 1) {
@@ -4005,6 +4008,7 @@ function emptyLegacyRawOwners() {
 
 function projectCarriedSession(session, summary) {
   const projected = {
+    ...(session.historyMayBeIncomplete ? { historyMayBeIncomplete: true } : {}),
     id: String(session.id || ''),
     sourceKind: SOURCE_KIND,
     sourceSessionId: String(session.sourceSessionId || ''),
@@ -4084,7 +4088,13 @@ async function collectSessionHeaders(root, signal, onDiagnostic, catalog) {
       const header = await storage.readSessionHeader(filePath, storage.compressionForArtifact(filePath), signal,
         { skipSession: catalog.owns });
       if (!header) { skipped++; continue; }
+      const historyMayBeIncomplete = catalog.incomplete(header.id);
+      if (historyMayBeIncomplete) {
+        onDiagnostic?.({ code: 'DEEPSEEK_HISTORY_INCOMPLETE', path: filePath,
+          message: 'This JSONL history may lack later records stored in SQLite.' });
+      }
       records.push({
+        historyMayBeIncomplete, pendingClaims: catalog.pendingClaims,
         filePath, relFile, header, bytes: Number(stat.size), mtime: stat.mtime,
         identity: storage.fileIdentity(stat), sessionsRoot: root, routingDigest: catalog.routingDigest,
       });
@@ -4098,7 +4108,8 @@ async function collectSessionHeaders(root, signal, onDiagnostic, catalog) {
 
 async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, onDiagnostic, ...options }) {
   const context = createProjectPathContext({ ...options, sourceKind: SOURCE_KIND, sourceHome });
-  const resolvedRepo = projectSelection(repoRoot, undefined, options.projectPathSemantics).path;
+  const selectedProject = projectSelection(repoRoot, undefined, options.projectPathSemantics);
+  const resolvedRepo = selectedProject.path;
   const sessionsRoot = path.resolve(sourceHome);
   const startedAt = Date.now();
   throwIfAborted(signal);
@@ -4106,12 +4117,31 @@ async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, on
   const addDiagnostic = diagnostics.add;
   diagnostics.add = (value) => { addDiagnostic(value); onDiagnostic?.(value); };
   return sqlite.withCatalog(sessionsRoot, signal, diagnostics.add, async catalog => {
+    // The server supplies a previous index only for the same project and
+    // source. A partial scan is useful on first open, never as its replacement.
+    const previous = options.previousIndex;
+    const refresh = previous?.sourceKind === SOURCE_KIND && previous.sessionsRoot === sessionsRoot
+      && projectSelection(previous.repoRoot).key === selectedProject.key;
+    function preserveIndex(issue) {
+      if (!refresh || !issue) return;
+      if (catalog.unverified) storage.retainJsonlReads(previous);
+      throw Object.assign(new Error(issue.message, { cause: issue }), {
+        code: issue.code, historyMayBeIncomplete: Boolean(catalog.unverified),
+      });
+    }
+    preserveIndex(catalog.issue);
+    if (refresh && previous.sessions.some(session => session.sourceFile === sqlite.SOURCE_FILE
+        && !catalog.owns(session.sourceSessionId) && catalog.incomplete(session.sourceSessionId))) {
+      preserveIndex(storage.storageError('DeepSeek moved the indexed SQLite history aside. A JSONL copy may be incomplete.',
+        'DEEPSEEK_HISTORY_INCOMPLETE'));
+    }
     const headers = await collectSessionHeaders(sessionsRoot, signal, diagnostics.add, catalog);
-    return indexSessionHeaders(headers, { resolvedRepo, sessionsRoot, startedAt, diagnostics, signal, onProgress, context });
+    return indexSessionHeaders(headers, { resolvedRepo, sessionsRoot, startedAt, diagnostics, signal, onProgress, context,
+      preserveIndex });
   });
 }
 
-async function indexSessionHeaders({ records, fileCount, skipped }, { resolvedRepo, sessionsRoot, startedAt, diagnostics, signal, onProgress, context }) {
+async function indexSessionHeaders({ records, fileCount, skipped }, { resolvedRepo, sessionsRoot, startedAt, diagnostics, signal, onProgress, context, preserveIndex }) {
   const candidates = [];
   let skippedFileCount = skipped;
   let unknownFileCount = 0;
@@ -4163,6 +4193,7 @@ async function indexSessionHeaders({ records, fileCount, skipped }, { resolvedRe
         },
       );
     } catch (error) {
+      if (candidate.snapshot && error.databaseDamage) preserveIndex(error);
       reportArtifactFailure(error, candidate.filePath, diagnostics.add, signal);
       skippedFileCount += 1;
       continue;
@@ -4202,6 +4233,7 @@ async function indexSessionHeaders({ records, fileCount, skipped }, { resolvedRe
           compression,
           ...(candidate.snapshot ? { sessionId: session.sourceSessionId } : {}),
           ...(candidate.routingDigest ? { routingDigest: candidate.routingDigest } : {}),
+          ...(session.historyMayBeIncomplete ? { historyMayBeIncomplete: true } : {}),
           torn: session._torn === true,
           fileIdentity: session._sourceIdentity,
         },
@@ -4280,12 +4312,7 @@ async function materializeDeepSeekSession({
   const session = await parseSessionArtifact(target, sourceFile, materializationContext.repoRoot, signal, {
     projectPathContext: materializationContext.projectPathContext,
     compression: payload.compression,
-    acceptedSnapshot: {
-      sessionsRoot, sessionId: indexedSession.sourceSessionId, routingDigest: entry.evidence.routingDigest,
-      acceptedBytes: entry.acceptedBytes,
-      digest: entry.digest,
-      fileIdentity: entry.evidence.fileIdentity,
-    },
+    acceptedSnapshot: storage.acceptedEvidence(sessionsRoot, indexedSession.sourceSessionId, dependencySet),
   });
   if (session.id !== indexedSession.id
       || session.sourceSessionId !== indexedSession.sourceSessionId
@@ -4370,6 +4397,12 @@ function validateDeepSeekMaterializationDescriptor({
     }
   } else if (/^[a-f0-9]{64}$/.test(entry.evidence.routingDigest)) {
     evidenceFields.push('routingDigest');
+  }
+  if (indexedSession.historyMayBeIncomplete) {
+    if (compression === 'per-row' || entry.evidence.historyMayBeIncomplete !== true) {
+      throw new Error('DeepSeek JSONL history warning does not match the indexed evidence');
+    }
+    evidenceFields.push('historyMayBeIncomplete');
   }
   requireExactKeys(entry.evidence, evidenceFields, 'DeepSeek transcript dependency evidence');
   requireExactKeys(entry.evidence.fileIdentity, ['device', 'inode', 'size', 'mtimeNs', 'ctimeNs'], 'DeepSeek file identity');

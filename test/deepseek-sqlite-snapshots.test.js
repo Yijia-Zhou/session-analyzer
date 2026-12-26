@@ -228,3 +228,95 @@ test('DSH detects commits within recycled WAL space even if timestamps are defer
   await assert.rejects(materializeSessionForIndex(old, old.sessions[0]), { code: 'INDEXED_SOURCE_STALE' });
   assert.equal((await buildDeepSeekIndex(f)).sessions[0].counts.userMessages, 3);
 });
+
+test('DSH caches a damaged database revision across JSONL discovery, index, Detail and Raw', async t => {
+  const f = await project(t);
+  for (let i = 0; i < 10; i++) await f.legacy({ ...f.header, id: 'independent-' + i });
+  f.db.close();
+  const bytes = await fs.readFile(f.file);
+  const pageType = bytes[100];
+  bytes[100] = 0;
+  await fs.writeFile(f.file, bytes);
+  const copies = observeCopies(t, f);
+  await discoverDeepSeekProjects(f);
+  const index = await buildDeepSeekIndex(f);
+  assert.equal(index.sessions.length, 10);
+  for (const entry of index.sessions) {
+    const s = await materializeSessionForIndex(index, entry);
+    assert.equal(s.historyMayBeIncomplete, true);
+    const event = s.logicalEvents[0];
+    assert.ok(await buildEventDetailForSession(index, s, event.id, event.layer));
+    assert.ok(await readDeepSeekRawRecord(index, s, s.rawEvents[1]));
+  }
+  assert.equal(copies.main, 1);
+  // A working replacement can now prove this JSONL is a retained copy.
+  await f.legacy(f.header);
+  const damaged = await buildDeepSeekIndex(f);
+  bytes[100] = pageType;
+  await fs.writeFile(f.file, bytes);
+  await assert.rejects(materializeSessionForIndex(damaged, damaged.sessionsById.get('deepseek-harness:target')),
+    { code: 'INDEXED_SOURCE_STALE' });
+  const healthy = await buildDeepSeekIndex(f);
+  assert.equal(healthy.sessionsById.get('deepseek-harness:target').title, 'current');
+  assert.ok(healthy.sessions.every(s => !s.historyMayBeIncomplete));
+  assert.equal(copies.main, 2);
+});
+
+for (const checkpoint of [false, true]) {
+  test(`DSH batches unsupported schema ownership checks during repeated ${checkpoint ? 'checkpoints' : 'WAL appends'}`, async t => {
+    const f = await project(t);
+    f.db.exec('PRAGMA user_version=4');
+    await f.legacy(f.header);
+    for (let i = 0; i < 12; i++) await f.legacy({ ...f.header, id: 'independent-' + i });
+    const copies = observeCopies(t, f);
+    let commits = 0;
+    const index = await buildDeepSeekIndex({ ...f, onProgress({ phase }) {
+      if (phase !== 'parsing') return;
+      f.append();
+      if (checkpoint) f.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      commits++;
+    } });
+    assert.equal(commits, 12);
+    assert.equal(index.sessions.length, 12);
+    assert.ok(index.sessions.every(s => s.historyMayBeIncomplete));
+    assert.equal(copies.main, checkpoint ? 2 : 1);
+    assert.ok(copies.wal <= 2);
+    for (const entry of index.sessions) {
+      if (!checkpoint) f.append();
+      const s = await materializeSessionForIndex(index, entry);
+      assert.ok(await readDeepSeekRawRecord(index, s, s.rawEvents[1]));
+    }
+    assert.equal(copies.main, checkpoint ? 2 : 1);
+    f.session('independent-1', 3);
+    await assert.rejects(materializeSessionForIndex(index, index.sessionsById.get('deepseek-harness:independent-1')),
+      { code: 'INDEXED_SOURCE_STALE' });
+    await assert.rejects(buildDeepSeekIndex({ ...f, onProgress({ phase, sessionId }) {
+      if (phase === 'parsing' && sessionId === 'independent-2') f.session(sessionId, 4);
+    } }), { code: 'DEEPSEEK_SOURCE_BUSY' });
+  });
+}
+
+test('DSH cancelling a Raw read after acquisition returns the verified snapshot to the idle pool', async t => {
+  const f = await project(t);
+  for (let seq = 1; seq < 300; seq++) f.insert(1, user(seq, 'long session'));
+  const copies = observeCopies(t, f);
+  const index = await buildDeepSeekIndex(f);
+  const s = await materializeSessionForIndex(index, index.sessions[0]);
+  const { StatementSync } = require('node:sqlite');
+  const iterate = StatementSync.prototype.iterate;
+  let cancel;
+  // Cancel only after the event query has started, while this is the sole reader.
+  t.mock.method(StatementSync.prototype, 'iterate', function* (...args) {
+    for (const row of iterate.call(this, ...args)) {
+      if (row.seq === 16) cancel?.abort();
+      yield row;
+    }
+  });
+  for (let i = 0; i < 10; i++) {
+    cancel = new AbortController();
+    await assert.rejects(readDeepSeekRawRecord(index, s, s.rawEvents[1], { signal: cancel.signal }), { name: 'AbortError' });
+  }
+  cancel = null;
+  assert.deepEqual(JSON.parse((await readDeepSeekRawRecord(index, s, s.rawEvents[1])).raw), user(0, 'current'));
+  assert.deepEqual(copies, { main: 1, wal: 1 });
+});

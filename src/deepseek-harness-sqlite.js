@@ -10,7 +10,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { setImmediate: yieldImmediate } = require('node:timers/promises');
 const { zstdDecompressSync } = require('node:zlib');
 const storage = require('./deepseek-harness-storage');
-const { deepSeekSqliteError } = require('./sqlite-errors');
+const { deepSeekSqliteError, sqliteFailureKind } = require('./sqlite-errors');
 const { invalidLayout, statFile, databaseRevision, openSnapshot } = require('./deepseek-sqlite-snapshots');
 
 const SOURCE_FILE = '.segments/sessions.sqlite';
@@ -45,12 +45,92 @@ async function segmentDirectory(root) {
   }
 }
 
-// Route files are identity claims, never paths to follow. Even a damaged
-// imported Session must not resurrect its older JSONL copy.
+// Restrict degraded reads to actual database or schema failures. In particular,
+// the generic STORAGE_INVALID mapping is not evidence of permanent damage.
+function isCatalogDamage(error) {
+  const kind = sqliteFailureKind(error);
+  return kind === 'corrupt' || kind === 'notDatabase'
+    || (error.code === 'ERR_SQLITE_ERROR' && error.errcode === 1);
+}
+
+function catalogError(error) {
+  if (isCatalogDamage(error)) return deepSeekSqliteError(error);
+  throw deepSeekSqliteError(error);
+}
+
+// Read ownership independently of headers and events. A broken event page
+// must not hide the claims or readable histories of other Sessions. Unknown
+// schemas can supply positive claims, never proof that an ID is absent.
+function ownership(snapshot, signal) {
+  if (snapshot.routing) return snapshot.routing;
+  const { db } = snapshot;
+  const ids = new Set();
+  let issue = snapshot.issue;
+  if (db) {
+    try {
+      // Never run a view supplied by an unfamiliar schema as an ID probe.
+      const table = db.prepare("PRAGMA main.table_list('sessions')").get();
+      if (table?.type !== 'table') issue ||= invalid('missing Sessions table');
+      else {
+        const select = db.prepare('SELECT session_id FROM main.sessions ORDER BY session_id');
+        select.setReadBigInts(true);
+        for (const row of select.iterate()) {
+          storage.throwIfAborted(signal);
+          if (typeof row.session_id === 'string') ids.add(row.session_id);
+          else issue ||= invalid('invalid session ID');
+        }
+      }
+    } catch (error) {
+      storage.throwIfAborted(signal);
+      const failure = catalogError(error);
+      issue ||= failure;
+    }
+  }
+  return snapshot.routing = { ids, issue };
+}
+
+function collectSqliteSessions(catalog, snapshot, ids, signal, report) {
+  const { db, file } = snapshot;
+  // Point lookups isolate a failed statement to its Session. An iterator
+  // joining every header to events would terminate at the first bad page.
+  let select;
+  try {
+    select = db.prepare(`SELECT session_id, header, inherited_count,
+      (SELECT time FROM events WHERE segment_id=n.head_segment_id ORDER BY seq DESC LIMIT 1) AS last_time
+      FROM sessions n WHERE session_id=?`);
+    select.setReadBigInts(true);
+  } catch (error) {
+    return catalogError(error);
+  }
+  let issue;
+  for (const id of ids) {
+    storage.throwIfAborted(signal);
+    let row;
+    try { row = select.get(id); }
+    catch (error) {
+      const failure = catalogError(error);
+      issue ||= failure;
+      continue;
+    }
+    try {
+      if (!row) throw invalid('missing Session header');
+      const header = checkedHeader({ ...row, inherited_count: Number(row.inherited_count) });
+      const mtime = row.last_time === null ? header.createdAt : Number(row.last_time);
+      catalog.sessions.push({ header, filePath: file, relFile: SOURCE_FILE, snapshot, mtime, bytes: 0 });
+    } catch (error) { report(error); }
+  }
+  return issue;
+}
+
 async function withCatalog(root, signal, onDiagnostic, consume) {
   const file = path.join(root, SOURCE_FILE);
   const claimed = new Set();
-  const catalog = { sessions: [], owns: id => claimed.size > 0 && claimed.has(route(id)) };
+  const moved = new Set();
+  const catalog = {
+    sessions: [],
+    owns: id => claimed.size > 0 && claimed.has(route(id)),
+    incomplete: id => catalog.unverified || (moved.size > 0 && moved.has(route(id))),
+  };
   const report = error => {
     storage.throwIfAborted(signal);
     onDiagnostic?.({ code: error.code?.startsWith('DEEPSEEK_') ? error.code : 'DEEPSEEK_STORAGE_INVALID',
@@ -60,87 +140,112 @@ async function withCatalog(root, signal, onDiagnostic, consume) {
   try {
     try {
       const dir = await segmentDirectory(root);
-      if (dir) {
-        const names = await fs.readdir(dir);
-        for (const name of names) if (/^[a-f0-9]{64}\.json$/.test(name)) claimed.add(name);
-        if (names.includes('sessions.sqlite')) {
-          lease = await openSnapshot(file, signal);
-          const { snapshot } = lease;
-          const rows = snapshot.db.prepare(`SELECT session_id, header, inherited_count,
-            (SELECT time FROM events WHERE segment_id=n.head_segment_id ORDER BY seq DESC LIMIT 1) AS last_time
-            FROM sessions n ORDER BY session_id`);
-          // Invalid headers still claim their IDs. Only a complete iteration
-          // proves a negative lookup, even if the file revision is known.
-          rows.setReadBigInts(true);
-          const ids = new Set();
-          for (const row of rows.iterate()) {
-            storage.throwIfAborted(signal);
-            if (typeof row.session_id !== 'string') { report(invalid('invalid session ID')); continue; }
-            ids.add(row.session_id);
-            claimed.add(route(row.session_id));
-            try {
-              const header = checkedHeader({ ...row, inherited_count: Number(row.inherited_count) });
-              const mtime = row.last_time === null ? header.createdAt : Number(row.last_time);
-              catalog.sessions.push({ header, filePath: file, relFile: SOURCE_FILE, snapshot, mtime, bytes: 0 });
-            } catch (error) { report(error); }
-          }
-          snapshot.ids = ids;
-          catalog.routingDigest = snapshot.routingDigest;
-          if (claimed.size > ids.size) report(invalid('routing record has no matching Session'));
-        } else if (claimed.size) report(invalid('routing records exist but the database is missing'));
+      const names = dir ? await fs.readdir(dir) : [];
+      // DSH moves routes aside with an unreadable database. Only a live
+      // filename excludes JSONL. Never read a marker or follow its contents.
+      for (const name of names) {
+        const match = /^([a-f0-9]{64}\.json)(\.unreadable-.+)?$/.exec(name);
+        if (match) (match[2] ? moved : claimed).add(match[1]);
       }
+      if (names.includes('sessions.sqlite')) {
+        lease = await openSnapshot(file, signal);
+        const { snapshot } = lease;
+        const { ids, issue } = ownership(snapshot, signal);
+        catalog.routingDigest = snapshot.routingDigest;
+        catalog.unverified = Boolean(issue);
+        catalog.issue = issue;
+        for (const id of ids) claimed.add(route(id));
+        if (!snapshot.issue && ids.size) {
+          const damage = collectSqliteSessions(catalog, snapshot, ids, signal, report);
+          catalog.issue ||= damage;
+        }
+        if (!issue && claimed.size > ids.size) report(invalid('routing record has no matching Session'));
+      } else if (claimed.size) catalog.issue = invalid('routing records exist but the database is missing');
     } catch (error) {
       storage.throwIfAborted(signal);
-      // A non-database layout can coexist with independent JSONL histories.
-      // A failed catalog scan cannot establish which IDs SQLite owns. Let
-      // the project job retain its previous revision instead of publishing
-      // a partial scan or resurrecting an older, unmarked JSONL generation.
       if (!error.layoutDigest) throw deepSeekSqliteError(error);
       catalog.routingDigest = error.layoutDigest;
-      report(error);
+      catalog.unverified = true;
+      catalog.issue = error;
     }
-    return await consume(catalog);
+    if (catalog.issue) report(catalog.issue);
+    if (catalog.unverified) catalog.pendingClaims = new Set();
+    if (lease && !catalog.sessions.length) {
+      // No reader needs this transaction pinned for parsing. A later WAL
+      // revision can refresh the same private main copy immediately.
+      await lease.release();
+      lease = null;
+    }
+    const result = await consume(catalog);
+    if (catalog.pendingClaims?.size) await verifyPendingClaims(root, file, catalog, signal);
+    return result;
   } finally {
-    await lease?.release(signal?.aborted || !catalog.routingDigest);
+    await lease?.release();
   }
 }
 
-function ownsSession(snapshot, id, signal) {
-  if (!snapshot.ids) {
-    const ids = new Set();
-    for (const row of snapshot.db.prepare('SELECT session_id FROM sessions').iterate()) {
-      storage.throwIfAborted(signal);
-      ids.add(row.session_id);
-    }
-    snapshot.ids = ids;
-  }
-  return snapshot.ids.has(id);
+// A future writer may append or checkpoint between every two JSONL reads.
+// Check all unverified admissions once more against one fresh revision. A
+// positive claim invalidates the in-progress build, never the last good one.
+async function verifyPendingClaims(root, file, { pendingClaims, routingDigest }, signal) {
+  let lease;
+  try {
+    storage.throwIfAborted(signal);
+    const dir = await segmentDirectory(root);
+    if (!dir) return;
+    const names = new Set(await fs.readdir(dir));
+    for (const id of pendingClaims) if (names.has(route(id))) throw storage.busyError();
+    const revision = await databaseRevision(file);
+    if (!revision || revision.key === routingDigest) return;
+    lease = await openSnapshot(file, signal);
+    const { ids } = ownership(lease.snapshot, signal);
+    for (const id of pendingClaims) if (ids.has(id)) throw storage.busyError();
+  } catch (error) {
+    storage.throwIfAborted(signal);
+    if (error.layoutDigest === routingDigest && routingDigest) return;
+    throw deepSeekSqliteError(error);
+  } finally { await lease?.release(); }
 }
 
-async function assertNotImported({ sessionsRoot, sessionId, routingDigest }, signal) {
+async function assertNotImported({
+  sessionsRoot, sessionId, routingDigest, historyMayBeIncomplete, pendingClaims, retained,
+}, signal) {
   if (!sessionsRoot || !sessionId) return;
   let lease;
   try {
     const dir = await segmentDirectory(sessionsRoot);
     if (!dir) return;
-    if (await statFile(path.join(dir, route(sessionId)))) throw storage.indexedSourceStaleError();
+    const marker = await fs.lstat(path.join(dir, route(sessionId))).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (marker) throw storage.indexedSourceStaleError();
+    if (pendingClaims) {
+      pendingClaims.add(sessionId);
+      return;
+    }
     const file = path.join(sessionsRoot, SOURCE_FILE);
     const revision = await databaseRevision(file);
-    if (!revision || revision.key === routingDigest) return;
+    // If SQLite was unavailable during admission, a newly available runtime
+    // may detect a claim even though the files have not changed.
+    if (!revision || (!historyMayBeIncomplete && revision.key === routingDigest)) return;
     lease = await openSnapshot(file, signal);
-    if (ownsSession(lease.snapshot, sessionId, signal)) throw storage.indexedSourceStaleError();
+    const { ids, issue } = ownership(lease.snapshot, signal);
+    if (ids.has(sessionId)) throw storage.indexedSourceStaleError();
+    if (issue && !historyMayBeIncomplete && !retained) throw issue;
   } catch (error) {
     storage.throwIfAborted(signal);
     if (error.layoutDigest) {
-      if (error.layoutDigest === routingDigest) return;
+      if (error.layoutDigest === routingDigest || historyMayBeIncomplete || retained) return;
       throw storage.indexedSourceStaleError();
     }
     if (error.code === 'INDEXED_SOURCE_STALE') throw error;
+    // Never report a shared routing failure as one bad JSONL artifact or
+    // mutate the failure cached with this revision.
     const failure = deepSeekSqliteError(error);
-    // Never report a shared routing failure as one bad JSONL artifact.
-    failure.sharedDatabase = true;
-    throw failure;
-  } finally { await lease?.release(signal?.aborted); }
+    throw Object.assign(new Error(failure.message, { cause: failure }), {
+      code: failure.code, statusCode: failure.statusCode, retryAfterSeconds: failure.retryAfterSeconds, sharedDatabase: true,
+    });
+  } finally { await lease?.release(); }
 }
 
 function decompress(data, limit) {
@@ -262,6 +367,7 @@ async function readSnapshot(file, id, signal, accepted, snapshot) {
         throw storage.indexedSourceStaleError();
       }
       lease = await openSnapshot(file, signal);
+      if (lease.snapshot.issue) throw lease.snapshot.issue;
     }
     const result = await readSession(snapshot || lease.snapshot, id, signal);
     if (accepted && (accepted.digest !== result.digest || accepted.acceptedBytes !== result.prefix.committedBytes
@@ -272,10 +378,14 @@ async function readSnapshot(file, id, signal, accepted, snapshot) {
   } catch (error) {
     storage.throwIfAborted(signal);
     const failure = deepSeekSqliteError(error);
+    // SQL statements share the catalog snapshot. An operational failure
+    // there affects the scan, unlike a missing individual archive file.
+    if (snapshot && isCatalogDamage(error)) failure.databaseDamage = true;
+    else if (snapshot && error.code === 'ERR_SQLITE_ERROR') failure.sharedDatabase = true;
     if (accepted && (error.layoutDigest || (lease && (failure.code === 'DEEPSEEK_STORAGE_INVALID'
         || error.code === 'ENOENT' || error.code === 'ENOTDIR')))) throw storage.indexedSourceStaleError();
     throw failure;
-  } finally { await lease?.release(signal?.aborted); }
+  } finally { await lease?.release(); }
 }
 
 module.exports = { SOURCE_FILE, withCatalog, readSnapshot, assertNotImported };

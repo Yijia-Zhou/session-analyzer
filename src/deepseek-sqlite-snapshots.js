@@ -9,7 +9,7 @@ const { performance } = require('node:perf_hooks');
 const { setTimeout: delay } = require('node:timers/promises');
 const { isDeepStrictEqual } = require('node:util');
 const { createHash } = require('node:crypto');
-const { loadSqlite, deepSeekSqliteError } = require('./sqlite-errors');
+const { loadSqlite, deepSeekSqliteError, sqliteFailureKind } = require('./sqlite-errors');
 const { createSnapshotDirectory, removeSnapshotDirectory } = require('./deepseek-snapshot-files');
 const storage = require('./deepseek-harness-storage');
 
@@ -143,21 +143,53 @@ async function copyPrivate(source, target) {
   await fs.chmod(target, 0o600);
 }
 
+// Even an unreadable database has a stable file revision. Keep its failure
+// with the private pair so a WAL update can reuse the same main copy. Never
+// cache a copy, permission, lock or I/O failure as a database property.
+function openPrivate(view, DatabaseSync, copy) {
+  try {
+    const db = view.db = new DatabaseSync(copy, { readOnly: true, allowExtension: false });
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN');
+    if (db.prepare('PRAGMA application_id').get().application_id !== 1146310723) {
+      closeDatabase(view);
+      return storage.storageError('DeepSeek SQLite: unexpected database identity');
+    }
+    view.version = db.prepare('PRAGMA user_version').get().user_version;
+    if (![2, 3].includes(view.version)) {
+      // Keep the connection for positive ID claims only. Never decode rows.
+      return Object.assign(storage.storageError('Unsupported DeepSeek SQLite schema (expected Segment schema 2 or 3).',
+        'DEEPSEEK_SCHEMA_UNSUPPORTED'), { statusCode: 422 });
+    }
+  } catch (error) {
+    if (!['corrupt', 'notDatabase'].includes(sqliteFailureKind(error))) throw error;
+    closeDatabase(view);
+    return deepSeekSqliteError(error);
+  }
+  return null;
+}
+
 let exitRegistered = false;
 async function capture(view, current, signal) {
-  const DatabaseSync = loadSqlite({ readBigInts: true });
   const { file } = view;
+  view.routing = null;
+  view.version = null;
+  if (view.db) closeDatabase(view);
+  let DatabaseSync;
+  try { DatabaseSync = loadSqlite({ readBigInts: true }); }
+  catch (error) {
+    if (error.code !== 'SQLITE_UNAVAILABLE') throw error;
+    view.issue = deepSeekSqliteError(error);
+    view.routingDigest = current.key;
+    view.bytes = view.bytes || 0;
+    return;
+  }
   if (!view.dir) view.dir = await createSnapshotDirectory();
   if (!exitRegistered) {
     exitRegistered = true;
     process.prependOnceListener('exit', () => { for (const item of views) closeDatabase(item); });
   }
   const copy = path.join(view.dir, 'sessions.sqlite');
-  if (view.db) {
-    closeDatabase(view);
-    await fs.rm(copy + '-shm', { force: true });
-    view.ids = null;
-  }
+  if (view.identity) await fs.rm(copy + '-shm', { force: true });
   const start = performance.now();
   for (let attempt = 0; attempt < storage.STABLE_READ_MAX_ATTEMPTS; attempt++) {
     if (attempt && performance.now() - start >= storage.STABLE_READ_BUDGET_MS) break;
@@ -184,13 +216,7 @@ async function capture(view, current, signal) {
       if (!isDeepStrictEqual(wal, await walIdentity(file + '-wal'))
           || !isDeepStrictEqual(main, await statFile(file))) continue;
       storage.throwIfAborted(signal);
-      const db = view.db = new DatabaseSync(copy, { readOnly: true, allowExtension: false });
-      db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN');
-      const version = db.prepare('PRAGMA user_version').get().user_version;
-      if (db.prepare('PRAGMA application_id').get().application_id !== 1146310723 || ![2, 3].includes(version)) {
-        throw storage.storageError('DeepSeek SQLite: unsupported database identity or schema (expected Segment schema 2 or 3)');
-      }
-      view.version = version;
+      view.issue = openPrivate(view, DatabaseSync, copy);
       view.routingDigest = digest([main, wal]);
       view.bytes = Number(main.size) + Number(wal?.size || 0);
       return;
@@ -209,7 +235,9 @@ async function acquire(file, signal) {
   if (!current) throw storage.busyError();
   storage.throwIfAborted(signal);
   const previous = latest.get(file);
-  if (previous?.routingDigest === current.key) return lease(previous);
+  if (previous?.routingDigest === current.key && previous.issue?.code !== 'DEEPSEEK_SQLITE_UNAVAILABLE') {
+    return lease(previous);
+  }
   // A WAL-only change can reuse the previous main copy, but never replace
   // the side files underneath a reader still using the old transaction.
   let view;

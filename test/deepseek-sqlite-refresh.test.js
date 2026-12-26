@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const { createServer } = require('../server');
 const { fixture, sha, user } = require('./helpers/deepseek-sqlite');
 
@@ -20,8 +21,8 @@ async function projectApi(t, { sourceHome, repoRoot }) {
     assert.equal(response.status, body ? 202 : 200, url);
     return response.json();
   }
-  async function refresh() {
-    const started = await request('/api/project', { repoRoot });
+  async function refresh(target = repoRoot) {
+    const started = await request('/api/project', { repoRoot: target });
     const url = '/api/project/status?jobId=' + encodeURIComponent(started.job.id);
     for (;;) {
       const result = await request(url);
@@ -148,3 +149,132 @@ for (const stage of ['catalog', 'JSONL ownership check']) {
     });
   }
 }
+
+test('DSH refresh compares Windows project keys when retaining the last good index', async t => {
+  const f = await fixture(t);
+  const header = f.session('current', 1, { cwd: 'C:/Project' });
+  f.insert(1, user(0, 'current SQLite message'));
+  await f.legacy({ ...header, id: 'independent' }, 'independent message');
+  const { refresh, request } = await projectApi(t, f);
+  const first = await refresh(header.cwd);
+  assert.equal(first.state.totals.sessionCount, 2);
+  f.db.exec('PRAGMA user_version=4');
+  const failed = await refresh('C:/project');
+  assert.equal(failed.job.errorCode, 'DEEPSEEK_SCHEMA_UNSUPPORTED');
+  assert.equal(failed.job.retainedIndexRevision, first.state.indexRevision);
+  assert.equal((await request('/api/sessions')).sessions.length, 2);
+});
+
+test('DSH statement errors while parsing SQLite must not publish a partial refresh', async t => {
+  const f = await fixture(t);
+  const header = f.session('current', 1);
+  f.insert(1, user(0, 'current SQLite message'));
+  await f.legacy({ ...header, id: 'independent' }, 'independent message');
+  const { refresh, request } = await projectApi(t, f);
+  const first = await refresh();
+  assert.equal(first.state.totals.sessionCount, 2);
+  const { prepare } = DatabaseSync.prototype;
+  for (const [errcode, code] of [[10, 'DEEPSEEK_SOURCE_UNREADABLE'], [5, 'DEEPSEEK_SOURCE_BUSY'],
+    [23, 'DEEPSEEK_PERMISSION_DENIED'], [13, 'DEEPSEEK_DISK_FULL']]) {
+    const mock = t.mock.method(DatabaseSync.prototype, 'prepare', function (sql, ...args) {
+      if (sql.includes('FROM cold_segments')) throw Object.assign(new Error('statement failed'), { code: 'ERR_SQLITE_ERROR', errcode });
+      return prepare.call(this, sql, ...args);
+    });
+    const failed = await refresh();
+    mock.mock.restore();
+    assert.equal(failed.job.errorCode, code);
+    assert.equal(failed.job.retainedIndexRevision, first.state.indexRevision);
+  }
+  f.db.exec('DROP TABLE cold_segments');
+  const damaged = await refresh();
+  assert.equal(damaged.job.errorCode, 'DEEPSEEK_STORAGE_INVALID');
+  assert.equal(damaged.job.retainedIndexRevision, first.state.indexRevision);
+  assert.equal((await request('/api/sessions')).sessions.length, 2);
+});
+
+test('a damaged catalog preserves the active project, checks retained JSONL bytes and admits a different project', { timeout: 20000 }, async t => {
+  const f = await fixture(t);
+  const h = f.session('imported', 1);
+  f.insert(1, user(0, 'SQLite history'));
+  await f.legacy(h, 'old copy');
+  await f.legacy({ ...h, id: 'independent' }, 'independent history');
+  const changed = await f.legacy({ ...h, id: 'changed' }, 'later changed');
+  await f.legacy({ ...h, id: 'routed' }, 'later imported');
+  const otherRepo = path.join(f.dir, 'other');
+  await f.legacy({ ...h, cwd: otherRepo, id: 'other' }, 'other history');
+  f.db.close();
+  const { base, request, refresh } = await projectApi(t, f);
+  const initial = await refresh();
+  assert.equal(initial.job.status, 'succeeded');
+  const revision = initial.state.indexRevision;
+  const original = await fs.readFile(f.file);
+  const broken = Buffer.from(original);
+  broken[100] = 0;
+  await fs.writeFile(f.file, broken);
+  const failed = await refresh();
+  assert.equal(failed.job.status, 'failed');
+  assert.equal(failed.job.errorCode, 'DEEPSEEK_STORAGE_INVALID');
+  assert.equal(failed.job.retainedIndexRevision, revision);
+  assert.equal(failed.job.historyMayBeIncomplete, true);
+  assert.equal((await request('/api/state')).refreshFailure.historyMayBeIncomplete, true);
+  const prior = await request('/api/sessions');
+  assert.equal(prior.indexRevision, revision);
+  assert.equal(prior.sessions.length, 4);
+  assert.equal(prior.sessions.filter(s => s.historyMayBeIncomplete).length, 3);
+  assert.ok(prior.sessions.some(s => s.title === 'SQLite history' && !s.historyMayBeIncomplete));
+  assert.ok(!prior.sessions.some(s => s.title === 'old copy'));
+
+  const timeline = id => '/api/sessions/deepseek-harness%3A' + id + '/timeline?layer=main&indexRevision=' + revision;
+  assert.equal((await request(timeline('independent'))).events[0].preview, 'independent history');
+  const raw = await request('/api/sessions/deepseek-harness%3Aindependent/timeline?layer=raw&indexRevision=' + revision);
+  const rawUrl = '/api/sessions/deepseek-harness%3Aindependent/raw/' + encodeURIComponent(raw.events.at(-1).id);
+  assert.match((await request(rawUrl)).raw, /independent history/);
+  await fs.appendFile(changed, JSON.stringify(user(1, 'new bytes')) + '\n');
+  await fs.writeFile(path.join(f.dir, sha('routed') + '.json'), '{');
+  for (const id of ['changed', 'routed']) {
+    const denied = await fetch(base + timeline(id));
+    assert.equal(denied.status, 409);
+    assert.equal((await denied.json()).code, 'INDEXED_SOURCE_STALE');
+  }
+
+  const next = await refresh(otherRepo);
+  assert.equal(next.job.status, 'succeeded');
+  assert.ok(next.state.indexRevision > revision);
+  assert.equal(next.state.refreshFailure, undefined);
+  const [other] = (await request('/api/sessions')).sessions;
+  assert.equal(other.title, 'other history');
+  assert.equal(other.historyMayBeIncomplete, true);
+  await fs.writeFile(f.file, original);
+  const restored = await refresh(otherRepo);
+  assert.equal(restored.job.status, 'succeeded');
+  assert.equal((await request('/api/sessions')).sessions[0].historyMayBeIncomplete, undefined);
+});
+
+test('a healthy replacement cannot silently shorten a previously indexed SQLite Session', async t => {
+  const f = await fixture(t);
+  const empty = await fixture(t);
+  empty.db.close();
+  const header = f.session('moved', 1);
+  await f.legacy(header, 'earlier');
+  f.insert(1, user(0, 'earlier'));
+  f.insert(1, user(1, 'continuation'));
+  f.db.close();
+  const marker = path.join(f.dir, sha('moved') + '.json');
+  await fs.writeFile(marker, '{}');
+  const { refresh, request } = await projectApi(t, f);
+  const before = await refresh();
+  assert.equal(before.state.totals.eventCount, 2);
+  const suffix = '.unreadable-2026-12-26T01-00-00-000Z';
+  await fs.rename(f.file, f.file + suffix);
+  await fs.rename(marker, marker + suffix);
+  await fs.copyFile(empty.file, f.file);
+  const failed = await refresh();
+  assert.equal(failed.job.errorCode, 'DEEPSEEK_HISTORY_INCOMPLETE');
+  assert.equal(failed.job.retainedIndexRevision, before.state.indexRevision);
+  assert.equal((await request('/api/state')).totals.eventCount, 2);
+
+  const fresh = await projectApi(t, f);
+  const initial = await fresh.refresh();
+  assert.equal(initial.state.totals.eventCount, 1);
+  assert.equal((await fresh.request('/api/sessions')).sessions[0].historyMayBeIncomplete, true);
+});

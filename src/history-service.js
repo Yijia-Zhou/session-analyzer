@@ -70,6 +70,12 @@ function events(session, layer) {
 }
 function eventId(event) { return event.id || event.rawId; }
 
+// Compact continuations can omit snapshot-wide coverage. Keep the Session's
+// own uncertainty on its evidence before measuring either presentation.
+function sessionUncertainty(session) {
+  return session?.historyMayBeIncomplete === true ? { historyMayBeIncomplete: true } : {};
+}
+
 function checkContinuationSizes(operation, response) {
   const requests = [response.next, ...(response.groups || []).map((group) => group.next)];
   if (operation === 'read') for (const item of response.items) {
@@ -275,6 +281,7 @@ async function createHistoryService(options = {}) {
     const text = event.searchText || event.preview;
     const position = hitOffset ?? (terms.length ? matchText(text, terms).hitOffset : undefined);
     return { ref: ref(session, layer, event, position), sessionId: session.id, eventId: eventId(event),
+      ...sessionUncertainty(session),
       source: adapter.kind, layer, kind: event.kind || event.payloadType || event.recordType,
       timestamp: event.timestamp, status: event.status || '', tool: event.toolName || '',
       excerpt: excerptText(text, position) };
@@ -601,7 +608,7 @@ async function createHistoryService(options = {}) {
           // Scope, snapshot and source bytes have already verified. The session
           // may be offered separately, without claiming the event was found.
           throw Object.assign(new Error('Event is not present in the referenced snapshot'), {
-            code: 'INVALID_REFERENCE', sessionFallback: { sessionId: session.id, layer: r.l },
+            code: 'INVALID_REFERENCE', sessionFallback: { sessionId: session.id, layer: r.l, ...sessionUncertainty(session) },
           });
         }
         if (anchor < 0 || anchor >= sequence.length || (r.b !== undefined && r.b >= sequence.length)) fail('INVALID_REFERENCE', 'Event/range is outside the snapshot');
@@ -652,16 +659,16 @@ async function createHistoryService(options = {}) {
           if (field === 'forkedFromSessionId' && session.attachedThread && targetId !== session.attachedThread.parentSessionId) return [];
           const target = index.sessionsById.get(targetId);
           if (!target || !index.projectQueryStore.shardsBySessionId.get(target.id)?.main?.rowCount) {
-            unavailableRelatedSessions.push({ relation: field, sessionId: targetId,
+            unavailableRelatedSessions.push({ relation: field, sessionId: targetId, ...sessionUncertainty(target),
               reason: target ? 'target_has_no_main_events' : 'target_not_indexed',
               message: target
                 ? 'The related session is indexed but has no Main events in this snapshot. Search its sessionId on layer=raw or layer=protocol for recorded evidence; no Main range ref is available.'
                 : 'The recorded related session is not indexed in this snapshot; this does not establish that it does not exist. Check the configured project/source scope and coverage. If needed, explicitly build a new snapshot with the intended sources; repeating broader searches in this snapshot cannot reach this target.' });
             return [];
           }
-          return [{ relation: field, sessionId: target.id, ref: rangeRef(target, 'main', 0, 0) }];
+          return [{ relation: field, sessionId: target.id, ref: rangeRef(target, 'main', 0, 0), ...sessionUncertainty(target) }];
         });
-        candidates.push({ ref: value, relation: 'adjacent_in_session', boundaries: boundary,
+        candidates.push({ ref: value, relation: 'adjacent_in_session', boundaries: boundary, ...sessionUncertainty(session),
           events: indexes.map((n) => {
             const item = { ...compact(session, r.l, sequence[n], [], n === anchor ? r.h : undefined),
               timelineIndex: n, anchor: n === anchor };
@@ -793,7 +800,7 @@ async function createHistoryService(options = {}) {
       }
       const logical = sourceMatches?.find((match) => match.rawRef === value).logicalRefs;
       const logicalOffset = input.source?.logicalOffset ?? 0;
-      const candidate = { ref: value, parts: values, rawRefs, rawRefsOffset: rawStart, rawRefsNextOffset,
+      const candidate = { ref: value, ...sessionUncertainty(session), parts: values, rawRefs, rawRefsOffset: rawStart, rawRefsNextOffset,
         rawRefsNext: rawRefsNextOffset === null ? null : { ...requestBase, refs: [value], parts: ['raw'], rawOffset: rawRefsNextOffset },
         ...(logical ? { logicalRefs: logical.slice(logicalOffset, logicalOffset + limit), logicalRefsOffset: logicalOffset,
           logicalRefsNextOffset: logicalOffset + limit < logical.length ? logicalOffset + limit : null,
@@ -818,7 +825,7 @@ async function createHistoryService(options = {}) {
     const values = strings(input.refs, 'refs', 1);
     if (values.length !== 1) fail('INVALID_REFERENCE', 'Opening requires exactly one event reference');
     const value = presentation.resolve(values[0], input.contextRef);
-    const { r } = resolve(value);
+    const { r, session } = resolve(value);
     if (!r.e) fail('INVALID_REFERENCE', 'Opening requires a single event, not a range');
     // Context performs the ordinary selected-source verification, exact identity
     // resolution and bounded hit excerpt construction. Never rebind by ordinal.
@@ -827,7 +834,7 @@ async function createHistoryService(options = {}) {
     const anchor = window?.events.find((event) => event.anchor);
     if (!anchor) fail('INVALID_REFERENCE', 'The referenced event is unavailable');
     return { ...envelope(operation), evidenceRef: anchor.ref,
-      target: { sessionId: anchor.sessionId, layer: anchor.layer, eventId: anchor.eventId },
+      target: { sessionId: anchor.sessionId, layer: anchor.layer, eventId: anchor.eventId, ...sessionUncertainty(session) },
       excerpt: anchor.excerpt, context: window, targetVerified: true };
   }
   function run(operation, args) {

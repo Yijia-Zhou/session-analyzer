@@ -258,6 +258,7 @@ function createSessionQuery(options = {}) {
       projectAssociation: session.projectAssociation || '',
       title: sanitizeLogicalEnvelopeValue(session.title),
       sourceFile: session.sourceFile,
+      ...(session.historyMayBeIncomplete === true && { historyMayBeIncomplete: true }),
       bytes: session.bytes,
       lineCount: session.lineCount,
       cwdSet: [...(session.cwdSet || [])],

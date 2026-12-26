@@ -65,7 +65,7 @@ const MIME = {
 
 const PUBLIC_SOURCE_ERROR_CODES = new Set([
   'DEEPSEEK_SOURCE_BUSY', 'DEEPSEEK_SQLITE_UNAVAILABLE', 'DEEPSEEK_DISK_FULL',
-  'DEEPSEEK_PERMISSION_DENIED', 'DEEPSEEK_SOURCE_UNREADABLE',
+  'DEEPSEEK_PERMISSION_DENIED', 'DEEPSEEK_SOURCE_UNREADABLE', 'DEEPSEEK_SCHEMA_UNSUPPORTED',
   'OPENCODE_CAPTURE_LIMIT', 'OPENCODE_BUDGET_EXCEEDED', 'OPENCODE_DISK_FULL',
   'OPENCODE_PERMISSION_DENIED', 'OPENCODE_DATABASE_BUSY', 'OPENCODE_DATABASE_INVALID',
   'OPENCODE_DATABASE_NOT_FOUND', 'OPENCODE_SOURCE_UNREADABLE', 'OPENCODE_SOURCE_UNSUPPORTED',
@@ -180,6 +180,7 @@ function statePayload(state, locale = i18n.DEFAULT_LOCALE) {
     && sameProjectJobScope(state, refreshJob)
     ? { jobId: refreshJob.id, status: refreshJob.status, error: refreshJob.error,
       errorCode: refreshJob.errorCode || '', retainedIndexRevision: state.indexRevision,
+      ...(refreshJob.historyMayBeIncomplete ? { historyMayBeIncomplete: true } : {}),
       dataMayBeStale: true }
     : null;
   return {
@@ -304,6 +305,7 @@ function projectJobPayload(job) {
     error: job.error,
     errorCode: job.errorCode || '',
     ...(['failed', 'cancelled'].includes(job.status) ? {
+      ...(job.historyMayBeIncomplete ? { historyMayBeIncomplete: true } : {}),
       retainedIndexRevision: job.retainedIndexRevision || 0,
       dataMayBeStale: job.dataMayBeStale === true,
     } : {}),
@@ -1008,6 +1010,7 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
     job.status = 'failed';
     job.error = safeError.message || 'Indexing failed';
     job.errorCode = safeError.code || '';
+    job.historyMayBeIncomplete = safeError.historyMayBeIncomplete === true;
     job.diagnostics?.finish('failed', {
       buildMs: job.buildMs,
       errorName: safeError.name || 'Error',
@@ -1017,6 +1020,11 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
     if (['failed', 'cancelled'].includes(job.status)) {
       job.retainedIndexRevision = sameProjectJobScope(state, job) ? state.indexRevision : 0;
       job.dataMayBeStale = job.retainedIndexRevision > 0;
+      // A later failed retry cannot restore confidence in an older revision.
+      if (job.dataMayBeStale) {
+        if (job.historyMayBeIncomplete) state.revisionLease.historyMayBeIncomplete = true;
+        job.historyMayBeIncomplete = state.revisionLease.historyMayBeIncomplete === true;
+      }
     }
     // Observability cannot change a settled job or invalidate its committed index.
     try {
@@ -1270,6 +1278,11 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             );
           },
         );
+        if (lease.historyMayBeIncomplete) {
+          for (const session of result.sessions) {
+            if (/\.jsonl(?:\.zstd)?$/.test(session.sourceFile)) session.historyMayBeIncomplete = true;
+          }
+        }
         sendJson(res, 200, { ...result, indexRevision: lease.indexRevision });
         return;
       }

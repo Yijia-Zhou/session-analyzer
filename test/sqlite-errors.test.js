@@ -2,13 +2,15 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
 const Module = require('node:module');
 const path = require('node:path');
 const { createServer } = require('../server');
-const { buildDeepSeekIndex, discoverDeepSeekProjects } = require('../src/deepseek-harness');
+const { buildDeepSeekIndex, deepSeekAdapter, discoverDeepSeekProjects, readDeepSeekRawRecord } = require('../src/deepseek-harness');
+const { materializeSessionForIndex } = require('../src/source-adapters');
 const { normalizeError: openCodeError } = require('../src/opencode-storage');
 const { deepSeekSqliteError, loadSqlite } = require('../src/sqlite-errors');
-const { fixture, user } = require('./helpers/deepseek-sqlite');
+const { fixture, sha, user } = require('./helpers/deepseek-sqlite');
 
 const failure = props => Object.assign(new Error('PRIVATE_FILE_OR_PAYLOAD'), props);
 
@@ -52,20 +54,33 @@ test('cancellation, stale reads and adapter errors pass through unchanged', () =
   assert.equal(openCodeError(openCode), openCode);
 });
 
-test('unavailable SQLite fails discovery and indexing explicitly while JSONL stays usable', async t => {
+test('unavailable SQLite reports degraded history and preserves independent JSONL reads', async t => {
   const f = await fixture(t);
   const header = f.session('imported', 1);
   await f.legacy(header);
+  await fs.writeFile(path.join(f.dir, sha(header.id) + '.json'), 'unreadable marker');
+  await f.legacy({ ...header, id: 'independent' }, 'available message');
   const original = Module._load;
   t.mock.method(Module, '_load', function (id, ...args) {
     if (id === 'node:sqlite') throw failure({ code: 'ERR_UNKNOWN_BUILTIN_MODULE' });
     return original.call(this, id, ...args);
   });
-  for (const read of [discoverDeepSeekProjects, buildDeepSeekIndex]) {
-    await assert.rejects(read(f), { code: 'DEEPSEEK_SQLITE_UNAVAILABLE', statusCode: 501 });
-  }
+  const reports = [];
+  const projects = await discoverDeepSeekProjects({ ...f, onDiagnostic: report => reports.push(report) });
+  assert.deepEqual(projects.map(p => [p.repoRoot, p.sessionCount]), [[f.repoRoot, 1]]);
+  assert.ok(reports.some(r => r.code === 'DEEPSEEK_SQLITE_UNAVAILABLE'));
+  const index = await buildDeepSeekIndex(f);
+  assert.ok(index.sourceDiagnostics.counts.DEEPSEEK_SQLITE_UNAVAILABLE);
+  assert.doesNotMatch(JSON.stringify([reports, index.sourceDiagnostics]), /PRIVATE_FILE_OR_PAYLOAD/);
+  assert.deepEqual(index.sessions.map(s => s.sourceSessionId), ['independent']);
+  assert.equal(index.sessions[0].historyMayBeIncomplete, true);
+  assert.equal((await deepSeekAdapter.query.filterSessions(index, { q: 'available message' })).matchingEventTotal, 1);
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  const raw = await readDeepSeekRawRecord(index, session, session.rawEvents[1]);
+  assert.deepEqual(JSON.parse(raw.raw), user(0, 'available message'));
   const plain = await buildDeepSeekIndex({ repoRoot: f.repoRoot, sourceHome: path.join(f.sourceHome, 'project') });
-  assert.equal(plain.sessions.length, 1);
+  assert.equal(plain.sessions.length, 2);
+  assert.ok(plain.sessions.every(s => !Object.hasOwn(s, 'historyMayBeIncomplete')));
 });
 
 test('missing statement capabilities fail before opening a database', t => {

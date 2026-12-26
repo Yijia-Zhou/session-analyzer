@@ -246,6 +246,7 @@ const state = {
   projectRefreshRetryCount: 0,
   projectRefreshNoticeTimer: 0,
   projectRefreshing: false,
+  refreshHistoryMayBeIncomplete: false,
   projectChooserRequestId: 0,
   projectReturning: false,
   sessionsRequestId: 0,
@@ -1134,6 +1135,8 @@ function clearSourceError() {
 const sourceFailureKeys = {
   DEEPSEEK_STORAGE_INVALID: 'sourceStorageInvalid',
   DEEPSEEK_FORMAT_VERSION_UNSUPPORTED: 'sourceFormatUnsupported',
+  DEEPSEEK_SCHEMA_UNSUPPORTED: 'deepseekSchemaUnsupported',
+  DEEPSEEK_HISTORY_INCOMPLETE: 'deepseekHistoryIncomplete',
   DEEPSEEK_ZSTD_UNAVAILABLE: 'sourceZstdUnavailable',
   DEEPSEEK_SOURCE_BUSY: 'sourceBusy',
   DEEPSEEK_DISK_FULL: 'sourceDatabaseDiskFull',
@@ -1934,8 +1937,16 @@ async function pollProjectRefreshJob(jobId, requestId) {
     await finishProjectRefresh(appState, requestId);
     return;
   }
-  if (job.status === 'failed') throw Object.assign(new Error(projectFailureMessage(job)), { dataMayBeStale: job.dataMayBeStale });
-  if (job.status === 'cancelled') throw new Error(t('indexingCancelled'));
+  if (job.status === 'failed' || job.status === 'cancelled') {
+    const incomplete = job.historyMayBeIncomplete === true;
+    if (state.refreshHistoryMayBeIncomplete !== incomplete) {
+      state.refreshHistoryMayBeIncomplete = incomplete;
+      renderSessions();
+      renderSessionHistoryNotice(state.sessions.find(item => item.id === state.selectedSessionId));
+    }
+    if (job.status === 'cancelled') throw new Error(t('indexingCancelled'));
+    throw Object.assign(new Error(projectFailureMessage(job)), { dataMayBeStale: job.dataMayBeStale });
+  }
   scheduleProjectRefreshPoll(jobId, requestId);
 }
 
@@ -5068,6 +5079,7 @@ function resetProjectViewState() {
   clearContextReveal({ render: false });
   clearNavigationEventReveal();
   state.sessions = [];
+  state.refreshHistoryMayBeIncomplete = false;
   state.expandedSessionGroups.clear();
   state.projectResults = [];
   state.legacyRawLookup = null;
@@ -5325,6 +5337,7 @@ async function applyAppState(appState) {
   applySourceConfig(appState);
   state.repoRoot = appState.repoRoot || '';
   state.indexRevision = isTransportRevision(appState.indexRevision) ? appState.indexRevision : 0;
+  state.refreshHistoryMayBeIncomplete = appState.refreshFailure?.historyMayBeIncomplete === true;
   state.legacyRawLookup = appState.capabilities?.legacyRawLookup || null;
   state.legacyRawNoticeKey = JSON.stringify([
     state.sourceKind, state.repoRoot, state.indexRevision, appState.generatedAt || '',
@@ -7041,6 +7054,7 @@ async function drillDownProjectResult(sessionId) {
       <span class="sessionSource" title="${escapeHtml(session.sourceFile)}">${escapeHtml(session.sourceFile)}</span>
     </div>
     ${renderHeaderProjectReturnAction()}${renderSessionReadingRelations(session)}`;
+  renderSessionHistoryNotice(session);
   loadPiOverview(sessionId).catch(showError);
   const loaded = await Promise.all([
     loadAnalysis(sessionId),
@@ -7084,6 +7098,26 @@ function renderProjectResultSnippet(text) {
   )).join('');
 }
 
+function sessionHistoryMayBeIncomplete(session) {
+  return session?.sourceKind === 'deepseek-harness'
+    && (session.historyMayBeIncomplete === true
+      || (state.refreshHistoryMayBeIncomplete && /\.jsonl(?:\.zstd)?$/.test(session.sourceFile)));
+}
+
+function renderSessionHistoryBadge(session) {
+  return sessionHistoryMayBeIncomplete(session)
+    ? `<span class="projectBadge warning">${escapeHtml(t('deepseekHistoryBadge'))}</span>`
+    : '';
+}
+
+function renderSessionHistoryNotice(session) {
+  el.sessionHeader.querySelector('[data-incomplete-history]')?.remove();
+  if (sessionHistoryMayBeIncomplete(session)) {
+    el.sessionHeader.querySelector('.sessionMeta')?.insertAdjacentHTML('afterend',
+      `<p class="notice warning" data-incomplete-history>${escapeHtml(t('deepseekHistoryNotice'))}</p>`);
+  }
+}
+
 function renderProjectResultCard(session, relationships = sessionRelationshipIndex()) {
   const latest = session.searchMatch?.latestEvent || {};
   const relationship = sessionListRelationshipLabel(session, relationships);
@@ -7091,6 +7125,7 @@ function renderProjectResultCard(session, relationships = sessionRelationshipInd
     <span class="sessionTitle">${escapeHtml(session.sourceKind === 'pi' ? piSessionTitle(session) : session.title)}</span>
     ${session.sourceKind === 'pi' ? `<span class="chip piBranchLabel">${escapeHtml(t('piBranchLeaf', { leaf: session.sourceDerivedId || session.id }))}</span>` : ''}
     <span class="meta">${escapeHtml(fmtDate(session.updatedAt || session.startedAt))} | ${escapeHtml(fmtBytes(session.bytes))}</span>
+    ${renderSessionHistoryBadge(session)}
     ${relationship ? `<span class="chip relationshipChip">${escapeHtml(relationship)}</span>` : ''}
     <span class="projectResultCount">${escapeHtml(t('projectResultCount', { count: session.searchMatch?.eventCount || 0 }))}</span>
     <span class="projectLatestMatch">
@@ -7166,6 +7201,7 @@ function renderSessions() {
           <span class="sessionTitle">${escapeHtml(session.sourceKind === 'pi' ? piSessionTitle(session) : session.title)}</span>
           <span class="meta">${escapeHtml(fmtDate(session.updatedAt || session.startedAt))} | ${escapeHtml(fmtBytes(session.bytes))}</span>
           <span class="chips">
+            ${renderSessionHistoryBadge(session)}
             ${renderPiBranchLabel(session)}
             ${relationship ? `<span class="chip relationshipChip" title="${escapeHtml(relationshipTitle)}">${escapeHtml(relationship)}</span>` : ''}
             ${session.forkContinuationState === 'waiting_for_prompt' ? `<span class="chip forkStateChip">${escapeHtml(t('forkWaitingForPrompt'))}</span>` : ''}
@@ -7367,6 +7403,7 @@ async function selectSession(sessionId, options = {}) {
         <span class="sessionMetaChip">${escapeHtml(fmtDate(session.startedAt))} - ${escapeHtml(fmtDate(session.updatedAt))}</span>
         <span class="sessionSource" title="${escapeHtml(session.sourceFile)}">${escapeHtml(session.sourceFile)}</span>
       </div>${renderHeaderProjectReturnAction()}${renderSessionReadingRelations(session)}`;
+    renderSessionHistoryNotice(session);
   }
   renderSearchAssistChips();
   renderTimeline();
