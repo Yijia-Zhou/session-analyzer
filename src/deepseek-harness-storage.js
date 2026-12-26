@@ -596,6 +596,11 @@ async function isSelectedGeneration(filePath, signal, candidate) {
     siblings = await fsp.readdir(path.dirname(filePath), { withFileTypes: true });
   } catch (error) {
     throwIfAborted(signal);
+    // A route observed during admission can be moved aside again before
+    // the final batch check. Never publish that omission as a deletion.
+    if (candidate?.previouslyIndexedJsonl && error?.code === 'INDEXED_SOURCE_STALE') {
+      throw Object.assign(busyError(), { sharedDatabase: true });
+    }
     if (['ENOENT', 'ENOTDIR', 'INDEXED_SOURCE_STALE'].includes(error?.code)) return false;
     throw error;
   }
@@ -606,6 +611,51 @@ async function isSelectedGeneration(filePath, signal, candidate) {
   const highestVersion = candidates.reduce((highest, entry) => Math.max(highest, entry.artifact.version), -1);
   const selected = candidates.filter((entry) => entry.artifact.version === highestVersion);
   return selected.length === 1 && selected[0].name === path.basename(filePath);
+}
+
+// A warm logical page can keep using the original Session after an append.
+// Only a fully verified read can seed this per-revision check. Retain a
+// digest, never transcript bytes or a reference to the source buffer.
+const TAIL_BYTES = 4096;
+const acceptedTails = new WeakMap();
+
+function coversAcceptedBytes(stat, snapshot) {
+  return stat.isFile() && String(stat.dev) === snapshot.fileIdentity.device
+    && String(stat.ino) === snapshot.fileIdentity.inode
+    && stat.size >= BigInt(snapshot.acceptedBytes);
+}
+
+async function verifyCachedArtifact(filePath, snapshot, signal) {
+  throwIfAborted(signal);
+  const { dependencySet, acceptedBytes } = snapshot;
+  const before = await statRegularArtifact(filePath, { bigint: true });
+  if (!coversAcceptedBytes(before, snapshot)) throw indexedSourceStaleError();
+  const identity = fileIdentity(before);
+  const tail = acceptedTails.get(dependencySet);
+  if (sameFileIdentity(identity, snapshot.fileIdentity) || sameFileIdentity(identity, tail?.verified)) return;
+  if (!tail) throw indexedSourceStaleError();
+
+  // DSH can discard an uncommitted suffix before appending. Check the end
+  // of the accepted prefix, not the current EOF. This catches rollbacks
+  // affecting the tail without scanning a growing transcript on every page.
+  const length = Math.min(acceptedBytes, TAIL_BYTES);
+  const bytes = Buffer.allocUnsafe(length);
+  const handle = await fsp.open(filePath, ARTIFACT_READ_FLAGS);
+  try {
+    if (!coversAcceptedBytes(await handle.stat({ bigint: true }), snapshot)) throw indexedSourceStaleError();
+    for (let offset = 0; offset < length;) {
+      throwIfAborted(signal);
+      const { bytesRead } = await handle.read(bytes, offset, length - offset, acceptedBytes - length + offset);
+      if (!bytesRead) throw indexedSourceStaleError();
+      offset += bytesRead;
+    }
+  } finally { await handle.close(); }
+  throwIfAborted(signal);
+  if (hashBuffer(bytes) !== tail.digest) throw indexedSourceStaleError();
+  const after = await statRegularArtifact(filePath, { bigint: true });
+  if (!coversAcceptedBytes(after, snapshot)) throw indexedSourceStaleError();
+  // Never certify a newer file state observed only after the read.
+  if (sameFileIdentity(identity, fileIdentity(after))) tail.verified = identity;
 }
 
 // DeepSeek-owned accepted-snapshot read boundary. Indexing reads the current
@@ -644,6 +694,10 @@ async function readCommittedArtifactPrefix(filePath, compression, signal, accept
     }
     buffer = stable.buffer.subarray(0, acceptedBytes);
     if (!await isSelectedGeneration(filePath, signal)) throw indexedSourceStaleError();
+    const { dependencySet } = acceptedSnapshot;
+    if (dependencySet && !acceptedTails.has(dependencySet)) {
+      acceptedTails.set(dependencySet, { digest: hashBuffer(buffer.subarray(-TAIL_BYTES)) });
+    }
   }
   const prefix = committedArtifactPrefix(buffer, compression);
   return {
@@ -1048,6 +1102,7 @@ function materializationEvidenceForSession(index, session) {
 }
 
 module.exports = {
+  verifyCachedArtifact,
   acceptedEvidence,
   DEEPSEEK_FORMAT_VERSION,
   DEEPSEEK_SUPPORTED_FORMAT_VERSIONS,

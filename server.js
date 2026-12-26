@@ -87,8 +87,8 @@ function sendJson(res, status, payload) {
   res.end(body);
 }
 
-function sendError(res, status, message, details, code) {
-  sendJson(res, status, { error: message, details, code });
+function sendError(res, status, message, details, code, reason) {
+  sendJson(res, status, { error: message, details, code, reason });
 }
 
 // Promise rejection reasons may be any value, including null or undefined.
@@ -244,6 +244,26 @@ function activeFailedProjectJob(state) {
   return job?.status === 'failed' && job.activeSourceRevision === state.activeSourceRevision
     && job.sourceKind === state.sourceKind
     && normalizeFsPath(job.sourceHome) === normalizeFsPath(activeSourceHome(state)) ? job : null;
+}
+
+function retainedSqliteJob(state) {
+  const job = activeFailedProjectJob(state);
+  return job?.sqliteLosses?.size && job.retainedIndexRevision === state.indexRevision
+    && sameProjectJobScope(state, job) ? job : null;
+}
+
+// Describe what the last blocked refresh actually found for this Session.
+// Never expose the job's private ID sets, or guess from a project-wide error.
+function staleSessionReason(state, sessionId) {
+  const job = sessionId && retainedSqliteJob(state);
+  if (!job) return;
+  switch (job.sqliteLosses.get(sessionId)?.kind) {
+    case 'missing': return 'sqlite_missing';
+    case 'missing_import': return 'sqlite_missing_import';
+    case 'sqlite':
+    case 'jsonl': return 'sqlite_shorter';
+    default: return job.sqliteCandidates?.has(sessionId) ? 'sqlite_pending' : undefined;
+  }
 }
 
 function requireIndex(state, res) {
@@ -1013,7 +1033,10 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
     job.status = 'failed';
     job.error = safeError.message || 'Indexing failed';
     job.errorCode = safeError.code || '';
-    if (safeError.sqliteLosses instanceof Map) job.sqliteLosses = safeError.sqliteLosses;
+    if (safeError.sqliteLosses instanceof Map) {
+      job.sqliteLosses = safeError.sqliteLosses;
+      job.sqliteCandidates = safeError.sqliteCandidates;
+    }
     job.historyMayBeIncomplete = safeError.historyMayBeIncomplete === true;
     job.diagnostics?.finish('failed', {
       buildMs: job.buildMs,
@@ -1123,6 +1146,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
   const server = http.createServer(async (req, res) => {
     const requestAbort = requestAbortContext(req, res);
+    let readingSessionId;
     try {
       const { pathname, searchParams } = parseQuery(req.url);
       if (state.historyViewer) {
@@ -1209,9 +1233,8 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
         }
         let confirmedSqliteLosses;
         if (body.confirmSqliteLossJobId !== undefined) {
-          const failed = activeFailedProjectJob(state);
-          if (!failed?.sqliteLosses?.size || body.confirmSqliteLossJobId !== failed.id
-              || failed.retainedIndexRevision !== state.indexRevision || !sameProjectJobScope(state, failed)
+          const failed = retainedSqliteJob(state);
+          if (!failed || body.confirmSqliteLossJobId !== failed.id
               || failed.projectPath.key !== selection.key) {
             sendError(res, 409, 'The previous refresh is no longer current. Reindex again.', undefined, 'INDEX_REVISION_RETIRED');
             return;
@@ -1311,6 +1334,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
       // Keep its warning on this response, outside the committed index.
       let historyMayBeIncomplete = false;
       async function readSession(capture, indexedSession) {
+        readingSessionId = indexedSession.id;
         const session = await materializeLeasedSession(capture, indexedSession, state.materializeSession);
         const adapter = requireSourceAdapter(capture.index.sourceKind);
         if (adapter.verifySessionRead) {
@@ -1696,6 +1720,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
         statusCode < 500 || PUBLIC_RUNTIME_ERROR_CODES.has(safeError.code)
           ? safeError.code
           : undefined,
+        safeError.code === 'INDEXED_SOURCE_STALE' ? staleSessionReason(state, readingSessionId) : undefined,
       );
     } finally {
       requestAbort.cleanup();

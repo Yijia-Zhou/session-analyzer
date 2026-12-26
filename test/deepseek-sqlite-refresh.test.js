@@ -35,6 +35,12 @@ async function projectApi(t, { sourceHome, repoRoot }) {
   return { base, refresh, request };
 }
 
+async function assertStale(request, url, reason) {
+  const stale = await request(url, undefined, 409);
+  assert.equal(stale.code, 'INDEXED_SOURCE_STALE', url);
+  assert.equal(stale.reason, reason, url);
+}
+
 function failWalCopies(t, file, independent, append, code) {
   // Invalidate the cached version. For the ownership case allow a stable catalog,
   // then change the WAL again as the independent JSONL header is opened.
@@ -426,6 +432,179 @@ test('SQLite loss confirmation is limited to the failed job, project and affecte
   assert.deepEqual((await request('/api/sessions')).sessions.map(s => s.sourceSessionId).sort(), ['a', 'c']);
 });
 
+for (const fallback of [false, true]) {
+  const source = fallback ? 'JSONL fallback' : 'SQLite';
+  test(source + ' confirmation rejects further shrinkage but permits growth below the old count', async t => {
+    const f = await fixture(t);
+    const header = f.session('shorter', 1);
+    for (let i = 0; i < 4; i++) f.insert(1, user(i, 'message ' + i));
+    const { refresh, request } = await projectApi(t, f);
+    const { state } = await refresh();
+    const timeline = '/api/sessions/deepseek-harness%3Ashorter/timeline?layer=main&indexRevision=';
+    const file = fallback && await f.legacy(header, 'message 0');
+    const append = event => fallback
+      ? fs.appendFile(file, JSON.stringify(event) + '\n') : f.insert(1, event);
+    if (fallback) {
+      f.db.exec('DELETE FROM sessions');
+      await append(user(1, 'message 1'));
+    } else f.db.exec('DELETE FROM events WHERE seq >= 2');
+    const first = await refresh();
+    assert.equal(first.job.sqliteLossCount, 1);
+    await assertStale(request, timeline + state.indexRevision, 'sqlite_shorter');
+
+    if (fallback) await f.legacy(header, 'message 0');
+    else f.db.exec('DELETE FROM events WHERE seq >= 1');
+    const worse = await refresh(f.repoRoot, first.job.id);
+    assert.equal(worse.job.status, 'failed');
+    assert.equal(worse.job.sqliteLossCount, 1);
+    assert.equal(worse.job.retainedIndexRevision, state.indexRevision);
+
+    await append(user(1, 'new continuation'));
+    const accepted = await refresh(f.repoRoot, worse.job.id);
+    assert.equal(accepted.job.status, 'succeeded');
+    const current = await request(timeline + accepted.state.indexRevision);
+    assert.equal(current.session.sourceFile.endsWith('.jsonl'), fallback);
+    assert.deepEqual(current.events.map(e => e.preview), ['message 0', 'new continuation']);
+  });
+}
+
+test('confirmation rejects a change of loss type at equal Raw count and allows restored IDs to drop out', async t => {
+  const f = await fixture(t);
+  const a = f.session('a', 1);
+  f.session('b', 2);
+  for (const segment of [1, 2]) {
+    f.insert(segment, user(0, 'first'));
+    f.insert(segment, user(1, 'second'));
+  }
+  const { refresh, request } = await projectApi(t, f);
+  const first = await refresh();
+  f.db.exec('DELETE FROM events WHERE seq = 1');
+  const shorter = await refresh();
+  assert.equal(shorter.job.sqliteLossCount, 2);
+  f.db.exec("DELETE FROM sessions WHERE session_id = 'a'");
+  await f.legacy(a, 'first');
+  const changed = await refresh(f.repoRoot, shorter.job.id);
+  assert.equal(changed.job.status, 'failed');
+  assert.equal(changed.job.sqliteLossCount, 2);
+  assert.equal(changed.job.retainedIndexRevision, first.state.indexRevision);
+  f.insert(2, user(1, 'second'));
+  const accepted = await refresh(f.repoRoot, changed.job.id);
+  assert.equal(accepted.job.status, 'succeeded');
+  const { sessions } = await request('/api/sessions');
+  assert.deepEqual(sessions.map(s => [s.sourceSessionId, path.extname(s.sourceFile), s.rawEventCount]).sort(),
+    [['a', '.jsonl', 2], ['b', '.sqlite', 3]]);
+});
+
+test('new marker and SQL claims protect former JSONL Sessions even without prior SQLite history', async t => {
+  const f = await fixture(t);
+  for (const id of ['warm', 'cold']) {
+    await f.legacy({ id, version: 4, cwd: f.repoRoot, createdAt: 1234, isSeeded: false, delegationDepth: 0 }, id);
+  }
+  const { refresh, request } = await projectApi(t, f);
+  const { state } = await refresh();
+  const root = id => '/api/sessions/deepseek-harness%3A' + id + '/';
+  const timeline = (id, layer = 'main') => root(id) + 'timeline?layer=' + layer + '&indexRevision=' + state.indexRevision;
+  const warm = await request(timeline('warm'));
+  const raw = await request(timeline('warm', 'raw'));
+  const detailUrl = root('warm') + 'events/' + encodeURIComponent(warm.events[0].id) + '/detail?layer=main';
+  const rawUrl = root('warm') + 'raw/' + encodeURIComponent(raw.events.at(-1).id);
+  await fs.writeFile(path.join(f.dir, sha('warm') + '.json'), '{}');
+  f.session('cold', 1);
+  f.insert(1, user(0, 'imported cold'));
+  f.db.exec('PRAGMA user_version=4');
+  await assertStale(request, timeline('warm'));
+  const failed = await refresh();
+  assert.equal(failed.job.errorCode, 'DEEPSEEK_SCHEMA_UNSUPPORTED');
+  assert.equal(failed.job.sqliteLossCount, 2);
+  assert.equal(failed.job.retainedIndexRevision, state.indexRevision);
+  assert.equal((await request('/api/sessions?q=warm')).sessions[0].sourceSessionId, 'warm');
+  for (const url of [timeline('warm'), timeline('cold'), detailUrl, rawUrl]) {
+    await assertStale(request, url, 'sqlite_missing_import');
+  }
+  f.db.exec('PRAGMA user_version=3');
+  f.session('warm', 2);
+  f.insert(2, user(0, 'imported warm'));
+  const recovered = await refresh();
+  assert.equal(recovered.job.status, 'succeeded');
+  assert.equal(recovered.state.refreshFailure, undefined);
+  assert.deepEqual((await request('/api/sessions')).sessions.map(s => s.title).sort(), ['imported cold', 'imported warm']);
+});
+
+test('a corrupt database header counts both SQLite and newly routed JSONL disappearances', async t => {
+  const f = await fixture(t);
+  const header = f.session('prior', 1);
+  f.insert(1, user(0, 'prior'));
+  for (const id of ['a', 'b', 'independent']) await f.legacy({ ...header, id }, id);
+  f.db.close();
+  const { refresh, request } = await projectApi(t, f);
+  const { state } = await refresh();
+  const timeline = id => '/api/sessions/deepseek-harness%3A' + id + '/timeline?layer=main';
+  for (const id of ['a', 'b']) await fs.writeFile(path.join(f.dir, sha(id) + '.json'), '{');
+  const damaged = await fs.readFile(f.file);
+  damaged.fill(0, 0, 16);
+  await fs.writeFile(f.file, damaged);
+  await assertStale(request, timeline('prior'));
+  const { job } = await refresh();
+  assert.equal(job.sqliteLossCount, 3);
+  assert.equal(job.retainedIndexRevision, state.indexRevision);
+  await assertStale(request, timeline('prior'), 'sqlite_missing');
+  await assertStale(request, timeline('a'), 'sqlite_missing_import');
+  const accepted = await refresh(f.repoRoot, job.id);
+  assert.equal(accepted.job.status, 'succeeded');
+  assert.equal(state.totals.sessionCount - accepted.state.totals.sessionCount, job.sqliteLossCount);
+  assert.deepEqual((await request('/api/sessions')).sessions.map(s => s.sourceSessionId), ['independent']);
+});
+
+test('a blocked mixed refresh reports losses and stale reasons for the affected Sessions only', async t => {
+  const f = await fixture(t);
+  const header = f.session('missing', 1);
+  f.insert(1, user(0, 'first'));
+  f.session('growing', 2);
+  f.insert(2, user(0, 'second'));
+  for (const id of ['broken', 'migrated', 'edited']) await f.legacy({ ...header, id }, id);
+  const partial = await f.legacy({ ...header, id: 'partial' }, 'original');
+  await fs.appendFile(partial, JSON.stringify(user(1, 'missing continuation')) + '\n');
+  const deleted = await f.legacy({ ...header, id: 'deleted' });
+  const { refresh, request } = await projectApi(t, f);
+  const { state } = await refresh();
+  const timeline = (id, revision = state.indexRevision) =>
+    '/api/sessions/deepseek-harness%3A' + id + '/timeline?layer=main&indexRevision=' + revision;
+  await request(timeline('migrated'));
+  f.db.exec("DELETE FROM sessions WHERE session_id = 'missing'");
+  f.insert(2, user(1, 'continued'));
+  f.session('broken', 3);
+  f.insert(3, user(0, 'unreadable'), 2); // Valid SQL header but the event cannot be decoded.
+  f.session('migrated', 4);
+  f.insert(4, user(0, 'imported'));
+  f.session('partial', 5);
+  f.insert(5, user(0, 'original'));
+  await fs.unlink(deleted);
+  await f.legacy({ ...header, id: 'edited' }, 'rewritten');
+  await assertStale(request, timeline('migrated'));
+  const failed = await refresh();
+  assert.equal(failed.job.status, 'failed');
+  assert.equal(failed.job.sqliteLossCount, 3);
+  assert.equal(failed.job.sqliteLosses, undefined);
+  assert.equal(failed.job.sqliteCandidates, undefined);
+  const retained = await request('/api/state');
+  assert.equal(retained.indexRevision, state.indexRevision);
+  assert.equal(retained.refreshFailure.sqliteLossCount, 3);
+  assert.equal(retained.totals.sessionCount, 7);
+  await assertStale(request, timeline('missing'), 'sqlite_missing');
+  await assertStale(request, timeline('broken'), 'sqlite_missing_import');
+  await assertStale(request, timeline('partial'), 'sqlite_shorter');
+  await assertStale(request, timeline('migrated'), 'sqlite_pending');
+  await assertStale(request, timeline('growing'), 'sqlite_pending');
+  await assertStale(request, timeline('deleted'));
+  await assertStale(request, timeline('edited'));
+  const accepted = await refresh(f.repoRoot, failed.job.id);
+  assert.equal(accepted.job.status, 'succeeded');
+  assert.deepEqual((await request('/api/sessions')).sessions.map(s => s.sourceSessionId).sort(),
+    ['edited', 'growing', 'migrated', 'partial']);
+  f.insert(5, user(1, 'new continuation'));
+  await assertStale(request, timeline('partial', accepted.state.indexRevision));
+});
+
 test('a confirmed SQLite loss never bypasses a new operational failure', async t => {
   const f = await fixture(t);
   const h = f.session('existing', 1);
@@ -446,6 +625,9 @@ test('a confirmed SQLite loss never bypasses a new operational failure', async t
   assert.equal(retry.job.retainedIndexRevision, first.state.indexRevision);
   assert.equal(retry.job.sqliteLossCount, undefined);
   await request('/api/project', { repoRoot: f.repoRoot, confirmSqliteLossJobId: retry.job.id }, 409);
+  t.mock.restoreAll();
+  f.db.exec("PRAGMA user_version=3; DELETE FROM sessions WHERE session_id = 'existing'");
+  await assertStale(request, '/api/sessions/deepseek-harness%3Aexisting/timeline?layer=main');
 });
 
 for (const condition of ['damaged page', 'truncated file', 'unsupported schema']) {

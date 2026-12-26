@@ -247,6 +247,9 @@ const state = {
   projectRefreshNoticeTimer: 0,
   projectRefreshing: false,
   refreshHistoryMayBeIncomplete: false,
+  staleSessionLoad: false,
+  summaryBeforeStaleRead: null,
+  failedRefreshGeneration: 0,
   incompleteHistoryIds: new Set(),
   projectChooserRequestId: 0,
   projectReturning: false,
@@ -800,6 +803,7 @@ function api(path, options = {}) {
   let paginationRequest = null;
   let historySessionId;
   const historyIds = state.incompleteHistoryIds;
+  const refreshGeneration = state.failedRefreshGeneration;
   const method = String(init.method || 'GET').toUpperCase();
   if (method === 'GET') {
     const url = new URL(path, window.location.origin);
@@ -835,7 +839,7 @@ function api(path, options = {}) {
     return body;
   };
   if (staticTransport) return staticTransport.request(requestPath, { ...init, onProjectSearchProgress }).then(validatePage);
-  const request = (allowBusyRetry) => fetch(requestPath, init).then(async (res) => {
+  const request = (allowRetry) => fetch(requestPath, init).then(async (res) => {
     let body;
     try {
       body = await res.json();
@@ -844,7 +848,7 @@ function api(path, options = {}) {
       throw error;
     }
     if (!res.ok) {
-      if (allowBusyRetry
+      if (allowRetry
           && method === 'GET'
           && res.status === 503
           && body?.code === 'MATERIALIZATION_BUSY') {
@@ -861,6 +865,13 @@ function api(path, options = {}) {
       const error = new Error(sourceFailureMessage(body?.code, body?.error || `HTTP ${res.status}`));
       error.status = res.status;
       error.code = body?.code;
+      if (isDeepSeekStaleRead(error)) {
+        // The response may have crossed a blocked replacement without a revision change.
+        if (allowRetry && method === 'GET' && refreshGeneration !== state.failedRefreshGeneration
+            && !init.signal?.aborted) return request(false);
+        error.reason = body?.reason;
+        error.message = t(staleRecoveryKey(error));
+      }
       error.details = body?.details;
       error.sessionFallback = body?.sessionFallback;
       throw error;
@@ -924,6 +935,7 @@ function projectName(repoRoot) {
 function setProjectHeader(repoRoot, summary, status = repoRoot ? 'ready' : 'idle') {
   updateProjectSwitchControl({ displayRoot: repoRoot, returnRoot: state.repoRoot });
   if (!el.stateLine) return;
+  state.summaryBeforeStaleRead = null;
   el.stateLine.textContent = summary || '';
   el.stateLine.title = summary || '';
   el.stateLine.dataset.state = status;
@@ -1986,6 +1998,7 @@ async function pollProjectRefreshJob(jobId, requestId) {
       renderSessionHistoryNotice(state.sessions.find(item => item.id === state.selectedSessionId));
     }
     if (job.status === 'cancelled') throw new Error(t('indexingCancelled'));
+    if (state.sourceKind === 'deepseek-harness') refreshStaleSessionReads();
     throw Object.assign(new Error(projectFailureMessage(job)), { dataMayBeStale: job.dataMayBeStale, refreshJob: job });
   }
   scheduleProjectRefreshPoll(jobId, requestId);
@@ -2198,6 +2211,7 @@ function recordTimelineEventState(desiredContext = state.timelineDataContext) {
 }
 
 function resetCommittedTimelineEventState() {
+  clearStaleSessionError();
   timelineEventStateApi.resetTimelineEventState(state);
   return recordTimelineEventState('');
 }
@@ -4128,12 +4142,40 @@ function renderInspectorSource(event, detail = null) {
   </section>`;
 }
 
+// The retained revision can now have a different explanation for the same 409.
+// Re-read failed views only. A replacement index still requires an explicit click.
+function refreshStaleSessionReads() {
+  state.failedRefreshGeneration += 1;
+  if (state.searchScope !== 'session' || !state.selectedSessionId) return;
+  let staleDetail = false;
+  for (const [key, error] of Object.entries(state.detailErrors)) {
+    if (!isIndexedSourceStaleError(error)) continue;
+    delete state.detailErrors[key];
+    staleDetail = true;
+  }
+  if (state.staleSessionLoad) {
+    selectSession(state.selectedSessionId, { preserveReadingHistory: true }).catch(showError);
+    return;
+  }
+  clearStaleSessionError();
+  if (staleDetail) {
+    advancePresentationRevision('detailPresentationRevision');
+    renderTimeline({ preserveAttemptDisclosures: true });
+  }
+  if (el.detail.querySelector('[data-source-stale]')) {
+    const view = state.mobileView;
+    renderCurrentDetailView();
+    if (state.mobileView !== view) setMobileView(view, { scroll: false });
+  }
+}
+
 function detailErrorState(error) {
   if (error && typeof error === 'object' && typeof error.message === 'string') {
     return {
       message: error.message,
       status: error.status,
       code: error.code,
+      reason: error.reason,
     };
   }
   return { message: String(error || '') };
@@ -4143,10 +4185,26 @@ function isIndexedSourceStaleError(error) {
   return error?.status === 409 && error?.code === 'INDEXED_SOURCE_STALE';
 }
 
+function isDeepSeekStaleRead(error) {
+  return state.sourceKind === 'deepseek-harness' && isIndexedSourceStaleError(error);
+}
+
+function staleRecoveryKey(error) {
+  switch (error.reason) {
+    case 'sqlite_pending': return 'deepseekSessionPending';
+    case 'sqlite_shorter': return 'deepseekSessionShorter';
+    case 'sqlite_missing': return 'deepseekSessionMissing';
+    case 'sqlite_missing_import': return 'deepseekSessionMissingImport';
+    default: return 'indexedSourceStaleRecovery';
+  }
+}
+
 function renderDetailFailure(error, actionAttribute, retryAction = 'retry-detail') {
   if (isIndexedSourceStaleError(error)) {
-    return `<div class="notice warning"><p>${escapeHtml(t('indexedSourceStaleRecovery'))}</p></div>
-      <button class="smallBtn" type="button" ${actionAttribute}="reindex-project">${escapeHtml(t('reindexCurrentProject'))}</button>`;
+    const key = staleRecoveryKey(error);
+    const warning = `<div class="notice warning" data-source-stale><p>${escapeHtml(t(key))}</p></div>`;
+    if (key !== 'indexedSourceStaleRecovery') return warning;
+    return `${warning}<button class="smallBtn" type="button" ${actionAttribute}="reindex-project">${escapeHtml(t('reindexCurrentProject'))}</button>`;
   }
   return `<div class="notice error"><p>${escapeHtml(error?.message || String(error || ''))}</p></div>
     <button class="smallBtn" type="button" ${actionAttribute}="${retryAction}">${escapeHtml(t(retryAction === 'retry-raw' ? 'retryRaw' : 'retryDetail'))}</button>`;
@@ -6822,6 +6880,7 @@ async function loadSessions(options = {}) {
         preserveReadingHistory: sameReadingScope && delegatedSessionId === previousSessionId,
       });
       recordAutomaticSelectionSettled();
+      if (suggestionResult === false) return false;
     }
   }
   renderSearchAssistChips();
@@ -7070,7 +7129,7 @@ async function drillDownProjectResult(sessionId) {
   if (!result || !latest) return false;
   if (result.historyMayBeIncomplete) state.incompleteHistoryIds.add(sessionId);
   leaveHistoryEvidence();
-  state.readingNavigationId += 1;
+  const readingNavigationId = ++state.readingNavigationId;
   state.readingHistory = [];
   const returnContext = {
     sessionId,
@@ -7114,8 +7173,8 @@ async function drillDownProjectResult(sessionId) {
     loadAnalysis(sessionId),
     loadTimelineThroughIndex(latest.timelineIndex),
     refreshFileSuggestions(),
-  ]);
-  if (!loaded[1]
+  ]).catch(error => handleSessionLoadError(error, readingNavigationId, 'events'));
+  if (!loaded || !loaded[1]
       || state.searchScope !== 'session'
       || state.selectedSessionId !== sessionId
       || !state.projectReturnContext
@@ -7175,9 +7234,32 @@ function renderSessionHistoryBadge(session) {
     : '';
 }
 
+function clearStaleSessionError() {
+  if (state.staleSessionLoad) el.loadMoreBtn.hidden = false;
+  state.staleSessionLoad = false;
+  if (state.summaryBeforeStaleRead !== null) setProjectHeader(state.repoRoot, state.summaryBeforeStaleRead);
+}
+
+function handleSessionLoadError(error, readingNavigationId, mobileView) {
+  if (!isDeepSeekStaleRead(error)) throw error;
+  if (state.searchScope !== 'session' || state.readingNavigationId !== readingNavigationId) return false;
+  state.staleSessionLoad = true;
+  showError(error);
+  el.sessionHeader.querySelector('[data-incomplete-history]')?.remove();
+  el.sessionHeader.insertAdjacentHTML('beforeend',
+    `<p class="notice warning" data-source-stale>${escapeHtml(error.message)}</p>`);
+  el.analysisPanel.replaceChildren();
+  el.resultSummary.replaceChildren();
+  if (!state.currentEvents.length) replaceTimelineRoot('', 'non-main');
+  resetTimelineScroll();
+  updateLoadMoreButton();
+  if (mobileView) setMobileView(mobileView);
+  return false;
+}
+
 function renderSessionHistoryNotice(session) {
   el.sessionHeader.querySelector('[data-incomplete-history]')?.remove();
-  if (sessionHistoryMayBeIncomplete(session)) {
+  if (!state.staleSessionLoad && sessionHistoryMayBeIncomplete(session)) {
     const message = session.sourceFile?.endsWith('.sqlite') ? 'deepseekSqliteHistoryNotice' : 'deepseekHistoryNotice';
     el.sessionHeader.querySelector('.sessionMeta')?.insertAdjacentHTML('afterend',
       `<p class="notice warning" data-incomplete-history>${escapeHtml(t(message))}</p>`);
@@ -7300,6 +7382,7 @@ function renderSessions() {
 
 function renderProjectSearchView() {
   if (state.searchScope !== 'project') return;
+  clearStaleSessionError();
   syncMainPresentationUi();
   const active = hasActiveSearchExpression();
   const noResults = active && !state.projectSearchLoading && state.projectSearchTotal === 0;
@@ -7499,7 +7582,8 @@ async function selectSession(sessionId, options = {}) {
       if (result.status === 'rejected') throw result.reason;
       return result.value;
     })
-    : await Promise.all(requests);
+    : await Promise.all(requests).catch(error => handleSessionLoadError(error, readingNavigationId, options.mobileView));
+  if (!loaded) return false;
   if (readingNavigationId === state.readingNavigationId
       && selectionIntentId === state.eventSelectionIntentId && options.mobileView) setMobileView(options.mobileView);
   return loaded[2];
@@ -8309,6 +8393,7 @@ async function changeLayer(layerId, options = {}) {
 
 function updateLoadMoreButton() {
   if (!el.loadMoreBtn) return;
+  el.loadMoreBtn.hidden = state.staleSessionLoad;
   const readingPending = state.readingRestoration?.current();
   const replacementRetry = currentTimelineReplacementRetry();
   const hasMore = !historyExcerptActive() && (Boolean(replacementRetry) || state.offset < state.timelineTotal);
@@ -12397,6 +12482,7 @@ function showError(error) {
   if (state.selectingProject) {
     setProjectHeader('', error.message, 'error');
   } else {
+    if (isDeepSeekStaleRead(error)) state.summaryBeforeStaleRead ??= el.stateLine.textContent;
     el.stateLine.textContent = error.message;
     el.stateLine.title = error.message;
     el.stateLine.dataset.state = 'error';

@@ -79,7 +79,7 @@ const allowedZhTermsByPath = new Map([
   ['ui.deepseekHistoryIncomplete', new Set(['sqlite'])],
   ['ui.deepseekHistoryNotice', new Set(['sqlite'])],
   ['ui.deepseekSqliteHistoryNotice', new Set(['sqlite'])],
-  ['ui.deepseekReindexLoss', new Set(['sqlite'])],
+  ['ui.deepseekSessionMissingImport', new Set(['sqlite'])],
   ['foldingCondition.codeModeScriptOperation.1', new Set(['code', 'mode'])],
   ['kind.code_mode_operation', new Set(['code', 'mode'])],
   ['logicalLabel.Code Mode operation', new Set(['code', 'mode'])],
@@ -243,9 +243,9 @@ test('i18n resolves supported locales and falls back predictably', () => {
 });
 
 test('count interpolation selects the singular form only where a locale defines one', () => {
-  assert.match(i18n.t('en', 'ui', 'deepseekReindexLoss', { count: 1 }), /1 SQLite session may/);
-  assert.match(i18n.t('en', 'ui', 'deepseekReindexLoss', { count: 2 }), /2 SQLite sessions may/);
-  assert.match(i18n.t('zh-CN', 'ui', 'deepseekReindexLoss', { count: 1 }), /1 个 SQLite 会话/);
+  assert.match(i18n.t('en', 'ui', 'deepseekReindexLoss', { count: 1 }), /1 session may/);
+  assert.match(i18n.t('en', 'ui', 'deepseekReindexLoss', { count: 2 }), /2 sessions may/);
+  assert.match(i18n.t('zh-CN', 'ui', 'deepseekReindexLoss', { count: 1 }), /1 个会话/);
   assert.equal(i18n.t('en', 'ui', 'toolCountShort', { count: 1 }), '1 tool');
   assert.equal(i18n.t('en', 'ui', 'toolCountShort', { count: 0 }), '0 tools');
   assert.equal(i18n.t('en', 'ui', 'toolCountShort', { count: 2 }), '2 tools');

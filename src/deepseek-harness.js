@@ -5,7 +5,6 @@ const { deepSeekShellResult } = require('./deepseek-shell-result');
 const { createSourceDiagnostics } = require('./source-diagnostics');
 
 const path = require('node:path');
-const { isDeepStrictEqual } = require('node:util');
 const fsp = require('node:fs/promises');
 const { createTranscriptMarkdownRenderer } = require('./shared/transcript-markdown');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
@@ -4110,6 +4109,7 @@ async function collectSessionHeaders(root, signal, onDiagnostic, catalog, previo
       }
       records.push({
         historyMayBeIncomplete, replacesSqlite, pendingClaims: catalog.pendingClaims,
+        previouslyIndexedJsonl: Boolean(prior && prior.sourceFile !== sqlite.SOURCE_FILE),
         filePath, relFile, header, bytes: Number(stat.size), mtime: stat.mtime,
         identity: storage.fileIdentity(stat), sessionsRoot: root, routingDigest: catalog.routingDigest,
       });
@@ -4119,6 +4119,27 @@ async function collectSessionHeaders(root, signal, onDiagnostic, catalog, previo
     }
   }
   return { records, fileCount: fileCount + catalog.sessions.length, skipped };
+}
+
+function collectSqliteLosses(previous, index, catalog) {
+  // A route or SQL claim can hide a previously readable JSONL even when
+  // the import itself failed to parse. Do not count ordinary JSONL deletions.
+  const losses = new Map();
+  for (const old of previous.sessions) {
+    const next = index.sessionsById.get(old.id);
+    const wasSqlite = old.sourceFile === sqlite.SOURCE_FILE;
+    if (next?.sourceFile === sqlite.SOURCE_FILE) {
+      if (next.rawEventCount < old.rawEventCount) losses.set(old.id, { kind: 'sqlite', count: next.rawEventCount });
+    } else if (!next && (wasSqlite || catalog.owns(old.sourceSessionId))) {
+      losses.set(old.id, { kind: wasSqlite ? 'missing' : 'missing_import', count: 0 });
+    } else {
+      // Recheck retained JSONL and unexplained deletions together. An
+      // import can arrive after a file's turn in the parsing loop.
+      (catalog.pendingClaims ??= new Set()).add(old.sourceSessionId);
+      if (wasSqlite) losses.set(old.id, { kind: 'jsonl', count: next.rawEventCount });
+    }
+  }
+  return losses;
 }
 
 async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, onDiagnostic, ...options }) {
@@ -4134,32 +4155,33 @@ async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, on
   const prior = options.previousIndex;
   const previous = prior?.sourceKind === SOURCE_KIND && prior.sessionsRoot === sessionsRoot
     && projectSelection(prior.repoRoot).key === selectedProject.key ? prior : null;
-  const { index, issue, unverified } = await sqlite.withCatalog(sessionsRoot, signal, diagnostics.add, async catalog => {
+  const { index, issue, unverified, losses } = await sqlite.withCatalog(sessionsRoot, signal, diagnostics.add, async catalog => {
     const headers = await collectSessionHeaders(sessionsRoot, signal, diagnostics.add, catalog, previous);
     const index = await indexSessionHeaders(headers, {
       resolvedRepo, sessionsRoot, startedAt, diagnostics, signal, onProgress, context, sqliteCatalog: catalog,
     });
-    return { index, issue: catalog.issue, unverified: catalog.unverified };
+    const losses = previous && collectSqliteLosses(previous, index, catalog);
+    return { index, issue: catalog.issue, unverified: catalog.unverified, losses };
   });
   if (!previous) return index;
 
-  // Only parsed Sessions in this project can replace the last good histories.
-  // Recompute on every attempt. Confirmation covers the exact IDs and losses,
-  // never a change in scope or a failure to obtain a stable snapshot.
-  const losses = new Map();
-  for (const old of previous.sessions) {
-    if (old.sourceFile !== sqlite.SOURCE_FILE) continue;
-    const next = index.sessionsById.get(old.id);
-    if (!next) losses.set(old.id, 'missing');
-    else if (next.sourceFile !== sqlite.SOURCE_FILE) losses.set(old.id, 'jsonl');
-    else if (next.rawEventCount < old.rawEventCount) losses.set(old.id, next.rawEventCount);
-  }
-  if (!losses.size || isDeepStrictEqual(losses, options.confirmedSqliteLosses)) return index;
+  // A live writer may add records or restore whole Sessions between the
+  // prompt and confirmation. Only new, changed or worse losses need consent.
+  if (!losses.size || [...losses].every(([id, loss]) => {
+    const confirmed = options.confirmedSqliteLosses?.get(id);
+    return confirmed?.kind === loss.kind && loss.count >= confirmed.count;
+  })) return index;
   disposeProjectQueryStore(index.projectQueryStore);
-  const failure = issue || storage.storageError('Some SQLite Sessions would disappear or have shorter histories.',
+  // Keep only ID membership for guidance on the retained revision. A
+  // missing loss entry alone does not establish that an import succeeded.
+  const sqliteCandidates = new Set();
+  for (const session of index.sessions) {
+    if (session.sourceFile === sqlite.SOURCE_FILE) sqliteCandidates.add(session.id);
+  }
+  const failure = issue || storage.storageError('Some Sessions would disappear or have shorter histories.',
     'DEEPSEEK_HISTORY_INCOMPLETE');
   throw Object.assign(new Error(failure.message, { cause: failure }), {
-    code: failure.code, historyMayBeIncomplete: Boolean(unverified), sqliteLosses: losses,
+    code: failure.code, historyMayBeIncomplete: Boolean(unverified), sqliteLosses: losses, sqliteCandidates,
   });
 }
 

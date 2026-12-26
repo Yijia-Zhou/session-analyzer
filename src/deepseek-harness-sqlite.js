@@ -300,18 +300,21 @@ async function historyWarningsForIndex(index, signal) {
 }
 
 // Even a cached timeline must not bypass a newly committed import.
-// The cached bytes were verified on materialization. Recheck the file
-// identity and generation before serving them, without decoding again.
+// An uncertain owner warrants a warning, not a different append policy.
 async function verifySessionRead(index, session, signal) {
   const { target, acceptedSnapshot } = storage.materializationEvidenceForSession(index, session);
   if (session.sourceFile !== SOURCE_FILE) {
-    await assertNotImported(acceptedSnapshot, signal);
-    const current = await storage.statRegularArtifact(target, { bigint: true }).catch(error => {
-      if (['ENOENT', 'ENOTDIR', 'SOURCE_ARTIFACT_UNREADABLE'].includes(error.code)) throw storage.indexedSourceStaleError();
+    try {
+      await storage.verifyCachedArtifact(target, acceptedSnapshot, signal);
+      if (!await storage.isSelectedGeneration(target, signal)) throw storage.indexedSourceStaleError();
+    } catch (error) {
+      storage.throwIfAborted(signal);
+      if (['ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'SOURCE_ARTIFACT_UNREADABLE'].includes(error.code)) {
+        throw storage.indexedSourceStaleError();
+      }
       throw deepSeekSqliteError(error);
-    });
-    if (!storage.sameFileIdentity(storage.fileIdentity(current), acceptedSnapshot.fileIdentity)
-        || !await storage.isSelectedGeneration(target, signal)) throw storage.indexedSourceStaleError();
+    }
+    await assertNotImported(acceptedSnapshot, signal);
   }
   if (session.historyMayBeIncomplete || unverifiedReads.has(acceptedSnapshot.dependencySet)) return true;
   try {

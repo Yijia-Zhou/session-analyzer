@@ -138,6 +138,67 @@ test('DSH rechecks SQLite claims before indexing JSONL and keeps unrelated live 
   assert.equal((await deepSeekAdapter.query.filterSessions(index, { q: 'obsolete content' })).matchingEventTotal, 0);
 });
 
+for (const claim of ['route', 'SQL ID', 'route moved aside']) {
+  test('confirmation cannot hide a JSONL claimed during parsing by a new ' + claim, async t => {
+    const f = await fixture(t);
+    const header = f.session('prior', 1);
+    f.insert(1, user(0, 'prior'));
+    await f.legacy({ ...header, id: 'live' });
+    const previousIndex = await buildDeepSeekIndex(f);
+    f.db.exec('DELETE FROM sessions');
+    let confirmedSqliteLosses;
+    await assert.rejects(buildDeepSeekIndex({ ...f, previousIndex }), error => {
+      confirmedSqliteLosses = error.sqliteLosses;
+      assert.deepEqual([...confirmedSqliteLosses.keys()], ['deepseek-harness:prior']);
+      return true;
+    });
+    const options = { ...f, previousIndex, confirmedSqliteLosses };
+    const marker = path.join(f.dir, sha('live') + '.json');
+    if (claim === 'route moved aside') {
+      // DSH can retire a route after the admission check but before publication.
+      const lstat = fs.lstat;
+      t.mock.method(fs, 'lstat', async (target, ...args) => {
+        const stat = await lstat(target, ...args);
+        if (target === marker) await fs.rename(marker, marker + '.unreadable-1234');
+        return stat;
+      });
+    }
+    await assert.rejects(buildDeepSeekIndex({ ...options, onProgress({ phase, sessionId }) {
+      if (phase !== 'parsing' || sessionId !== 'live') return;
+      if (claim !== 'SQL ID') writeFileSync(marker, '{');
+      else {
+        f.session('live', 2);
+        f.insert(2, user(0, 'imported'));
+      }
+    } }), { code: 'DEEPSEEK_SOURCE_BUSY' });
+    await assert.rejects(buildDeepSeekIndex({ ...f, previousIndex }), error => {
+      assert.equal(error.sqliteLosses.size, claim === 'route' ? 2 : 1);
+      assert.equal(error.sqliteCandidates.has('deepseek-harness:live'), claim === 'SQL ID');
+      return true;
+    });
+  });
+}
+
+for (const removed of [false, true]) {
+  test('refresh rechecks a late claim for ' + (removed ? 'a removed JSONL' : 'an already parsed JSONL'), async t => {
+    const f = await fixture(t);
+    const header = { version: 4, cwd: f.repoRoot, createdAt: 1234, isSeeded: false, delegationDepth: 0 };
+    const a = await f.legacy({ ...header, id: 'a' });
+    await f.legacy({ ...header, id: 'b' });
+    const previousIndex = await buildDeepSeekIndex(f);
+    let first;
+    if (removed) {
+      await fs.unlink(a);
+      first = 'a';
+    }
+    await assert.rejects(buildDeepSeekIndex({ ...f, previousIndex, onProgress({ phase, sessionId }) {
+      if (phase !== 'parsing') return;
+      if (!first) first = sessionId;
+      else writeFileSync(path.join(f.dir, sha(first) + '.json'), '{}');
+    } }), { code: 'DEEPSEEK_SOURCE_BUSY' });
+  });
+}
+
 test('DSH SQLite follows the immutable parent chain, not an inconsistent path index', async t => {
   const f = await fixture(t);
   f.session('parent', 1);

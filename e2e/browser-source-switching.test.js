@@ -1710,7 +1710,7 @@ test('browser warns only on retained DeepSeek JSONL after an unsupported SQLite 
   await refresh.click();
   await failure.waitFor();
   assert.match(await failure.textContent(), /暂不支持此 SQLite 数据库版本.*可能不是最新/);
-  assert.match(await failure.textContent(), /1 个 SQLite 会话.*源文件不会改变/);
+  assert.match(await failure.textContent(), /1 个会话.*源文件不会改变/);
   assert.ok(await failure.getByRole('button', { name: '仍然重新索引' }).isVisible());
   assert.equal(await badge.count(), 1);
   assert.ok(await legacy.locator(badge).isVisible());
@@ -1729,6 +1729,87 @@ test('browser warns only on retained DeepSeek JSONL after an unsupported SQLite 
   assert.equal(await badge.count(), 0);
   assert.equal(await notice.count(), 0);
 });
+
+for (const locale of ['en', 'zh-CN']) {
+  test(`browser updates retained DeepSeek Session, Detail and Raw guidance after each blocked reindex (${locale})`, async t => {
+    const f = await deepSeekSqliteFixture(t);
+    const header = f.session('missing', 1, { createdAt: 100 });
+    f.insert(1, { ...sqliteUserMessage(0, 'removed session'), time: 100 });
+    f.session('shorter', 2, { createdAt: 200 });
+    f.insert(2, { ...sqliteUserMessage(0, 'shorter history'), time: 200 });
+    f.insert(2, { ...sqliteUserMessage(1, 'removed message'), time: 201 });
+    f.session('other', 4, { createdAt: 300 });
+    f.insert(4, { ...sqliteUserMessage(0, 'unaffected session'), time: 300 });
+    await f.legacy({ ...header, id: 'target', createdAt: 1234 }, 'original session');
+    const index = await requireSourceAdapter('deepseek-harness').buildIndex(f);
+    const collapsed = { id: 'custom:collapsed', name: 'Collapsed', rules: { fallback: 'collapsed', kindStates: {}, conditions: [] } };
+    const { page, requestedPaths } = await openApp(t, index, {
+      locale, skipProjectReindex: true, beforeGoto: installWave1bM2SourceBundle,
+      localStorage: { 'sessionAnalyzer.customProfiles': JSON.stringify([collapsed]), 'sessionAnalyzer.profile': collapsed.id },
+    });
+    const zh = locale === 'zh-CN';
+    const action = zh ? '仍然重新索引' : 'Reindex anyway';
+    const readError = zh ? /上次重新索引.*无法.*读取/ : /last reindex could not read/;
+    const disabled = zh ? /旧 JSONL 副本已停用/ : /old JSONL copy is disabled/;
+    const session = id => page.locator(`[data-session-id="deepseek-harness:${id}"]`);
+    const notice = page.locator('#sessionHeader [data-source-stale]');
+    const raw = page.locator('#detail .rawRefsView [data-source-stale]');
+    const inline = page.locator('#timeline .eventBody [data-source-stale]');
+    const inspector = page.locator('#detail .inspectorDetailBody [data-source-stale]');
+    const refresh = page.locator('#projectRefreshBtn');
+    const confirm = page.getByRole('button', { name: action });
+    const failedRead = async (id, pattern) => {
+      await session(id).click();
+      await notice.filter({ hasText: pattern }).waitFor();
+      assert.equal(await notice.textContent(), await page.locator('#stateLine').textContent());
+      assert.equal(await page.locator('#loadMoreBtn').isVisible(), false);
+      assert.ok(await confirm.isVisible());
+      return notice.textContent();
+    };
+
+    // Claim the JSONL after we loaded the timeline. The first read only knows that the index is stale.
+    await page.locator('#timeline').getByText('original session').first().waitFor();
+    await fsp.writeFile(path.join(f.dir, sha('target') + '.json'), '{}');
+    f.db.exec("DELETE FROM sessions WHERE session_id='missing'; DELETE FROM events WHERE seq=1");
+    await page.locator('#timeline .eventKind').first().click();
+    await page.locator('#detail [data-detail-action="reindex-project"]').waitFor();
+    await page.locator('#detail [data-detail-action="raw"]').click();
+    await page.locator('#detail .rawRefsView [data-detail-action="reindex-project"]').click();
+    await confirm.waitFor();
+    await raw.filter({ hasText: disabled }).waitFor();
+    const missingImport = await raw.textContent();
+    assert.match(missingImport, readError);
+    assert.ok(!missingImport.includes(action));
+    await inline.filter({ hasText: missingImport }).waitFor();
+    assert.doesNotMatch(await page.locator('#stateLine').textContent(), /来源转录已发生变化|source transcript changed/);
+    await page.locator('#detail [data-detail-action="inspect"]').click();
+    assert.equal(await inspector.textContent(), missingImport);
+    assert.equal(await page.locator('[data-action="reindex-project"], [data-detail-action="reindex-project"], [data-action="retry-detail"], [data-detail-action^="retry-"]').count(), 0);
+    assert.equal(await failedRead('target', disabled), missingImport);
+    assert.equal(await failedRead('target', disabled), missingImport);
+    await session('other').click();
+    await page.locator('#timeline').getByText('unaffected session').waitFor();
+    assert.equal(await notice.count(), 0);
+    assert.equal(await page.locator('#stateLine').getAttribute('data-state'), 'ready');
+    assert.ok(await confirm.isVisible());
+    assert.doesNotMatch(await failedRead('missing', readError), /JSONL/);
+    assert.ok((await failedRead('shorter', zh ? /可能不完整/ : /may be incomplete/)).includes(action));
+
+    // The import is now readable in the candidate, but another loss still blocks the commit.
+    await failedRead('target', disabled);
+    f.session('target', 3);
+    f.insert(3, sqliteUserMessage(0, 'imported session'));
+    await refresh.click();
+    await notice.filter({ hasText: action }).waitFor();
+    assert.match(await notice.textContent(), zh ? /其他会话/ : /another session/);
+    assert.equal(requestedPaths.filter(p => p === '/api/project').length, 2);
+    await confirm.click();
+    await page.locator('#projectRefreshStatus.success').waitFor();
+    await page.locator('#timeline').getByText('imported session').first().waitFor();
+    assert.equal(await notice.count(), 0);
+    assert.equal(await page.locator('#stateLine').getAttribute('data-state'), 'ready');
+  });
+}
 
 test('browser allows an explicit one-time DeepSeek reindex after a shortened SQLite history', async t => {
   const f = await deepSeekSqliteFixture(t);
@@ -1754,7 +1835,7 @@ test('browser allows an explicit one-time DeepSeek reindex after a shortened SQL
   f.db.exec('DELETE FROM events WHERE seq=1');
   await ordinary.click();
   await confirmation.waitFor();
-  assert.match(await failure.textContent(), /1 SQLite session may disappear or show fewer messages/);
+  assert.match(await failure.textContent(), /1 session may disappear or show fewer messages/);
   assert.equal(posts[0].confirmSqliteLossJobId, undefined);
   const { refreshFailure } = await page.evaluate(() => fetch('/api/state').then(response => response.json()));
   await page.reload();
