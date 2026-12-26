@@ -180,6 +180,7 @@ function statePayload(state, locale = i18n.DEFAULT_LOCALE) {
     && sameProjectJobScope(state, refreshJob)
     ? { jobId: refreshJob.id, status: refreshJob.status, error: refreshJob.error,
       errorCode: refreshJob.errorCode || '', retainedIndexRevision: state.indexRevision,
+      ...(refreshJob.sqliteLosses?.size ? { sqliteLossCount: refreshJob.sqliteLosses.size } : {}),
       ...(refreshJob.historyMayBeIncomplete ? { historyMayBeIncomplete: true } : {}),
       dataMayBeStale: true }
     : null;
@@ -305,6 +306,7 @@ function projectJobPayload(job) {
     error: job.error,
     errorCode: job.errorCode || '',
     ...(['failed', 'cancelled'].includes(job.status) ? {
+      ...(job.sqliteLosses?.size ? { sqliteLossCount: job.sqliteLosses.size } : {}),
       ...(job.historyMayBeIncomplete ? { historyMayBeIncomplete: true } : {}),
       retainedIndexRevision: job.retainedIndexRevision || 0,
       dataMayBeStale: job.dataMayBeStale === true,
@@ -869,7 +871,7 @@ function resolveSourceMutation(state, body) {
   };
 }
 
-function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantics) {
+function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantics, confirmedSqliteLosses) {
   const jobSourceConfigs = sourceConfigsFromState(state);
   const jobSourceKind = state.sourceKind;
   const jobSourceHome = activeSourceHome(state, jobSourceKind, jobSourceConfigs);
@@ -934,6 +936,7 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
     sourceConfigs: jobSourceConfigs,
     projectPathContext: projectPathContext.serialized,
     previousIndex,
+    ...(confirmedSqliteLosses ? { confirmedSqliteLosses } : {}),
     signal: controller.signal,
     onDiagnostic: (entry) => {
       if (entry.code !== QODER_TITLE_SNAPSHOT_CLEANUP_FAILED) return;
@@ -1010,6 +1013,7 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
     job.status = 'failed';
     job.error = safeError.message || 'Indexing failed';
     job.errorCode = safeError.code || '';
+    if (safeError.sqliteLosses instanceof Map) job.sqliteLosses = safeError.sqliteLosses;
     job.historyMayBeIncomplete = safeError.historyMayBeIncomplete === true;
     job.diagnostics?.finish('failed', {
       buildMs: job.buildMs,
@@ -1203,7 +1207,20 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           sendError(res, 409, 'Project path interpretation changed; refresh the project list.', undefined, 'PROJECT_PATH_SCOPE_MISMATCH');
           return;
         }
-        const job = startProjectJob(state, repoRoot, body.locale || locale, body.projectPathSemantics);
+        let confirmedSqliteLosses;
+        if (body.confirmSqliteLossJobId !== undefined) {
+          const failed = activeFailedProjectJob(state);
+          if (!failed?.sqliteLosses?.size || body.confirmSqliteLossJobId !== failed.id
+              || failed.retainedIndexRevision !== state.indexRevision || !sameProjectJobScope(state, failed)
+              || failed.projectPath.key !== selection.key) {
+            sendError(res, 409, 'The previous refresh is no longer current. Reindex again.', undefined, 'INDEX_REVISION_RETIRED');
+            return;
+          }
+          // Starting this new job consumes the confirmation. Only the
+          // server knows the exact loss set. Rebuild from the live source.
+          confirmedSqliteLosses = failed.sqliteLosses;
+        }
+        const job = startProjectJob(state, repoRoot, body.locale || locale, body.projectPathSemantics, confirmedSqliteLosses);
         sendJson(res, 202, { job: projectJobPayload(job) });
         return;
       }
@@ -1269,22 +1286,45 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
         const { value: result, lease } = await withIndexRevisionLease(
           state,
           requestAbort.signal,
-          ({ index, signal }) => {
+          async ({ index, signal }) => {
             const query = queryForIndex(index);
-            return query.filterSessions(
+            const result = await query.filterSessions(
               index,
               query.filtersFromSearchParams(searchParams, { locale }),
               { signal },
             );
+            const adapter = requireSourceAdapter(index.sourceKind);
+            if (adapter.historyWarningsForIndex) {
+              const uncertain = await adapter.historyWarningsForIndex(index, signal);
+              for (const session of result.sessions) {
+                if (uncertain(index.sessionsById.get(session.id))) session.historyMayBeIncomplete = true;
+              }
+            }
+            return result;
           },
         );
-        if (lease.historyMayBeIncomplete) {
-          for (const session of result.sessions) {
-            if (/\.jsonl(?:\.zstd)?$/.test(session.sourceFile)) session.historyMayBeIncomplete = true;
-          }
-        }
         sendJson(res, 200, { ...result, indexRevision: lease.indexRevision });
         return;
+      }
+
+      // A routing change can be discovered after a Session was cached.
+      // Keep its warning on this response, outside the committed index.
+      let historyMayBeIncomplete = false;
+      async function readSession(capture, indexedSession) {
+        const session = await materializeLeasedSession(capture, indexedSession, state.materializeSession);
+        const adapter = requireSourceAdapter(capture.index.sourceKind);
+        if (adapter.verifySessionRead) {
+          historyMayBeIncomplete = await adapter.verifySessionRead(capture.index, indexedSession, capture.signal);
+        }
+        return session;
+      }
+      function sendSession(payload) {
+        if (historyMayBeIncomplete) {
+          res.setHeader?.('X-Session-History-Incomplete', '1');
+          payload = { ...payload, historyMayBeIncomplete: true };
+          if (payload.session) payload.session = { ...payload.session, historyMayBeIncomplete: true };
+        }
+        sendJson(res, 200, payload);
       }
 
       if (pathname === '/api/file-suggestions') {
@@ -1300,11 +1340,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             if (!sessionId) return query.projectFileSuggestions(index, options, { signal });
             const indexedSession = index.sessionsById.get(sessionId);
             if (!indexedSession) return null;
-            const materializedSession = await materializeLeasedSession(
-              capture,
-              indexedSession,
-              state.materializeSession,
-            );
+            const materializedSession = await readSession(capture, indexedSession);
             return query.sessionFileSuggestions(index, materializedSession, options);
           },
         );
@@ -1312,7 +1348,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           sendError(res, 404, 'Unknown session');
           return;
         }
-        sendJson(res, 200, { files, indexRevision: lease.indexRevision });
+        sendSession({ files, indexRevision: lease.indexRevision });
         return;
       }
 
@@ -1357,13 +1393,13 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           requireQueryRevision(searchParams.get('indexRevision'), capture.indexRevision);
           const indexedSession = capture.index.sessionsById.get(sessionId);
           if (!indexedSession) return null;
-          const session = await materializeLeasedSession(capture, indexedSession, state.materializeSession);
+          const session = await readSession(capture, indexedSession);
           return queryForIndex(capture.index).getFileActivity(capture.index, session, file, {
             ...pagination, locale,
           });
         });
         if (!result) { sendError(res, 404, 'Unknown session'); return; }
-        sendJson(res, 200, { ...result, indexRevision: lease.indexRevision });
+        sendSession({ ...result, indexRevision: lease.indexRevision });
         return;
       }
 
@@ -1380,7 +1416,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             const { index } = capture;
             const indexedSession = index.sessionsById.get(sessionId);
             if (!indexedSession) return null;
-            const session = await materializeLeasedSession(capture, indexedSession, state.materializeSession);
+            const session = await readSession(capture, indexedSession);
             const query = queryForIndex(index);
             return query.getTimelineAsync(index, session, query.filtersFromSearchParams(searchParams, {
               ...pagination,
@@ -1392,7 +1428,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           sendError(res, 404, 'Unknown session');
           return;
         }
-        sendJson(res, 200, { ...result, indexRevision: lease.indexRevision });
+        sendSession({ ...result, indexRevision: lease.indexRevision });
         return;
       }
 
@@ -1408,7 +1444,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             const { index } = capture;
             const indexedSession = index.sessionsById.get(sessionId);
             if (!indexedSession) return null;
-            const session = await materializeLeasedSession(capture, indexedSession, state.materializeSession);
+            const session = await readSession(capture, indexedSession);
             return queryForIndex(index).getEvent(index, session, eventId, {
               layer: searchParams.get('layer') || 'main',
               locale,
@@ -1419,7 +1455,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           sendError(res, 404, 'Unknown event');
           return;
         }
-        sendJson(res, 200, event);
+        sendSession(event);
         return;
       }
 
@@ -1478,7 +1514,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             const { index, signal } = capture;
             const indexedSession = index.sessionsById.get(sessionId);
             if (!indexedSession) return null;
-            const session = await materializeLeasedSession(capture, indexedSession, state.materializeSession);
+            const session = await readSession(capture, indexedSession);
             const eventId = decodePathSegment(detailMatch[2]);
             return readEventDetailForDelivery({ sessionId, eventId, layer, view }, () => state.buildEventDetail(
               index,
@@ -1498,7 +1534,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           sendError(res, 404, 'Unknown event');
           return;
         }
-        sendJson(res, 200, result.detail);
+        sendSession(result.detail);
         return;
       }
 
@@ -1513,7 +1549,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             const { index, signal } = capture;
             const indexedSession = index.sessionsById.get(sessionId);
             if (!indexedSession) return { statusCode: 404, error: 'Unknown session' };
-            const session = await materializeLeasedSession(capture, indexedSession, state.materializeSession);
+            const session = await readSession(capture, indexedSession);
             return readImagePreviewForSession(
               index,
               session,
@@ -1550,7 +1586,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             const { index } = capture;
             const indexedSession = index.sessionsById.get(sessionId);
             if (!indexedSession) return null;
-            const session = await materializeLeasedSession(capture, indexedSession, state.materializeSession);
+            const session = await readSession(capture, indexedSession);
             return session.analysis;
           },
         );
@@ -1558,7 +1594,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           sendError(res, 404, 'Unknown session');
           return;
         }
-        sendJson(res, 200, analysis);
+        sendSession(analysis);
         return;
       }
 
@@ -1573,7 +1609,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             const { index, signal } = capture;
             const indexedSession = index.sessionsById.get(sessionId);
             if (!indexedSession) return null;
-            const session = await materializeLeasedSession(capture, indexedSession, state.materializeSession);
+            const session = await readSession(capture, indexedSession);
             return readIndexedRawRecord(index, session, decodePathSegment(rawRecordMatch[2]), { signal });
           },
         );
@@ -1581,7 +1617,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           sendError(res, 404, 'Raw record not found');
           return;
         }
-        sendJson(res, 200, raw);
+        sendSession(raw);
         return;
       }
 

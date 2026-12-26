@@ -82,3 +82,90 @@ test('History marks only the affected Session in a mixed DeepSeek snapshot', asy
     if (hit.sessionId === 'deepseek-harness:legacy') assert.equal(window.relatedSessions[0].historyMayBeIncomplete, true);
   }
 });
+
+for (const failure of ['damaged catalog', 'unsupported schema']) {
+  test(`History warns on unchanged JSONL after a DeepSeek storage change (${failure})`, async t => {
+    const f = await fixture(t);
+    const header = f.session('current', 1);
+    f.insert(1, user(0, 'database message'));
+    await f.legacy({ ...header, id: 'legacy' }, 'independent message');
+    const service = await history(t, f);
+    const healthy = await service.execute('search', { query: 'independent' });
+    const input = { refs: [healthy.items[0].ref], contextRef: healthy.contextRef };
+    assert.equal(healthy.items[0].historyMayBeIncomplete, undefined);
+
+    if (failure === 'damaged catalog') {
+      f.db.close();
+      const bytes = await fs.readFile(f.file);
+      bytes[100] = 0;
+      await fs.writeFile(f.file, bytes);
+    } else f.db.exec('PRAGMA user_version=4');
+
+    // The original handle and unmaterialized search hits must independently
+    // report the new uncertainty, regardless of which is read first.
+    const groups = [{ id: 'first', query: 'independent' }, { id: 'second', query: 'independent message' }];
+    const searchGroups = () => service.execute('search', { groups, contextRef: input.contextRef });
+    const firstSearch = failure === 'unsupported schema' ? await searchGroups() : null;
+    const context = await service.execute('context', input);
+    const read = await service.execute('read', input);
+    const raw = await service.execute('read', { ...input, refs: read.items[0].rawRefs, parts: ['raw'] });
+    const open = await service.execute('open', input);
+    const search = firstSearch || await searchGroups();
+    assert.equal(search.coverage, undefined);
+    for (const item of [context.items[0], context.events[0], read.items[0], raw.items[0], open.target,
+      open.context, open.context.events[0], search.groups[0].items[0], search.groups[1].items[0]]) {
+      assert.equal(item.historyMayBeIncomplete, true);
+    }
+    assert.match(raw.items[0].parts[0].text, /independent message/);
+    await service.withIndexedSnapshot(index => {
+      assert.equal(index.sessionsById.get('deepseek-harness:legacy').historyMayBeIncomplete, undefined);
+    });
+
+    if (failure === 'damaged catalog') await fs.writeFile(path.join(f.dir, sha('legacy') + '.json'), '{');
+    else f.session('legacy', 2); // Positive claim even without a marker on an unsupported schema.
+    for (const operation of ['context', 'read', 'open']) {
+      await assert.rejects(service.execute(operation, input), { code: 'STALE_REFERENCE' });
+    }
+  });
+}
+
+test('History warns on reimported SQLite even when a different continuation restores the event count', async t => {
+  const f = await fixture(t);
+  const header = f.session('continued', 1);
+  await f.legacy(header, 'first message');
+  f.insert(1, user(0, 'first message'));
+  f.insert(1, user(1, 'original continuation'));
+  f.db.close();
+  const marker = path.join(f.dir, sha('continued') + '.json');
+  await fs.writeFile(marker, '{}');
+  const before = await history(t, f);
+  const original = await before.execute('search', { query: 'original continuation', presentation: 'full' });
+  assert.equal(original.items[0].historyMayBeIncomplete, undefined);
+
+  const suffix = '.unreadable-2026-12-26T01-00-00-000Z';
+  await fs.rename(f.file, f.file + suffix);
+  await fs.rename(marker, marker + suffix);
+  const replacement = await fixture(t);
+  replacement.session('continued', 1, { cwd: f.repoRoot });
+  replacement.insert(1, user(0, 'first message'));
+  replacement.insert(1, user(1, 'replacement continuation'));
+  replacement.session('new', 2, { cwd: f.repoRoot });
+  replacement.insert(2, user(0, 'new session'));
+  replacement.db.close();
+  await fs.copyFile(replacement.file, f.file);
+  await fs.writeFile(marker, '{}');
+
+  const after = await history(t, f);
+  const retained = await before.execute('search', { query: 'original continuation' });
+  assert.equal(retained.items[0].historyMayBeIncomplete, true);
+  const input = { refs: [original.items[0].ref] };
+  for (const service of [before, after]) await assert.rejects(service.execute('read', input), { code: 'STALE_REFERENCE' });
+  const hits = await after.execute('search', { queries: ['continuation', 'new session'], presentation: 'full' });
+  assert.equal(hits.items.length, 2);
+  const hit = hits.items.find(s => s.sessionId === 'deepseek-harness:continued');
+  assert.equal(hit.historyMayBeIncomplete, true);
+  assert.equal(hits.items.find(s => s.sessionId === 'deepseek-harness:new').historyMayBeIncomplete, undefined);
+  const opened = await after.execute('open', { refs: [hit.ref] });
+  assert.equal(opened.target.historyMayBeIncomplete, true);
+  assert.match(opened.excerpt.text, /replacement continuation/);
+});

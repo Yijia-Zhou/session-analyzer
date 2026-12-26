@@ -13,6 +13,8 @@ const SOURCE_ADAPTER_DESCRIPTOR_KEYS = Object.freeze([
   'discoverConfiguredProjects',
   'discoverProjects',
   'buildIndex',
+  'historyWarningsForIndex',
+  'verifySessionRead',
   'materializeSession',
   'buildEventDetail',
   'readRawRecord',
@@ -66,6 +68,8 @@ const REQUIRED_ADAPTER_OPERATIONS = Object.freeze([
 
 const OPTIONAL_ADAPTER_OPERATIONS = Object.freeze([
   'sourceRootForHome',
+  'historyWarningsForIndex',
+  'verifySessionRead',
   'mapRawRecords',
   'readImagePreview',
   'resolveLegacyRaw',
@@ -319,6 +323,8 @@ function defineSourceAdapter(descriptor) {
     discoverConfiguredProjects: descriptor.discoverConfiguredProjects,
     discoverProjects: descriptor.discoverProjects,
     buildIndex: descriptor.buildIndex,
+    historyWarningsForIndex: descriptor.historyWarningsForIndex,
+    verifySessionRead: descriptor.verifySessionRead,
     materializeSession: descriptor.materializeSession,
     buildEventDetail: descriptor.buildEventDetail,
     readRawRecord: descriptor.readRawRecord,

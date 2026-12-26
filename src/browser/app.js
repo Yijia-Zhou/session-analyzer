@@ -247,6 +247,7 @@ const state = {
   projectRefreshNoticeTimer: 0,
   projectRefreshing: false,
   refreshHistoryMayBeIncomplete: false,
+  incompleteHistoryIds: new Set(),
   projectChooserRequestId: 0,
   projectReturning: false,
   sessionsRequestId: 0,
@@ -797,9 +798,15 @@ function api(path, options = {}) {
   const { preserveLocale, onProjectSearchProgress, ...init } = options;
   let requestPath = path;
   let paginationRequest = null;
+  let historySessionId;
+  const historyIds = state.incompleteHistoryIds;
   const method = String(init.method || 'GET').toUpperCase();
   if (method === 'GET') {
     const url = new URL(path, window.location.origin);
+    if (state.sourceKind === 'deepseek-harness') {
+      const sessionPath = url.pathname.match(/^\/api\/sessions\/([^/]+)\//);
+      if (sessionPath) historySessionId = decodeURIComponent(sessionPath[1]);
+    }
     if (!preserveLocale || !url.searchParams.has('locale')) url.searchParams.set('locale', state.locale);
     if (/^\/api\/sessions\/[^/]+\/(timeline|file-activity)$/.test(url.pathname)) {
       paginationRequest = {
@@ -858,7 +865,15 @@ function api(path, options = {}) {
       error.sessionFallback = body?.sessionFallback;
       throw error;
     }
-    return validatePage(body);
+    validatePage(body);
+    // A cached timeline, a Detail request or a Raw read can be the first
+    // response to report that this Session's source has become uncertain.
+    if (historySessionId && historyIds === state.incompleteHistoryIds && !init.signal?.aborted
+        && (res.headers.get('X-Session-History-Incomplete') === '1'
+          || body?.historyMayBeIncomplete === true || body?.session?.historyMayBeIncomplete === true)) {
+      noteIncompleteHistory(historySessionId);
+    }
+    return body;
   });
   return request(true);
 }
@@ -1838,6 +1853,28 @@ function setProjectRefreshStatus(message = '', kind = '') {
   el.projectRefreshStatus.classList.toggle('success', kind === 'success');
 }
 
+function offerSqliteReindex(job) {
+  const count = job?.sqliteLossCount;
+  const jobId = job?.jobId || job?.id;
+  if (state.sourceKind !== 'deepseek-harness' || state.historyViewer || !jobId
+      || !Number.isSafeInteger(count) || count < 1 || job.retainedIndexRevision !== state.indexRevision) return;
+  const warning = document.createElement('span');
+  warning.id = 'sqliteLossWarning';
+  warning.textContent = t('deepseekReindexLoss', { count });
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'confirmSqliteLossBtn';
+  button.className = 'smallBtn';
+  button.setAttribute('aria-describedby', warning.id);
+  button.textContent = t('deepseekReindexAnyway');
+  button.addEventListener('click', () => {
+    if (button.isConnected && !button.disabled && job.retainedIndexRevision === state.indexRevision) {
+      refreshCurrentProject(jobId).catch(handleProjectRefreshError);
+    }
+  });
+  el.projectRefreshStatus.append(warning, button);
+}
+
 function updateProjectRefreshControl() {
   if (!el.projectRefreshBtn) return;
   const refreshing = Boolean(state.projectRefreshing || state.projectRefreshJobId);
@@ -1847,6 +1884,8 @@ function updateProjectRefreshControl() {
     || state.projectReturning
     || Boolean(state.projectLoadingRoot || state.projectJobId);
   el.projectRefreshBtn.disabled = disabled;
+  const confirmation = el.projectRefreshStatus?.querySelector('#confirmSqliteLossBtn');
+  if (confirmation) confirmation.disabled = disabled;
   el.projectRefreshBtn.dataset.refreshing = refreshing ? 'true' : 'false';
   el.projectRefreshBtn.setAttribute('aria-busy', refreshing ? 'true' : 'false');
 }
@@ -1900,11 +1939,13 @@ function handleProjectRefreshError(error) {
   state.projectRefreshJobId = '';
   state.projectRefreshRetryCount = 0;
   clearProjectRefreshPollTimer();
+  clearProjectRefreshNoticeTimer();
   const failure = t('projectRefreshFailed', {
     message: error?.message || t('indexingFailed'),
   });
   setProjectRefreshStatus(state.sourceKind === 'opencode' || error?.dataMayBeStale
     ? `${failure} ${t('projectRefreshSnapshotStale')}` : failure, 'error');
+  offerSqliteReindex(error?.refreshJob);
   updateProjectChrome();
 }
 
@@ -1945,12 +1986,12 @@ async function pollProjectRefreshJob(jobId, requestId) {
       renderSessionHistoryNotice(state.sessions.find(item => item.id === state.selectedSessionId));
     }
     if (job.status === 'cancelled') throw new Error(t('indexingCancelled'));
-    throw Object.assign(new Error(projectFailureMessage(job)), { dataMayBeStale: job.dataMayBeStale });
+    throw Object.assign(new Error(projectFailureMessage(job)), { dataMayBeStale: job.dataMayBeStale, refreshJob: job });
   }
   scheduleProjectRefreshPoll(jobId, requestId);
 }
 
-async function refreshCurrentProject() {
+async function refreshCurrentProject(confirmSqliteLossJobId = '') {
   if (!state.repoRoot || state.projectRefreshing || state.projectRefreshJobId) return false;
   const requestId = state.projectRefreshRequestId + 1;
   const policyId = state.projectPathPolicyId;
@@ -1964,6 +2005,7 @@ async function refreshCurrentProject() {
     const started = await api('/api/project', {
       method: 'POST',
       body: { repoRoot: state.repoRoot, locale: state.locale,
+        ...(confirmSqliteLossJobId ? { confirmSqliteLossJobId } : {}),
         ...(state.projectPath?.status === 'valid' ? { projectPathSemantics: state.projectPath.semantics, projectPathKey: state.projectPath.key } : {}),
         ...(policyId ? { projectPathPolicyId: policyId } : {}) },
     });
@@ -4623,6 +4665,7 @@ async function refreshFileSuggestions(options = {}) {
         || requestId !== state.fileSuggestionRequestId
         || requestContext !== fileSuggestionContextKey()) return result(false);
     if (!(await acceptRevisionBearingQueryResponse(data))) return result(false);
+    if (data.historyMayBeIncomplete && params.has('sessionId')) noteIncompleteHistory(params.get('sessionId'));
     state.fileSuggestions = data.files || [];
     renderFileSuggestions();
     return result(true);
@@ -5080,6 +5123,9 @@ function resetProjectViewState() {
   clearNavigationEventReveal();
   state.sessions = [];
   state.refreshHistoryMayBeIncomplete = false;
+  state.incompleteHistoryIds = new Set();
+  clearProjectRefreshNoticeTimer();
+  setProjectRefreshStatus();
   state.expandedSessionGroups.clear();
   state.projectResults = [];
   state.legacyRawLookup = null;
@@ -5336,7 +5382,12 @@ async function applyAppState(appState) {
   applyStaticLocale();
   applySourceConfig(appState);
   state.repoRoot = appState.repoRoot || '';
-  state.indexRevision = isTransportRevision(appState.indexRevision) ? appState.indexRevision : 0;
+  const revision = isTransportRevision(appState.indexRevision) ? appState.indexRevision : 0;
+  if (state.indexRevision !== revision) {
+    state.incompleteHistoryIds = new Set();
+    setProjectRefreshStatus();
+  }
+  state.indexRevision = revision;
   state.refreshHistoryMayBeIncomplete = appState.refreshFailure?.historyMayBeIncomplete === true;
   state.legacyRawLookup = appState.capabilities?.legacyRawLookup || null;
   state.legacyRawNoticeKey = JSON.stringify([
@@ -5373,7 +5424,8 @@ async function applyAppState(appState) {
   syncSearchAssistControls();
   resetDetailPane();
   if (appState.refreshFailure?.dataMayBeStale) {
-    handleProjectRefreshError({ message: projectFailureMessage(appState.refreshFailure), dataMayBeStale: true });
+    handleProjectRefreshError({ message: projectFailureMessage(appState.refreshFailure),
+      dataMayBeStale: true, refreshJob: appState.refreshFailure });
   }
 }
 
@@ -6240,6 +6292,7 @@ async function openHistoryEvidence(reference, options = {}) {
     if (!target?.eventId || !target.sessionId || !['main', 'protocol', 'raw'].includes(target.layer)) {
       throw new Error(t('historyMissing'));
     }
+    if (target.historyMayBeIncomplete) state.incompleteHistoryIds.add(target.sessionId);
     state.historyEvidence = { ...resolved, ref: resolved.evidenceRef, originalRef, active: true,
       mode: 'excerpts', events: new Map(), displayOverrides: { [target.eventId]: 'expanded', ...options.displayOverrides } };
     state.layerId = target.layer;
@@ -7015,6 +7068,7 @@ async function drillDownProjectResult(sessionId) {
   const result = state.projectResults.find((item) => item.id === sessionId);
   const latest = result?.searchMatch?.latestEvent;
   if (!result || !latest) return false;
+  if (result.historyMayBeIncomplete) state.incompleteHistoryIds.add(sessionId);
   leaveHistoryEvidence();
   state.readingNavigationId += 1;
   state.readingHistory = [];
@@ -7098,9 +7152,20 @@ function renderProjectResultSnippet(text) {
   )).join('');
 }
 
+function noteIncompleteHistory(sessionId) {
+  if (state.incompleteHistoryIds.has(sessionId)) return;
+  const session = state.sessions.find(item => item.id === sessionId);
+  const alreadyVisible = sessionHistoryMayBeIncomplete(session);
+  state.incompleteHistoryIds.add(sessionId);
+  if (!session || alreadyVisible) return;
+  renderSessions();
+  if (state.selectedSessionId === sessionId && state.searchScope === 'session') renderSessionHistoryNotice(session);
+}
+
 function sessionHistoryMayBeIncomplete(session) {
   return session?.sourceKind === 'deepseek-harness'
     && (session.historyMayBeIncomplete === true
+      || state.incompleteHistoryIds.has(session.id)
       || (state.refreshHistoryMayBeIncomplete && /\.jsonl(?:\.zstd)?$/.test(session.sourceFile)));
 }
 
@@ -7113,8 +7178,9 @@ function renderSessionHistoryBadge(session) {
 function renderSessionHistoryNotice(session) {
   el.sessionHeader.querySelector('[data-incomplete-history]')?.remove();
   if (sessionHistoryMayBeIncomplete(session)) {
+    const message = session.sourceFile?.endsWith('.sqlite') ? 'deepseekSqliteHistoryNotice' : 'deepseekHistoryNotice';
     el.sessionHeader.querySelector('.sessionMeta')?.insertAdjacentHTML('afterend',
-      `<p class="notice warning" data-incomplete-history>${escapeHtml(t('deepseekHistoryNotice'))}</p>`);
+      `<p class="notice warning" data-incomplete-history>${escapeHtml(t(message))}</p>`);
   }
 }
 

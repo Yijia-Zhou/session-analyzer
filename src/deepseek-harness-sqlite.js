@@ -38,11 +38,29 @@ async function segmentDirectory(root) {
   try {
     const stat = await fs.lstat(dir, { bigint: true });
     if (!stat.isDirectory()) throw invalidLayout(dir, stat);
-    return dir;
+    return { dir, identity: storage.fileIdentity(stat) };
   } catch (error) {
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
     throw error;
   }
+}
+
+// DSH renames routes alongside the damaged database. A new live route
+// and an old moved route can coexist after reimport. Never open either.
+const directoryCache = new WeakMap();
+async function routes(root, owner) {
+  const { dir, identity } = await segmentDirectory(root) || {};
+  const cached = directoryCache.get(owner);
+  if (dir && cached && storage.sameFileIdentity(identity, cached.identity)) return cached;
+  const result = { identity, claimed: new Set(), moved: new Set(), database: false };
+  if (!dir) return result;
+  for (const name of await fs.readdir(dir)) {
+    if (name === 'sessions.sqlite') result.database = true;
+    const match = /^([a-f0-9]{64}\.json)(\.unreadable-.+)?$/.exec(name);
+    if (match) (match[2] ? result.moved : result.claimed).add(match[1]);
+  }
+  directoryCache.set(owner, result);
+  return result;
 }
 
 // Restrict degraded reads to actual database or schema failures. In particular,
@@ -124,12 +142,11 @@ function collectSqliteSessions(catalog, snapshot, ids, signal, report) {
 
 async function withCatalog(root, signal, onDiagnostic, consume) {
   const file = path.join(root, SOURCE_FILE);
-  const claimed = new Set();
-  const moved = new Set();
+  let markers;
   const catalog = {
     sessions: [],
-    owns: id => claimed.size > 0 && claimed.has(route(id)),
-    incomplete: id => catalog.unverified || (moved.size > 0 && moved.has(route(id))),
+    owns: id => Boolean(markers?.claimed.size && markers.claimed.has(route(id))),
+    moved: id => Boolean(markers?.moved.size && markers.moved.has(route(id))),
   };
   const report = error => {
     storage.throwIfAborted(signal);
@@ -139,17 +156,13 @@ async function withCatalog(root, signal, onDiagnostic, consume) {
   let lease;
   try {
     try {
-      const dir = await segmentDirectory(root);
-      const names = dir ? await fs.readdir(dir) : [];
-      // DSH moves routes aside with an unreadable database. Only a live
-      // filename excludes JSONL. Never read a marker or follow its contents.
-      for (const name of names) {
-        const match = /^([a-f0-9]{64}\.json)(\.unreadable-.+)?$/.exec(name);
-        if (match) (match[2] ? moved : claimed).add(match[1]);
-      }
-      if (names.includes('sessions.sqlite')) {
+      markers = await routes(root, catalog);
+      if (markers.database) {
         lease = await openSnapshot(file, signal);
         const { snapshot } = lease;
+        // A recovery may have moved the markers while we copied the DB.
+        markers = await routes(root, catalog);
+        const { claimed } = markers;
         const { ids, issue } = ownership(snapshot, signal);
         catalog.routingDigest = snapshot.routingDigest;
         catalog.unverified = Boolean(issue);
@@ -160,7 +173,7 @@ async function withCatalog(root, signal, onDiagnostic, consume) {
           catalog.issue ||= damage;
         }
         if (!issue && claimed.size > ids.size) report(invalid('routing record has no matching Session'));
-      } else if (claimed.size) catalog.issue = invalid('routing records exist but the database is missing');
+      } else if (markers.claimed.size) catalog.issue = invalid('routing records exist but the database is missing');
     } catch (error) {
       storage.throwIfAborted(signal);
       if (!error.layoutDigest) throw deepSeekSqliteError(error);
@@ -191,7 +204,7 @@ async function verifyPendingClaims(root, file, { pendingClaims, routingDigest },
   let lease;
   try {
     storage.throwIfAborted(signal);
-    const dir = await segmentDirectory(root);
+    const { dir } = await segmentDirectory(root) || {};
     if (!dir) return;
     const names = new Set(await fs.readdir(dir));
     for (const id of pendingClaims) if (names.has(route(id))) throw storage.busyError();
@@ -207,13 +220,25 @@ async function verifyPendingClaims(root, file, { pendingClaims, routingDigest },
   } finally { await lease?.release(); }
 }
 
+// A read can discover damage after a healthy index was published. Keep
+// that observation with the exact revision's dependency, outside the
+// immutable evidence and the materialized-session cache.
+const unverifiedReads = new WeakSet();
+
+async function changedClaims(file, routingDigest, signal) {
+  const revision = await databaseRevision(file);
+  if (!revision || revision.key === routingDigest) return {};
+  const lease = await openSnapshot(file, signal);
+  try { return ownership(lease.snapshot, signal); }
+  finally { await lease.release(); }
+}
+
 async function assertNotImported({
-  sessionsRoot, sessionId, routingDigest, historyMayBeIncomplete, pendingClaims, retained,
+  sessionsRoot, sessionId, routingDigest, historyMayBeIncomplete, pendingClaims, dependencySet,
 }, signal) {
   if (!sessionsRoot || !sessionId) return;
-  let lease;
   try {
-    const dir = await segmentDirectory(sessionsRoot);
+    const { dir } = await segmentDirectory(sessionsRoot) || {};
     if (!dir) return;
     const marker = await fs.lstat(path.join(dir, route(sessionId))).catch(error => {
       if (error.code !== 'ENOENT') throw error;
@@ -224,18 +249,17 @@ async function assertNotImported({
       return;
     }
     const file = path.join(sessionsRoot, SOURCE_FILE);
-    const revision = await databaseRevision(file);
     // If SQLite was unavailable during admission, a newly available runtime
     // may detect a claim even though the files have not changed.
-    if (!revision || (!historyMayBeIncomplete && revision.key === routingDigest)) return;
-    lease = await openSnapshot(file, signal);
-    const { ids, issue } = ownership(lease.snapshot, signal);
-    if (ids.has(sessionId)) throw storage.indexedSourceStaleError();
-    if (issue && !historyMayBeIncomplete && !retained) throw issue;
+    const { ids, issue } = await changedClaims(file, historyMayBeIncomplete ? undefined : routingDigest, signal);
+    if (ids?.has(sessionId)) throw storage.indexedSourceStaleError();
+    if (issue && dependencySet) unverifiedReads.add(dependencySet);
+    else if (issue && !historyMayBeIncomplete) throw issue;
   } catch (error) {
     storage.throwIfAborted(signal);
     if (error.layoutDigest) {
-      if (error.layoutDigest === routingDigest || historyMayBeIncomplete || retained) return;
+      if (dependencySet) unverifiedReads.add(dependencySet);
+      if (error.layoutDigest === routingDigest || historyMayBeIncomplete || dependencySet) return;
       throw storage.indexedSourceStaleError();
     }
     if (error.code === 'INDEXED_SOURCE_STALE') throw error;
@@ -245,7 +269,59 @@ async function assertNotImported({
     throw Object.assign(new Error(failure.message, { cause: failure }), {
       code: failure.code, statusCode: failure.statusCode, retryAfterSeconds: failure.retryAfterSeconds, sharedDatabase: true,
     });
-  } finally { await lease?.release(); }
+  }
+}
+
+// Search is over the committed index. Probe current routing once per
+// response, without materializing every matching transcript or requiring
+// that the live source be online to search the last good index.
+async function historyWarningsForIndex(index, signal) {
+  const first = index.sessions.find(s => s.sourceFile !== SOURCE_FILE);
+  const evidence = first && storage.materializationEvidenceForSession(index, first).acceptedSnapshot;
+  let markers, ids, issue;
+  try {
+    markers = await routes(index.sessionsRoot, index);
+    if (evidence && markers.database) {
+      ({ ids, issue } = await changedClaims(path.join(index.sessionsRoot, SOURCE_FILE),
+        evidence.historyMayBeIncomplete ? undefined : evidence.routingDigest, signal));
+    }
+  } catch (error) {
+    storage.throwIfAborted(signal);
+    issue = error;
+  }
+  return session => {
+    if (!session) return false;
+    if (session.historyMayBeIncomplete || markers?.moved.has(route(session.sourceSessionId))) return true;
+    if (session.sourceFile === SOURCE_FILE) return false;
+    const dependency = index.materializationDependencies.get(session.materializationDescriptor.dependencySetId);
+    return Boolean(issue || unverifiedReads.has(dependency) || ids?.has(session.sourceSessionId)
+      || markers?.claimed.has(route(session.sourceSessionId)));
+  };
+}
+
+// Even a cached timeline must not bypass a newly committed import.
+// The cached bytes were verified on materialization. Recheck the file
+// identity and generation before serving them, without decoding again.
+async function verifySessionRead(index, session, signal) {
+  const { target, acceptedSnapshot } = storage.materializationEvidenceForSession(index, session);
+  if (session.sourceFile !== SOURCE_FILE) {
+    await assertNotImported(acceptedSnapshot, signal);
+    const current = await storage.statRegularArtifact(target, { bigint: true }).catch(error => {
+      if (['ENOENT', 'ENOTDIR', 'SOURCE_ARTIFACT_UNREADABLE'].includes(error.code)) throw storage.indexedSourceStaleError();
+      throw deepSeekSqliteError(error);
+    });
+    if (!storage.sameFileIdentity(storage.fileIdentity(current), acceptedSnapshot.fileIdentity)
+        || !await storage.isSelectedGeneration(target, signal)) throw storage.indexedSourceStaleError();
+  }
+  if (session.historyMayBeIncomplete || unverifiedReads.has(acceptedSnapshot.dependencySet)) return true;
+  try {
+    const markers = await routes(index.sessionsRoot, index);
+    return markers.moved.has(route(session.sourceSessionId));
+  } catch (error) {
+    storage.throwIfAborted(signal);
+    if (error.layoutDigest) return true;
+    throw deepSeekSqliteError(error);
+  }
 }
 
 function decompress(data, limit) {
@@ -381,11 +457,12 @@ async function readSnapshot(file, id, signal, accepted, snapshot) {
     // SQL statements share the catalog snapshot. An operational failure
     // there affects the scan, unlike a missing individual archive file.
     if (snapshot && isCatalogDamage(error)) failure.databaseDamage = true;
-    else if (snapshot && error.code === 'ERR_SQLITE_ERROR') failure.sharedDatabase = true;
+    else if (snapshot && (error.code === 'ERR_SQLITE_ERROR'
+        || ['busy', 'permission', 'io', 'full'].includes(sqliteFailureKind(error)))) failure.sharedDatabase = true;
     if (accepted && (error.layoutDigest || (lease && (failure.code === 'DEEPSEEK_STORAGE_INVALID'
         || error.code === 'ENOENT' || error.code === 'ENOTDIR')))) throw storage.indexedSourceStaleError();
     throw failure;
   } finally { await lease?.release(); }
 }
 
-module.exports = { SOURCE_FILE, withCatalog, readSnapshot, assertNotImported };
+module.exports = { SOURCE_FILE, withCatalog, readSnapshot, assertNotImported, historyWarningsForIndex, verifySessionRead };

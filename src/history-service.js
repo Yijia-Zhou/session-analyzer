@@ -70,12 +70,6 @@ function events(session, layer) {
 }
 function eventId(event) { return event.id || event.rawId; }
 
-// Compact continuations can omit snapshot-wide coverage. Keep the Session's
-// own uncertainty on its evidence before measuring either presentation.
-function sessionUncertainty(session) {
-  return session?.historyMayBeIncomplete === true ? { historyMayBeIncomplete: true } : {};
-}
-
 function checkContinuationSizes(operation, response) {
   const requests = [response.next, ...(response.groups || []).map((group) => group.next)];
   if (operation === 'read') for (const item of response.items) {
@@ -277,15 +271,6 @@ async function createHistoryService(options = {}) {
     }
     return data.n;
   }
-  function compact(session, layer, event, terms = [], hitOffset) {
-    const text = event.searchText || event.preview;
-    const position = hitOffset ?? (terms.length ? matchText(text, terms).hitOffset : undefined);
-    return { ref: ref(session, layer, event, position), sessionId: session.id, eventId: eventId(event),
-      ...sessionUncertainty(session),
-      source: adapter.kind, layer, kind: event.kind || event.payloadType || event.recordType,
-      timestamp: event.timestamp, status: event.status || '', tool: event.toolName || '',
-      excerpt: excerptText(text, position) };
-  }
   function budgetPage(response, candidates, limit, maxBytes, operation, key, offset, total, continuation, project, input, groupId, finish, fitItem) {
     const paginate = () => {
       response.hasMore = offset + response.items.length < total;
@@ -346,7 +331,8 @@ async function createHistoryService(options = {}) {
     return { queries, excluded, layer, policy, order, scopedSessions, key, after };
   }
 
-  async function execute(operation, input = {}, groupId, deferPresentation = false) {
+  async function execute(operation, input = {}, group) {
+    const groupId = group?.id;
     if (closed) fail('CONTEXT_EXPIRED', 'The retrieval service is closed');
     if (operation === 'open') return resolveEvidence(input, 'open');
     if (!['status', 'observe', 'search', 'context', 'read'].includes(operation)) fail('INVALID_OPERATION', 'Unknown history operation');
@@ -373,7 +359,7 @@ async function createHistoryService(options = {}) {
       if (size(projected) > maxBytes) fail('OUTPUT_BUDGET_TOO_SMALL', outputBudgetMessage(operation, input, 'item', groupId));
       // Grouped search constructs its own request objects from the page.
       // Check only continuations that will actually be exposed to the client.
-      if (deferPresentation) return value;
+      if (group) return value;
       checkContinuationSizes(operation, projected);
       return presentation.project(value, input);
     };
@@ -438,11 +424,29 @@ async function createHistoryService(options = {}) {
     const autoRead = operation === 'read' && input.mode === 'auto' && !aroundHit
       && ['parts', 'offset', 'endOffset', 'rawOffset', 'length', 'textFormat', 'source'].every((field) => input[field] === undefined);
     const response = envelope(operation);
+    // Observe routing once per request, including a batch of grouped searches.
+    // Keep the indexed snapshot and evidence references immutable. Compact
+    // continuations can omit coverage, so mark items before measuring them.
+    let uncertain = group?.uncertain;
+    if (!group && operation !== 'status' && adapter.historyWarningsForIndex) {
+      uncertain = await adapter.historyWarningsForIndex(index);
+    }
+    function sessionUncertainty(session) {
+      return session && (session.historyMayBeIncomplete === true || uncertain?.(session))
+        ? { historyMayBeIncomplete: true } : {};
+    }
+    function compact(session, layer, event, hitOffset) {
+      return { ref: ref(session, layer, event, hitOffset), sessionId: session.id, eventId: eventId(event),
+        ...sessionUncertainty(session),
+        source: adapter.kind, layer, kind: event.kind || event.payloadType || event.recordType,
+        timestamp: event.timestamp, status: event.status || '', tool: event.toolName || '',
+        excerpt: excerptText(event.searchText || event.preview, hitOffset) };
+    }
     if (operation === 'search' && input.groups !== undefined) {
       for (const key of Object.keys(input)) if (!['groups', 'contextRef', 'presentation', 'maxBytes'].includes(key)) fail('INVALID_ARGUMENT', `Grouped search does not accept top-level ${key}; place query options inside each group`);
       for (const group of validateGroups(input.groups)) prepareSearch(group, group.id);
       const grouped = await groupedSearch({ input, response, maxBytes, project,
-        search: (query, id) => execute('search', { ...query, presentation: input.presentation, contextRef: input.contextRef }, id, true) });
+        search: (query, id) => execute('search', { ...query, presentation: input.presentation, contextRef: input.contextRef }, { id, uncertain }) });
       return finish(grouped);
     }
     const requestSessions = new Map();
@@ -539,7 +543,7 @@ async function createHistoryService(options = {}) {
           // with millions of hits cannot grow the retained candidate array.
           if (candidates.length < limit + 1 || comparePosition(position, candidates.at(-1).position) < 0) {
             const positionOffset = queries.length ? match.hitOffset : undefined;
-            const item = compact(session, layer, { ...row, id: row.eventId }, [], positionOffset);
+            const item = compact(session, layer, { ...row, id: row.eventId }, positionOffset);
             item.match = { representation: 'search_projection', terms: match.terms };
             item.retrievalArtifact = artifact;
             let low = 0;
@@ -670,7 +674,7 @@ async function createHistoryService(options = {}) {
         });
         candidates.push({ ref: value, relation: 'adjacent_in_session', boundaries: boundary, ...sessionUncertainty(session),
           events: indexes.map((n) => {
-            const item = { ...compact(session, r.l, sequence[n], [], n === anchor ? r.h : undefined),
+            const item = { ...compact(session, r.l, sequence[n], n === anchor ? r.h : undefined),
               timelineIndex: n, anchor: n === anchor };
             if (full) {
               const text = String(sequence[n].searchText || sequence[n].preview || '');
@@ -825,7 +829,7 @@ async function createHistoryService(options = {}) {
     const values = strings(input.refs, 'refs', 1);
     if (values.length !== 1) fail('INVALID_REFERENCE', 'Opening requires exactly one event reference');
     const value = presentation.resolve(values[0], input.contextRef);
-    const { r, session } = resolve(value);
+    const { r } = resolve(value);
     if (!r.e) fail('INVALID_REFERENCE', 'Opening requires a single event, not a range');
     // Context performs the ordinary selected-source verification, exact identity
     // resolution and bounded hit excerpt construction. Never rebind by ordinal.
@@ -834,7 +838,8 @@ async function createHistoryService(options = {}) {
     const anchor = window?.events.find((event) => event.anchor);
     if (!anchor) fail('INVALID_REFERENCE', 'The referenced event is unavailable');
     return { ...envelope(operation), evidenceRef: anchor.ref,
-      target: { sessionId: anchor.sessionId, layer: anchor.layer, eventId: anchor.eventId, ...sessionUncertainty(session) },
+      target: { sessionId: anchor.sessionId, layer: anchor.layer, eventId: anchor.eventId,
+        ...(anchor.historyMayBeIncomplete && { historyMayBeIncomplete: true }) },
       excerpt: anchor.excerpt, context: window, targetVerified: true };
   }
   function run(operation, args) {
