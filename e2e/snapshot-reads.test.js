@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { chromium } = require('playwright');
 const { startReader, locators, waitForJob } = require('../test/helpers/snapshot-reader');
+const { restartReader } = require('../test/helpers/restart-reader');
 
 const timeout = { timeout: 60000 };
 const rawButton = '#detail [data-detail-action="raw"]';
@@ -51,8 +52,15 @@ async function inspect(page, base, version = 'A') {
 }
 
 async function pixel(page) {
-  return page.locator(imageSelector).first().evaluate(async image => {
+  // Detail hydration can replace a lazy image before its first paint. Only
+  // decode the current, loaded element. A detached one may never load.
+  const loaded = await page.waitForFunction(selector => {
+    const image = document.querySelector(selector);
+    return image?.complete && image.naturalWidth === 1 && image.naturalHeight === 1 && image;
+  }, imageSelector);
+  return loaded.evaluate(async image => {
     await image.decode();
+    if (!image.isConnected) throw new Error('Preview was detached while decoding');
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
     ctx.drawImage(image, 0, 0);
@@ -62,6 +70,7 @@ async function pixel(page) {
 
 function assertPin(url, state) {
   assert.deepEqual(url.searchParams.getAll('indexRevision'), [String(state.indexRevision)], url.href);
+  assert.deepEqual(url.searchParams.getAll('snapshotId'), [state.snapshotId], url.href);
 }
 
 async function holdBeforeServer(page, matcher) {
@@ -203,6 +212,7 @@ test('a failed refresh keeps the displayed snapshot readable and a same-scope re
   const folds = () => page.evaluate(() => localStorage.getItem('sessionAnalyzer.overrides'));
   const saved = await folds();
   assert.ok(saved);
+  assert.ok(!saved.includes(reader.initial.snapshotId));
   const id = await card.getAttribute('data-event-id');
   const collapsed = () => page.locator('#timeline .event[data-event-id="' + id + '"]:not(.expanded)').waitFor();
   await collapsed();
@@ -228,7 +238,8 @@ test('page API pins direct getters and every intermediate Detail, then retires t
     try { return await window.sessionAnalyzer[method](args); }
     catch ({ status, code }) { return { status, code }; }
   }, [name, options]);
-  const pin = { indexRevision: reader.initial.indexRevision };
+  const pin = { indexRevision: reader.initial.indexRevision, snapshotId: reader.initial.snapshotId };
+  assert.deepEqual(await invoke('getSnapshot'), pin);
   for (const [method, args] of calls) assert.match(JSON.stringify(await invoke(method, { ...args, ...pin })), /SNAPSHOT_A/);
   const window = await invoke('readAround', { ...input, before: 0, after: 0 });
   assert.ok(window.afterCursor);
@@ -251,6 +262,9 @@ test('page API pins direct getters and every intermediate Detail, then retires t
     assertPin(request, reader.initial);
   }
   assert.ok(!window.anchor.permalink.includes('indexRevision'));
+  assert.ok(!window.anchor.permalink.includes(pin.snapshotId));
+  assert.deepEqual(await invoke('getSnapshot'), pin);
+  assert.deepEqual(await invoke('getEvent', { ...input, snapshotId: pin.snapshotId, current: true }), result);
   assert.deepEqual(await invoke('getEvent', input), result);
   assert.deepEqual(await invoke('getEvent', { ...input, ...pin, current: true }), result);
   assert.match(JSON.stringify(await invoke('getEvent', { ...input, current: true })), /SNAPSHOT_B/);
@@ -308,6 +322,98 @@ test('a busy retry uses the same captured URL even when the listener installs an
   assert.equal(urls.length, 2);
   assertPin(urls[0], reader.initial);
   assert.equal(urls[1].href, urls[0].href);
+});
+
+test('a locale lookup that sees a cleared source retires the whole view', timeout, async t => {
+  const reader = await startReader(t, 'pi');
+  const { page, writer } = await tabs(t, reader);
+  await inspect(page, reader.base);
+  await page.locator('#detail [data-pi-copy-entry]').waitFor();
+  await page.waitForLoadState('networkidle');
+  await writer.evaluate(async codexHome => {
+    const response = await fetch('/api/source', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ source: 'codex', codexHome }),
+    });
+    if (!response.ok) throw new Error(await response.text());
+  }, reader.home);
+  const pending = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/state' && url.searchParams.get('locale') === 'zh-CN';
+  });
+  await page.locator('#localeSelect').selectOption('zh-CN', { force: true });
+  const response = await pending;
+  assert.equal(response.status(), 409);
+  assert.equal((await response.json()).details.projectSelected, false);
+  await page.locator('#stateLine').filter({ hasText: '重新加载' }).waitFor();
+  assert.doesNotMatch(await page.locator('#timeline').innerText(), /SNAPSHOT_A/);
+  assert.match(await page.locator('#stateLine').innerText(), /重新加载/);
+  assert.equal(await page.evaluate(() => window.sessionAnalyzer.getSnapshot().catch(error => error.code)), 'INDEX_REVISION_RETIRED');
+});
+
+test('a late locale lookup error cannot replace the new view status', timeout, async t => {
+  const reader = await startReader(t, 'codex');
+  const { page, rebuild } = await tabs(t, reader);
+  await inspect(page, reader.base);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**/api/state*', async route => {
+    started.resolve();
+    await release.promise;
+    await route.fulfill({ status: 500, json: { error: 'OBSOLETE_LANGUAGE_FAILURE' } });
+  }, { times: 1 });
+  await page.locator('#localeSelect').selectOption('zh-CN', { force: true });
+  await started.promise;
+  await reader.write('B');
+  await rebuild();
+  await page.locator(rawButton).click();
+  await page.locator('#timeline .event').filter({ hasText: 'SNAPSHOT_B' }).first().waitFor();
+  release.resolve();
+  await page.waitForLoadState('networkidle');
+  assert.doesNotMatch(await page.locator('#stateLine').innerText(), /OBSOLETE_LANGUAGE_FAILURE/);
+});
+
+test('an image can retire the replacement while its file suggestions are still in flight', timeout, async t => {
+  const reader = await startReader(t, 'claude-code');
+  const { page, requests, rebuild } = await tabs(t, reader);
+  await inspect(page, reader.base);
+  assert.deepEqual(await pixel(page), [255, 0, 0, 255]);
+  await reader.write('B');
+  const second = await rebuild();
+  const first = requests.length;
+  await page.evaluate(() => {
+    const original = Response.prototype.json;
+    const gate = Promise.withResolvers();
+    window.releaseSuggestions = gate.resolve;
+    Response.prototype.json = async function () {
+      const value = await original.call(this);
+      if (this.url.includes('/file-suggestions') && !window.heldSuggestions) {
+        window.heldSuggestions = this.headers.get('X-Snapshot-Id');
+        await gate.promise;
+      }
+      return value;
+    };
+  });
+  const image = await holdBeforeServer(page, '**/image-previews/**');
+  await page.locator(rawButton).click();
+  await page.waitForFunction(id => window.heldSuggestions === id, second.snapshotId);
+  await page.locator('#timeline .event').filter({ hasText: 'SNAPSHOT_B' }).first().locator('.eventHeader').click();
+  const preview = await image.started;
+  assertPin(preview, second);
+  await reader.write('A');
+  const third = await rebuild();
+  const retired = page.waitForResponse(response => response.url() === preview.href);
+  image.release();
+  assert.equal((await retired).status(), 409);
+  try {
+    await page.locator('#timeline .event').filter({ hasText: 'SNAPSHOT_A' }).first().waitFor();
+  } finally {
+    await page.evaluate(() => window.releaseSuggestions());
+  }
+  await page.waitForLoadState('networkidle');
+  assert.equal(requests.slice(first).filter(url => url.pathname === '/api/state').length, 2);
+  assert.deepEqual(await page.evaluate(() => window.sessionAnalyzer.getSnapshot()),
+    { indexRevision: 3, snapshotId: third.snapshotId });
 });
 
 test('a same-scope replacement during a locale change preserves unsaved folding rules', timeout, async t => {
@@ -381,6 +487,43 @@ for (const owner of ['retired read', 'refresh poll']) {
     assert.match(await page.locator('#timeline').innerText(), /No project events match/);
   });
 }
+
+test('queued search navigation cannot open an Inspector on a replacement snapshot', timeout, async t => {
+  const reader = await startReader(t, 'codex', { longTimeline: true });
+  const { page, rebuild } = await tabs(t, reader);
+  await page.goto(reader.base);
+  await page.locator('#timeline .event').first().waitFor();
+  await page.waitForLoadState('networkidle');
+  const search = page.locator('#searchInput');
+  const hit = page.locator('#timeline .event.searchHit').first();
+  const hold = await holdBeforeServer(page, detailRoute);
+  await search.fill('Context');
+  await hit.waitFor();
+  await search.press('Enter');
+  const request = await hold.started;
+  assertPin(request, reader.initial);
+  await search.press('Enter');
+  assert.ok(await page.locator('[data-search-navigation-pending]').count());
+
+  await reader.write('B');
+  const next = await rebuild();
+  const retired = page.waitForResponse(response => response.url() === request.href);
+  const replacement = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname.endsWith('/timeline') && url.searchParams.get('snapshotId') === next.snapshotId;
+  });
+  hold.release();
+  assert.equal((await retired).status(), 409);
+  assertPin(new URL((await replacement).url()), next);
+  await hit.waitFor();
+  await page.waitForFunction(() => !document.querySelector('[data-search-navigation-pending]'));
+  assert.equal(await page.locator('#detail .inspector').count(), 0);
+  assert.equal(await page.locator('#timeline .event.selected').count(), 0);
+
+  await search.press('Enter');
+  await page.locator('#detail .inspector').waitFor();
+  assert.equal(await page.locator('#timeline .event.selected').count(), 1);
+});
 
 test('a pending search waits for the replacement list to confirm the Session', timeout, async t => {
   const reader = await startReader(t, 'codex');
@@ -460,14 +603,71 @@ test('a profile switch decided after recovery does not reopen the old Raw select
   assert.equal(await page.locator('#detail .rawRefsView').count(), 0);
 });
 
+async function eventLink(page, base) {
+  const { input } = await locators(base);
+  const link = await page.evaluate(async input => (await window.sessionAnalyzer.readAround(input)).anchor.permalink, input);
+  assert.match(link, /^#ref=sf1\./);
+  return link;
+}
+
+for (const mode of ['ref', 'event']) {
+  test('an internal ' + mode + ' fragment retires the old view without replaying the locator', timeout, async t => {
+    const reader = await startReader(t, 'codex');
+    const { page, requests, rebuild } = await tabs(t, reader);
+    await inspect(page, reader.base);
+    const link = await eventLink(page, reader.base);
+    assert.ok(!link.includes(reader.initial.snapshotId));
+    await reader.write('B');
+    const next = await rebuild();
+    const first = requests.length;
+    const pending = page.waitForResponse('**/api/state*');
+    await page.evaluate(value => { location.hash = value; }, link + (mode === 'event' ? '&view=event' : ''));
+    assert.equal((await (await pending).json()).snapshotId, next.snapshotId);
+    await page.locator('#timeline .event').filter({ hasText: 'SNAPSHOT_B' }).first().waitFor();
+    assert.equal((await page.evaluate(() => window.sessionAnalyzer.getSnapshot())).snapshotId, next.snapshotId);
+    assert.equal(await page.locator('#timeline .historyContextRecord.selected').count(), 0);
+    assert.equal(requests.slice(first).filter(url => url.pathname === '/api/state').length, 1);
+    assert.equal(await page.evaluate(() => window.mixed), false);
+  });
+}
+
+test('a delayed event fragment error cannot overwrite the recovered view', timeout, async t => {
+  const reader = await startReader(t, 'codex');
+  const { page, rebuild } = await tabs(t, reader);
+  await inspect(page, reader.base);
+  const link = await eventLink(page, reader.base);
+  await page.evaluate(() => {
+    const original = Response.prototype.json;
+    const gate = Promise.withResolvers();
+    window.releaseLookup = gate.resolve;
+    Response.prototype.json = async function () {
+      const value = await original.call(this);
+      if (this.url.includes('/api/state') && !window.heldLookup) {
+        window.heldLookup = true;
+        await gate.promise;
+        throw new Error('OBSOLETE_FRAGMENT_FAILURE');
+      }
+      return value;
+    };
+  });
+  await page.evaluate(value => { location.hash = value + '&view=event'; }, link);
+  await page.waitForFunction(() => window.heldLookup);
+  await reader.write('B');
+  await rebuild();
+  await page.locator(rawButton).click();
+  await page.locator('#timeline .event').filter({ hasText: 'SNAPSHOT_B' }).first().waitFor();
+  await page.evaluate(() => window.releaseLookup());
+  await page.waitForLoadState('networkidle');
+  assert.doesNotMatch(await page.locator('#stateLine').innerText(), /retired|OBSOLETE_FRAGMENT_FAILURE/i);
+});
+
 test('restoring a Raw excerpt cannot preload Details by old IDs after replacement', timeout, async t => {
   const reader = await startReader(t, 'codex');
   const { page, requests, rebuild } = await tabs(t, reader);
-  const { input, routes } = await locators(reader.base);
+  const { routes } = await locators(reader.base);
   const card = await inspect(page, reader.base);
   await card.locator('.eventToggle').click();
-  const link = await page.evaluate(async input => (await window.sessionAnalyzer.readAround(input)).anchor.permalink, input);
-  assert.match(link, /^#ref=sf1\./);
+  const link = await eventLink(page, reader.base);
   await page.goto(reader.base + '/' + link);
   await page.locator('#timeline .historyContextRecord.selected').waitFor();
   await page.locator(rawButton).click();
@@ -633,5 +833,80 @@ for (const failure of [false, true]) {
     });
     assert.match(await page.locator('#detail').innerText(), /SNAPSHOT_B/);
     assert.doesNotMatch(await page.locator('body').innerText(), /SNAPSHOT_A|OBSOLETE_RAW_FAILURE/);
+  });
+}
+
+test('old tabs reject image, Raw, cursor and direct calls after a same-port process restart', timeout, async t => {
+  const reader = await restartReader(t, 'claude-code');
+  const { page, writer } = await tabs(t, reader);
+  const { input } = await locators(reader.base);
+  await inspect(writer, reader.base);
+  assert.deepEqual(await pixel(writer), [255, 0, 0, 255]);
+  const cursor = await writer.evaluate(async input =>
+    (await window.sessionAnalyzer.readAround({ ...input, before: 0, after: 0 })).afterCursor, input);
+  assert.ok(cursor);
+  const hold = await holdBeforeServer(page, '**/image-previews/**');
+  const old = await inspect(page, reader.base);
+  const request = await hold.started;
+  const originalImage = await page.locator(imageSelector).first().elementHandle();
+  assert.match(request.pathname, /\/image-previews\/live\//);
+  const next = await reader.restart();
+  const stale = await writer.evaluate(async ({ cursor, input }) => {
+    const api = window.sessionAnalyzer;
+    const results = await Promise.allSettled([api.getEvent(input), api.readAround({ cursor })]);
+    return results.map(result => result.reason?.code || result.value?.preview);
+  }, { cursor, input });
+  const pending = page.waitForResponse(response => response.url() === request.href);
+  hold.release();
+  const response = await pending;
+  if (response.ok()) t.diagnostic(JSON.stringify({ url: request.href, pixel: await pixel(page), old: await old.innerText(), stale }));
+  assert.equal(response.status(), 409);
+  assert.equal((await response.json()).code, 'INDEX_REVISION_RETIRED');
+  assertPin(request, reader.initial);
+  assert.deepEqual(stale, ['INDEX_REVISION_RETIRED', 'STALE_CURSOR']);
+  const raw = writer.waitForResponse(rawRoute);
+  await writer.locator(rawButton).click();
+  const result = await raw;
+  assert.equal(result.status(), 409);
+  assert.equal((await result.json()).code, 'INDEX_REVISION_RETIRED');
+  assertPin(new URL(result.url()), reader.initial);
+  for (const tab of [page, writer]) {
+    await tab.locator('#timeline .event').filter({ hasText: 'SNAPSHOT_B' }).first().waitFor();
+    assert.equal(await tab.evaluate(() => window.mixed), false);
+    assert.deepEqual(await tab.evaluate(() => window.sessionAnalyzer.getSnapshot()), {
+      snapshotId: next.snapshotId, indexRevision: 1,
+    });
+    const stored = await tab.evaluate(() => JSON.stringify([location.href, history.state, localStorage, sessionStorage]));
+    for (const pin of [reader.initial, next]) assert.ok(!stored.includes(pin.snapshotId));
+  }
+  assert.equal(await originalImage.evaluate(image => image.naturalWidth), 0);
+  await inspect(page, reader.base, 'B');
+  assert.deepEqual(await pixel(page), [0, 255, 0, 255]);
+  assertPin(new URL(await page.locator(imageSelector).first().getAttribute('src'), reader.base), next);
+  await page.locator(rawButton).click();
+  await page.locator('#detail .rawRefsView pre').filter({ hasText: 'SNAPSHOT_B' }).waitFor();
+});
+
+for (const mode of ['state', 'response']) {
+  test('a server without snapshot identity requires an upgrade at ' + mode, timeout, async t => {
+    const reader = await startReader(t, 'codex');
+    const { page, requests } = await tabs(t, reader);
+    if (mode === 'state') {
+      await page.route('**/api/state*', async route => {
+        const response = await route.fetch();
+        const data = await response.json();
+        delete data.snapshotId;
+        await route.fulfill({ response, json: data });
+      });
+      await page.goto(reader.base);
+    } else {
+      await inspect(page, reader.base);
+      await page.route(rawRoute, route => route.fulfill({ json: { raw: 'UNVERIFIED_BODY' } }));
+      await page.locator(rawButton).click();
+    }
+    await page.locator('#stateLine').filter({ hasText: /upgrade/i }).waitFor();
+    assert.doesNotMatch(await page.locator('body').innerText(), /UNVERIFIED_BODY/);
+    if (mode === 'state') assert.equal(requests.some(url => url.pathname.startsWith('/api/sessions')), false);
+    else assert.equal(requests.filter(url => rawRoute.test(url.href)).length, 1);
   });
 }

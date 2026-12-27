@@ -195,6 +195,7 @@ function statePayload(state, locale = i18n.DEFAULT_LOCALE) {
     projectPath: state.index.projectPath || projectSelection(state.index.repoRoot, state.localInputBase),
     generatedAt: state.index.generatedAt,
     indexRevision: state.indexRevision,
+    snapshotId: state.revisionLease.snapshotId,
     buildMs: state.buildMs,
     totals: state.index.totals,
     capabilities: { legacyRawLookup: legacyRawLookupCapabilityForIndex(state.index) },
@@ -1167,6 +1168,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
       function forPublication(read) {
         assertIndexRevisionCurrent(state, read.lease, requestAbort.signal);
         res.setHeader('X-Index-Revision', String(read.lease.indexRevision));
+        res.setHeader('X-Snapshot-Id', read.lease.snapshotId);
         return read;
       }
 
@@ -1570,9 +1572,12 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
         return;
       }
 
-      const imagePreviewMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/events\/([^/]+)\/image-previews\/([^/]+)$/);
+      // Native images cannot verify response headers. The live path also
+      // fails closed on an older listener that ignores query parameters.
+      const imagePreviewMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/events\/([^/]+)\/image-previews\/(live\/)?([^/]+)$/);
       if (imagePreviewMatch) {
-        if (!requireIndex(state, res, searchParams)) return;
+        const pin = { requireSnapshot: Boolean(imagePreviewMatch[3]) };
+        if (!requireIndex(state, res, searchParams, pin)) return;
         const sessionId = decodePathSegment(imagePreviewMatch[1]);
         const { value: image } = forPublication(await readIndex(
           async (capture) => {
@@ -1584,10 +1589,10 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
               index,
               session,
               decodePathSegment(imagePreviewMatch[2]),
-              decodePathSegment(imagePreviewMatch[3]),
+              decodePathSegment(imagePreviewMatch[4]),
               { signal },
             );
-          },
+          }, pin,
         ));
         if (image.error) {
           sendError(

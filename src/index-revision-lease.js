@@ -1,5 +1,6 @@
 'use strict';
 
+const { randomUUID } = require('node:crypto');
 const {
   createMaterializationScheduler,
   createMaterializedSessionOwner,
@@ -31,6 +32,7 @@ function createIndexRevisionLease(index, indexRevision, scheduler = createMateri
   const lease = {
     index,
     indexRevision,
+    snapshotId: randomUUID(),
     retirementController: new AbortController(),
   };
   lease.materializedSessionOwner = createMaterializedSessionOwner({

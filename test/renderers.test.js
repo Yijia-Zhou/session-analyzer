@@ -14,13 +14,18 @@ const {
 
 test('only a canonical preview path carries the original Detail parameters and the model stays unchanged', () => {
   const src = '/api/sessions/session/events/event/image-previews/preview';
-  const images = [src, src + '?indexRevision=99', src + '#other', 'https://outside.invalid' + src,
+  const repeated = '/api/sessions/image-previews/events/image-previews/image-previews/preview';
+  const images = [src, repeated, src + '?indexRevision=99', src + '#other', 'https://outside.invalid' + src,
     src + '/extra', 'data:image/png;base64,AAAA'].map(src => ({ src }));
   const section = { type: 'image_preview', images };
   const model = structuredClone(section);
-  bindImagePreviews({ inspectorSections: [section] }, { indexRevision: 7 });
-  assert.deepEqual([...renderSection(section).matchAll(/<img src="([^"]+)"/g)].map(match => match[1]),
-    [src + '?indexRevision=7']);
+  const snapshotId = '11111111-1111-4111-8111-111111111111';
+  bindImagePreviews({ inspectorSections: [section] }, { indexRevision: 7, snapshotId });
+  const query = '?indexRevision=7&amp;snapshotId=' + snapshotId;
+  assert.deepEqual([...renderSection(section).matchAll(/<img src="([^"]+)"/g)].map(match => match[1]), [
+    '/api/sessions/session/events/event/image-previews/live/preview' + query,
+    '/api/sessions/image-previews/events/image-previews/image-previews/live/preview' + query,
+  ]);
   assert.deepEqual(section, model);
   assert.doesNotMatch(renderSection(model), /indexRevision/);
 });

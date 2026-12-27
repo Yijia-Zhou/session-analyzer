@@ -5,7 +5,7 @@ const { sourceReferenceLabel } = require('../shared/source-reference-presentatio
 
 const { referenceFromHash, createEvidenceNavigation, createHistoryTraversalGuard } = require('./history-evidence');
 const {
-  captureView, checkReadResponse, isViewRead, pinRead, retiredView, viewParameters, viewScope,
+  captureView, checkReadResponse, isViewRead, pinRead, retiredView, sameView, viewParameters, viewScope,
 } = require('./read-view');
 const { createPageApi, eventPermalink, pageApiError } = require('./page-api');
 const { decodeStaticReference } = require('../shared/static-reference');
@@ -233,8 +233,7 @@ const state = {
   readView: null,
   viewGeneration: 0,
   projectResultsRevision: 0,
-  revisionRecoveryPending: null,
-  revisionRecoveryRequested: false,
+  revisionRecovery: null,
   repoRoot: '',
   projects: [],
   projectChoices: null,
@@ -809,7 +808,9 @@ function api(path, options = {}) {
   let bound = false;
   const guard = () => {
     if (init.signal?.aborted || (bound && !readView && origin !== state.readView)) {
-      throw new DOMException('The reading view changed', 'AbortError');
+      // A response delivered after cancellation is stale. A fetch that
+      // actually aborted never produced a response to classify.
+      throw Object.assign(new DOMException('The reading view changed', 'AbortError'), { staleResponse: true });
     }
   };
   let requestPath = path;
@@ -907,9 +908,14 @@ function api(path, options = {}) {
     return body;
   });
   return request(true).catch(async error => {
+    if (isIntentionalAbort(error)) throw error;
     guard();
     // Page API callers receive typed failures. Interactive reads retire as
     // one unit, including Detail, Raw and navigation with their own handlers.
+    if (bound && !readView && error.code === 'SNAPSHOT_ID_REQUIRED') {
+      requireExplicitReload(t('snapshotUpgradeRequired'));
+      throw new DOMException('Unverified snapshot', 'AbortError');
+    }
     if (bound && !readView && isRetiredIndexRevisionError(error) && await recoverRetiredIndexRevision(error)) {
       throw new DOMException('The reading view was retired', 'AbortError');
     }
@@ -2355,7 +2361,6 @@ function searchDiscoveryContextReady() {
 function searchTargetKey() {
   const search = currentSearchState();
   return [
-    state.readView?.indexRevision,
     state.repoRoot,
     search.scope,
     state.selectedSessionId,
@@ -2368,6 +2373,7 @@ function searchTargetKey() {
     foldingProfileSearchContextKey(),
     search.scope === 'project' ? state.projectSearchSort : (el.sortSelect?.value || ''),
     state.locale,
+    state.viewGeneration,
   ].join('\u001f');
 }
 
@@ -4770,15 +4776,13 @@ async function acceptRevisionBearingQueryResponse(data) {
   if (staticTransport) throw Object.assign(new Error('Index revision retired; reload and retry'), {
     status: 409, code: 'INDEX_REVISION_RETIRED',
   });
-  if (state.revisionRecoveryPending) state.revisionRecoveryRequested = true;
-  else await recoverIndexRevision();
+  await recoverIndexRevision();
   return false;
 }
 
 async function recoverRetiredIndexRevision(error) {
   if (staticTransport || !isRetiredIndexRevisionError(error)) return false;
-  if (state.revisionRecoveryPending) state.revisionRecoveryRequested = true;
-  else await recoverIndexRevision();
+  await recoverIndexRevision();
   return true;
 }
 
@@ -5259,6 +5263,7 @@ function resetProjectViewState() {
   // Keep the query, but wait for the next list to validate the Session.
   refreshFind.cancel();
   reload.cancel();
+  clearQueuedSearchNavigations();
   state.eventSelectionIntentId += 1;
   pageViewNavigation.cancel();
   pageViewPositions.clear();
@@ -5522,6 +5527,8 @@ async function exitProjectChooser() {
 }
 
 async function applyAppState(appState, draft = null) {
+  const view = sameView(state.readView, appState)
+    ? state.readView : captureView(appState, t('snapshotUpgradeRequired'));
   state.historyViewer = Boolean(appState.historyViewer?.fixedScope);
   state.rawRecordAvailable = appState.staticExport?.raw !== false;
   state.staticChrome = appState.staticExport
@@ -5538,15 +5545,12 @@ async function applyAppState(appState, draft = null) {
   applyStaticLocale();
   applySourceConfig(appState);
   state.repoRoot = appState.repoRoot || '';
-  const revision = isTransportRevision(appState.indexRevision) ? appState.indexRevision : 0;
-  if (state.indexRevision !== revision) {
+  if (state.readView !== view) {
     state.incompleteHistoryIds = new Set();
     setProjectRefreshStatus();
   }
-  state.indexRevision = revision;
-  if (!state.readView || state.readView.indexRevision !== revision || state.readView.scope !== viewScope(appState)) {
-    state.readView = captureView(appState);
-  }
+  state.indexRevision = view.indexRevision;
+  state.readView = view;
   updateProjectRefreshControl();
   state.refreshHistoryMayBeIncomplete = appState.refreshFailure?.historyMayBeIncomplete === true;
   state.legacyRawLookup = appState.capabilities?.legacyRawLookup || null;
@@ -5627,11 +5631,21 @@ async function changeLocale(locale) {
     const linkedRecord = state.historyEvidence?.active && !hasCanonicalTimelineEvent(state.historyEvidence.target?.eventId)
       ? state.historyEvidence : null;
     const origin = state.readView;
-    const appState = await api('/api/state');
-    if (origin !== state.readView || next !== state.locale) return;
+    const localeRevision = state.presentationRevisions.localePresentationRevision;
+    const stillCurrent = () => origin === state.readView
+      && localeRevision === state.presentationRevisions.localePresentationRevision;
+    let appState;
+    try {
+      appState = await api('/api/state');
+    } catch (error) {
+      if (!stillCurrent()) return;
+      if (error.status === 409 && error.details?.projectSelected === false) return requireExplicitReload();
+      throw error;
+    }
+    if (!stillCurrent()) return;
     const current = appState.currentState || appState;
-    if (viewScope(current) !== origin?.scope) return requireExplicitReload();
-    if (current.indexRevision !== origin.indexRevision) {
+    if (!current.projectSelected || viewScope(current) !== origin.scope) return requireExplicitReload();
+    if (!sameView(origin, current)) {
       await recoverIndexRevision(current);
       return;
     }
@@ -5980,7 +5994,7 @@ function eventSearchSupplement(event) {
   }
   return { ...data, eventId: event.id, key: JSON.stringify([
     state.sourceKind, state.sourceHome, state.projectPath?.key || state.repoRoot, state.projectPathPolicyId,
-    state.indexRevision, state.selectedSessionId,
+    state.viewGeneration, state.selectedSessionId,
     activeLayerId(), state.locale, effectiveMainPresentationId(), event.id, data.mode, data.identity,
   ]) };
 }
@@ -6434,6 +6448,7 @@ function leaveHistoryEvidence() {
 }
 
 async function openHistoryEvidence(reference, options = {}) {
+  if (!state.readView) return;
   cancelHistoryNavigation();
   // Retire the prior Inspector before its excerpt disappears. A pending detail
   // settlement must not close that stale view and cancel this new reference.
@@ -6445,7 +6460,7 @@ async function openHistoryEvidence(reference, options = {}) {
   renderHistoryEvidence();
   try {
     const resolved = decodeStaticReference(reference)
-      ? await pageApi.resolveRef(reference, { signal: operation.signal })
+      ? await readFragment(operation, reader => reader.resolveRef(reference, { signal: operation.signal }))
       : await api(`/api/history/resolve?ref=${encodeURIComponent(reference)}`, { signal: operation.signal });
     if (!operation.current()) return;
     const target = resolved.target;
@@ -6747,22 +6762,46 @@ async function presentPageSearch(query, { restore = false, operation }) {
   };
 }
 
-const pageApi = createPageApi({
+const pageReaderOptions = {
   displayedView: () => state.readView,
   api: (path, options) => api(path, { ...options, preserveLocale: true }),
-  beginNavigation: () => pageViewNavigation.start(),
   presentEvent: presentPageEvent,
   presentSearch: presentPageSearch,
+};
+globalThis.sessionAnalyzer = createPageApi({
+  ...pageReaderOptions,
+  beginNavigation: () => pageViewNavigation.start(),
 });
-globalThis.sessionAnalyzer = pageApi;
+
+// A fragment is an interactive read. The public page API reports retirement
+// to its caller, while this navigation owns recovery for its original view.
+async function readFragment(operation, read) {
+  const origin = state.readView;
+  let replacement;
+  const reader = createPageApi({
+    ...pageReaderOptions,
+    beginNavigation: () => operation,
+    observeState: current => { replacement = sameView(origin, current) ? undefined : current; },
+  });
+  try {
+    return await read(reader);
+  } catch (error) {
+    if (!operation.current() || origin !== state.readView) return;
+    if (error.code === 'SNAPSHOT_ID_REQUIRED') return requireExplicitReload(t('snapshotUpgradeRequired'));
+    if (staticTransport || !isRetiredIndexRevisionError(error)) throw error;
+    await recoverIndexRevision(replacement);
+  }
+}
 
 async function restorePageView(owner) {
+  const origin = state.readView;
+  if (!origin) return;
   const restoringUrl = location.href;
   const snapshot = owner?.id ? pageViewPositions.get(owner.id) : null;
   const fragment = pageViewFragment();
   const locale = snapshot?.locale || fragment?.get('locale');
   if (locale && locale !== state.locale) await changeLocale(locale);
-  if (restoringUrl !== location.href) return;
+  if (restoringUrl !== location.href || origin !== state.readView) return;
   if (snapshot?.scope === readingScopeKey()) {
     const operation = pageViewNavigation.start();
     const current = () => operation.current() && snapshot.url === location.href;
@@ -6782,12 +6821,14 @@ async function restorePageView(owner) {
     return;
   }
   if (fragment?.get('view') === 'event') {
-    await pageApi.openEvent({ permalink: location.hash, q: fragment.get('q') || undefined }, { restore: true });
+    await readFragment(pageViewNavigation.start(), reader => reader.openEvent({
+      permalink: location.hash, q: fragment.get('q') || undefined,
+    }, { restore: true }));
   } else if (fragment?.get('view') === 'search') {
     const query = Object.fromEntries(['q', 'layer', 'kind', 'status', 'file']
       .filter((name) => fragment.has(name)).map((name) => [name, fragment.get(name)]));
     if (fragment.has('session')) query.sessionId = fragment.get('session');
-    await pageApi.showSearch(query, { restore: true });
+    await readFragment(pageViewNavigation.start(), reader => reader.showSearch(query, { restore: true }));
   }
 }
 
@@ -7096,11 +7137,11 @@ function stopObservingRefresh() {
   clearProjectRefreshPollTimer();
 }
 
-function requireExplicitReload() {
+function requireExplicitReload(message = t('snapshotScopeChanged')) {
   stopObservingRefresh();
   resetProjectViewState();
   setAnalyzerDisabled(true);
-  setProjectHeader(state.repoRoot, t('snapshotScopeChanged'), 'error');
+  setProjectHeader(state.repoRoot, message, 'error');
 }
 
 // Several images and data requests can detect one retirement together.
@@ -7114,39 +7155,39 @@ function checkViewState(origin) {
 }
 
 async function recoverIndexRevision(knownState) {
-  if (state.revisionRecoveryPending) return state.revisionRecoveryPending;
   const origin = state.readView;
   if (!origin) return false;
-  const context = captureReplacementContext();
-  stopObservingRefresh();
-  const recovery = (async () => {
-    // Coalesce a burst from one retired view. Only a separate retirement
-    // observed while loading the replacement can request another state read.
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      state.revisionRecoveryRequested = false;
-      resetProjectViewState();
-      setAnalyzerDisabled(true);
-      const generation = state.viewGeneration;
-      // A failed state check leaves no verified view to resume.
-      const payload = knownState || await checkViewState(origin).catch(() => null);
-      knownState = null;
-      if (state.viewGeneration !== generation || state.selectingProject) return false;
-      const current = payload?.currentState || payload;
-      if (!current?.projectSelected || viewScope(current) !== origin.scope || state.historyViewer) {
-        requireExplicitReload();
-        return false;
-      }
-      const loaded = await resumeProjectView(current, context);
-      if (!state.revisionRecoveryRequested) return loaded;
-    }
+  // Reset synchronously to coalesce a burst from this view. A replacement
+  // can itself retire even while one of its other reads is still pending.
+  const previous = state.revisionRecovery;
+  const attempt = previous?.generation === state.viewGeneration ? previous.attempt + 1 : 1;
+  if (attempt > 3) {
     requireExplicitReload();
     return false;
-  })();
-  state.revisionRecoveryPending = recovery;
+  }
+  const context = captureReplacementContext();
+  stopObservingRefresh();
+  resetProjectViewState();
+  setAnalyzerDisabled(true);
+  const recovery = { attempt, generation: state.viewGeneration };
+  state.revisionRecovery = recovery;
   try {
-    return await recovery;
+    // A failed state check leaves no verified view to resume.
+    const payload = knownState || await checkViewState(origin).catch(() => null);
+    if (state.viewGeneration !== recovery.generation || state.selectingProject) return false;
+    const current = payload?.currentState || payload;
+    if (!current?.projectSelected || viewScope(current) !== origin.scope || state.historyViewer) {
+      requireExplicitReload();
+      return false;
+    }
+    return await resumeProjectView(current, context);
+  } catch (error) {
+    if (state.viewGeneration !== recovery.generation) return false;
+    if (error.code !== 'SNAPSHOT_ID_REQUIRED') throw error;
+    requireExplicitReload(t('snapshotUpgradeRequired'));
+    return false;
   } finally {
-    if (state.revisionRecoveryPending === recovery) state.revisionRecoveryPending = null;
+    if (state.revisionRecovery === recovery) state.revisionRecovery = null;
   }
 }
 
@@ -7714,7 +7755,7 @@ async function selectSession(sessionId, options = {}) {
 
 function readingScopeKey() {
   return JSON.stringify([state.sourceKind, state.sourceHome, state.projectPath?.key || state.repoRoot,
-    state.projectPathPolicyId, state.indexRevision]);
+    state.projectPathPolicyId, state.indexRevision, state.viewGeneration]);
 }
 
 function renderSessionReadingRelations(session) {
@@ -10218,7 +10259,7 @@ function loadEventDetail(event, { foldedCodeMode = false } = {}) {
       },
       (error) => {
         if (isIntentionalAbort(error)) {
-          return { requestOutcome: 'abort', acceptedMutation: false };
+          return { requestOutcome: error.staleResponse ? 'stale' : 'abort', acceptedMutation: false };
         }
         if (origin !== state.readView || detailRequestControllers.get(key) !== controller
             || (foldedCodeMode && state.detailCache[fullKey])
@@ -11999,12 +12040,13 @@ function showImagePreviewError(event) {
   // Native image errors do not expose HTTP status. A decode failure on
   // the current lease stays local to the image and must not trigger retries.
   const origin = state.readView;
-  if (!origin || staticTransport || !image.isConnected || state.revisionRecoveryPending) return;
+  if (!origin || staticTransport || !image.isConnected) return;
   const url = new URL(image.src);
-  if (url.searchParams.get('indexRevision') !== String(origin.indexRevision)) return;
+  if (url.searchParams.get('indexRevision') !== String(origin.indexRevision)
+      || url.searchParams.get('snapshotId') !== origin.snapshotId) return;
   checkViewState(origin).then(payload => {
     const current = payload.currentState || payload;
-    if (origin === state.readView && current.indexRevision !== origin.indexRevision) return recoverIndexRevision(current);
+    if (origin === state.readView && !sameView(origin, current)) return recoverIndexRevision(current);
   }).catch(error => {
     if (origin === state.readView && error.status === 409) requireExplicitReload();
   });

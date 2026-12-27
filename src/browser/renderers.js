@@ -497,8 +497,9 @@
 
   function imageRequestUrl(image) {
     const pin = imagePins.get(image);
-    return pin && !globalThis.sessionAnalyzerStaticImagePrefix
-      ? `${image.src}?${new URLSearchParams(pin)}` : image.src;
+    if (!pin || globalThis.sessionAnalyzerStaticImagePrefix) return image.src;
+    const path = image.src.replace(/\/image-previews\/([^/]+)$/, '/image-previews/live/$1');
+    return `${path}?${new URLSearchParams(pin)}`;
   }
 
   function renderImagePreview(section) {

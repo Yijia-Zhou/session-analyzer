@@ -98,7 +98,7 @@ function decodeCursor(value) {
 function contextIdentity(state) {
   return JSON.stringify(state.staticExport
     ? ['static', state.staticExport.dataVersion ?? state.indexRevision]
-    : ['server', state.indexRevision, state.serverInstanceId, state.generatedAt, state.sourceKind,
+    : ['server', state.indexRevision, state.snapshotId, state.serverInstanceId, state.generatedAt, state.sourceKind,
       state.projectPath?.key ?? state.repoRoot, state.projectPathPolicyId]);
 }
 
@@ -112,6 +112,7 @@ function eventPermalink(sessionId, event) {
 function createPageApi({
   api,
   displayedView,
+  observeState,
   permalink = eventPermalink,
   beginNavigation = () => ({ current: () => true }),
   presentEvent,
@@ -130,7 +131,7 @@ function createPageApi({
     return pageApiError('STALE_CURSOR', 'Read cursor no longer matches the selected data', 409);
   }
 
-  async function captureContext(signal, locale, { indexRevision } = {}, { current = false, cursor } = {}) {
+  async function captureContext(signal, locale, { indexRevision, snapshotId } = {}, { current = false, cursor } = {}) {
     const origin = current ? undefined : displayedView?.();
     if (displayedView && !current && !origin) throw cursor ? staleCursor() : retiredView();
     const payload = await whileOwned({ origin }, () => api(withQuery('/api/state', { locale }), { signal }))
@@ -140,15 +141,16 @@ function createPageApi({
         throw error;
       });
     const state = payload.currentState || payload;
+    observeState?.(state);
     if (!state.projectSelected || !state.indexRevision) {
       if (cursor) throw staleCursor();
-      if (origin || indexRevision !== undefined) throw retiredView();
+      if (origin || indexRevision !== undefined || snapshotId !== undefined) throw retiredView();
       throw pageApiError('INDEX_UNAVAILABLE', 'A selected, indexed project is required', 409);
     }
     const view = captureView(state);
     const identity = contextIdentity(state);
     if (cursor && cursor.identity !== identity) throw staleCursor();
-    assertViewOptions({ indexRevision }, view);
+    assertViewOptions({ indexRevision, snapshotId }, view);
     if (origin) {
       if (origin !== displayedView() || view.scope !== origin.scope) throw retiredView();
       assertViewOptions(origin, view);
@@ -197,6 +199,12 @@ function createPageApi({
     if (!view) throw retiredView();
     assertViewOptions(options, view);
     return read({ view, origin: view, locale: options.locale }, path, params);
+  }
+
+  async function getSnapshot() {
+    const view = displayedView ? displayedView() : (await captureContext()).view;
+    if (!view) throw retiredView();
+    return viewParameters(view);
   }
 
   function getEvent(options = {}) {
@@ -564,7 +572,7 @@ function createPageApi({
 
   return Object.freeze({
     version: 1,
-    listSessions, searchEvents, readAround, getEvent, getEventDetail, getRawRecord, resolveRef, openEvent, showSearch,
+    getSnapshot, listSessions, searchEvents, readAround, getEvent, getEventDetail, getRawRecord, resolveRef, openEvent, showSearch,
   });
 }
 

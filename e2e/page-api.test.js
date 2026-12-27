@@ -89,14 +89,23 @@ for (const mode of ['server', 'static']) {
     await page.goto(url);
     await page.locator('#timeline article[data-event-id]').first().waitFor({ state: 'attached' });
     assert.equal(await page.evaluate(() => globalThis.sessionAnalyzer.version), 1);
+    const pin = await invoke(page, 'getSnapshot', {});
+    if (mode === 'static') {
+      assert.equal(typeof pin.indexRevision, 'string');
+      assert.deepEqual(Object.keys(pin), ['indexRevision']);
+    } else {
+      assert.ok(pin.snapshotId);
+      assert.equal(pin.indexRevision, 1);
+    }
 
     const q = '共同检索';
     const project = { q, layer: 'main', kind: 'user_message' };
-    const sessions = await invoke(page, 'listSessions', {});
+    const sessions = await invoke(page, 'listSessions', pin);
     assert.ok(sessions.total > 1);
     const baseline = await invoke(page, 'searchEvents', { ...project, limit: 100 });
     assert.ok(baseline.total > 1 && baseline.total <= 100);
     const shown = await invoke(page, 'showSearch', project);
+    assert.equal(shown.permalink.includes('snapshotId'), false);
     assert.equal(shown.total, baseline.total);
     assert.equal(new URL(page.url()).hash, shown.permalink);
     await assertProjectResults(page, baseline.results);

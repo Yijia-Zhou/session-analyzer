@@ -10,6 +10,20 @@ const {
   withIndexRevisionLease,
 } = require('../src/index-revision-lease');
 
+test('each installation owns a new opaque identity, even for the very same Index', () => {
+  const index = { id: 'same' };
+  const state = initializeIndexRevisionState({ index });
+  const initial = state.revisionLease;
+  const next = installIndexRevision(state, index);
+  const independent = initializeIndexRevisionState({ index }).revisionLease;
+  assert.equal(new Set([initial.snapshotId, next.snapshotId, independent.snapshotId]).size, 3);
+  for (const lease of [initial, next, independent]) {
+    assert.match(lease.snapshotId, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  }
+  assert.equal(initial.retirementController.signal.aborted, true);
+  assert.equal(index.snapshotId, undefined);
+});
+
 test('IndexRevisionLease installs and clears cache with monotonic revisions', async () => {
   const first = { id: 'first' };
   const state = initializeIndexRevisionState({ index: first });

@@ -696,7 +696,7 @@ test('excerpt visibility follows delayed detail, folded content, and readable to
     await held;
     // Inspector retains the ordinary readable result. Only Timeline coverage
     // counts; a folded section must not hide the supplemental hit.
-    await route.fulfill({ json: { ...payload, inspectorSections: [...(payload.inspectorSections || []), { type: 'terminal', text, stream: 'stdout' }], timelineSections: [
+    await route.fulfill({ response, json: { ...payload, inspectorSections: [...(payload.inspectorSections || []), { type: 'terminal', text, stream: 'stdout' }], timelineSections: [
       { type: 'raw_json', title: 'Synthetic folded result', expanded: false, value: { output: text } },
     ] } });
   });
@@ -882,7 +882,7 @@ test('Trajectory navigation retains an excerpt when the detail has no readable s
   const { page, url, hit } = await fixture(t);
   await page.route('**/events/*/detail?**', async (route) => {
     const response = await route.fetch();
-    await route.fulfill({ json: { ...await response.json(), timelineSections: [], inspectorSections: [] } });
+    await route.fulfill({ response, json: { ...await response.json(), timelineSections: [], inspectorSections: [] } });
   });
   await manualSearch(page, url, 'DEEP_OUTPUT_HIT');
   await page.locator('[data-main-presentation="trajectory"]').click();

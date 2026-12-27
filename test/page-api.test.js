@@ -3,23 +3,45 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createPageApi } = require('../src/browser/page-api');
-const { captureView } = require('../src/browser/read-view');
+const { captureView, checkReadResponse } = require('../src/browser/read-view');
+
+const firstId = '11111111-1111-4111-8111-111111111111';
+const secondId = '22222222-2222-4222-8222-222222222222';
+
+test('a bare live response must confirm the captured snapshot and its revision', () => {
+  const view = captureView({ indexRevision: 1, snapshotId: firstId });
+  const check = (id, revision) => checkReadResponse({
+    headers: new Headers({ 'X-Index-Revision': revision, 'X-Snapshot-Id': id }),
+  }, { raw: 'synthetic' }, view);
+  check(firstId, '1');
+  const retired = { status: 409, code: 'INDEX_REVISION_RETIRED' };
+  assert.throws(() => check(firstId, '2'), retired);
+  assert.throws(() => check(secondId, '1'), retired);
+  assert.throws(() => check('', '1'), { status: 426, code: 'SNAPSHOT_ID_REQUIRED' });
+});
 
 test('direct getters keep their original view through late success and failure, even with reused locators', async () => {
   for (const fail of [false, true]) {
     const response = Promise.withResolvers();
     const requests = [];
-    let view = captureView({ indexRevision: 1, repoRoot: '/A' });
+    let view = captureView({ indexRevision: 1, snapshotId: firstId, repoRoot: '/A' });
     const page = createPageApi({
       displayedView: () => view,
-      api: path => { requests.push(path); return response.promise; },
+      api: path => {
+        assert.match(path, /\/detail\?/);
+        requests.push(path);
+        return response.promise;
+      },
     });
     const target = { sessionId: 'same', eventId: 'same' };
     const retired = { status: 409, code: 'INDEX_REVISION_RETIRED' };
     await assert.rejects(page.getEvent({ ...target, indexRevision: '' }), { status: 400 });
     await assert.rejects(page.getEvent({ ...target, indexRevision: 2 }), retired);
+    await assert.rejects(page.getEvent({ ...target, snapshotId: '' }), { status: 400, code: 'INVALID_SNAPSHOT_ID' });
+    await assert.rejects(page.getEvent({ ...target, snapshotId: secondId, indexRevision: 1 }), retired);
+    assert.deepEqual(await page.getSnapshot(), { snapshotId: firstId, indexRevision: 1 });
     const result = page.getEventDetail(target);
-    view = captureView({ indexRevision: 2, repoRoot: '/B' });
+    view = captureView({ indexRevision: 1, snapshotId: secondId, repoRoot: '/A' });
     if (fail) response.reject(new Error('obsolete failure'));
     else response.resolve({ message: 'obsolete' });
     await assert.rejects(result, retired);
@@ -28,6 +50,7 @@ test('direct getters keep their original view through late success and failure, 
     await assert.rejects(page.readAround(target), retired);
     assert.equal(requests.length, 1);
     assert.match(requests[0], /indexRevision=1/);
+    assert.equal(new URL(requests[0], 'https://example.test').searchParams.get('snapshotId'), firstId);
   }
 });
 
@@ -42,7 +65,8 @@ function fixture(sessions, { beforeRequest, beginNavigation } = {}) {
   const requests = [];
   const presented = [];
   const details = new Map();
-  const state = { projectSelected: true, indexRevision: 1, generatedAt: 'first index', locale: 'en', repoRoot: '/project' };
+  const state = { projectSelected: true, indexRevision: 1, snapshotId: firstId,
+    generatedAt: 'first index', locale: 'en', repoRoot: '/project' };
   const api = async (path) => {
     requests.push(path);
     await beforeRequest?.(path);
@@ -102,6 +126,10 @@ test('caller edits during state discovery cannot change a pin or retarget page r
   pin.indexRevision = 2;
   await assert.rejects(old, { status: 409, code: 'INDEX_REVISION_RETIRED' });
   assert.deepEqual(requests, ['/api/state']);
+  const snapshot = { ...target, current: true, snapshotId: secondId };
+  const wrongIdentity = page.getEvent(snapshot);
+  snapshot.snapshotId = firstId;
+  await assert.rejects(wrongIdentity, { status: 409, code: 'INDEX_REVISION_RETIRED' });
   const around = page.readAround(target);
   const open = page.openEvent(target);
   target.eventId = 'second';
@@ -112,7 +140,7 @@ test('caller edits during state discovery cannot change a pin or retarget page r
 test('a retired navigation owns its state lookup error, while same-view cancellation still reaches the caller', async () => {
   for (const retire of [false, true]) {
     const controller = new AbortController();
-    let view = captureView({ indexRevision: 1, repoRoot: '/A' });
+    let view = captureView({ indexRevision: 1, snapshotId: firstId, repoRoot: '/A' });
     const page = createPageApi({
       displayedView: () => view,
       beginNavigation: () => ({ signal: controller.signal }),
@@ -129,7 +157,7 @@ test('a retired navigation owns its state lookup error, while same-view cancella
 });
 
 test('an unrelated state error is preserved during pinned reads', async () => {
-  const view = captureView({ indexRevision: 1, repoRoot: '/A' });
+  const view = captureView({ indexRevision: 1, snapshotId: firstId, repoRoot: '/A' });
   const fault = Object.assign(new Error('upstream conflict'), { status: 409, code: 'OTHER_CONFLICT' });
   const page = createPageApi({ displayedView: () => view, api: async () => { throw fault; } });
   await assert.rejects(page.readAround({ sessionId: 'session', eventId: 'first' }), error => error === fault);
@@ -190,7 +218,7 @@ test('searchEvents reuses results for the next page in both viewer modes', async
       state.staticExport = { dataVersion: 'hypothetical-b' };
       state.indexRevision = state.staticExport.dataVersion;
     } else {
-      state.generatedAt = 'new listener with the same index revision';
+      state.snapshotId = secondId;
     }
     await page.searchEvents({ q: 's' });
     assert.equal(searchRequests(requests).length, scanned * 2);
@@ -335,6 +363,9 @@ test('a too-large next event has a recoverable budget error with its identity an
 test('a cursor invalidates when a restarted listener reuses the same numeric revision', async () => {
   const { page, state } = fixture([{ id: 'session', events: [row('start'), row('end')] }]);
   const result = await page.readAround({ sessionId: 'session', eventId: 'start', before: 0, after: 0 });
+  state.snapshotId = secondId;
+  await assert.rejects(page.readAround({ cursor: result.afterCursor }), { status: 409, code: 'STALE_CURSOR' });
+  state.snapshotId = firstId;
   state.generatedAt = 'second index';
   await assert.rejects(page.readAround({ cursor: result.afterCursor }), { code: 'STALE_CURSOR' });
   state.generatedAt = 'first index';

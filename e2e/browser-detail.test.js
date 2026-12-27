@@ -199,11 +199,7 @@ async function openWave1dAM1ControlledOrdinaryDetail(t, options = {}) {
               `material detail line ${index}<br>`
             )).join('')}</p>`,
           }];
-          await route.fulfill({
-            status: response.status(),
-            contentType: 'application/json',
-            body: JSON.stringify(detail),
-          });
+          await route.fulfill({ response, json: detail });
         } else {
           await route.continue();
         }
@@ -1345,11 +1341,7 @@ test('browser Wave 1D-A M1 detail-only phrase marks do not invent a canonical na
           purpose: 'content',
           html: `<p>${detailOnlyPhrase}</p>`,
         }];
-        await route.fulfill({
-          status: response.status(),
-          contentType: 'application/json',
-          body: JSON.stringify(detail),
-        });
+        await route.fulfill({ response, json: detail });
       });
     },
   });
@@ -1418,11 +1410,7 @@ test('browser Wave 1D-A M1 ordinary body phrase removal binds a local excerpt wi
           purpose: 'content',
           html: '<p>replacement detail without the searched phrase</p>',
         }];
-        await route.fulfill({
-          status: response.status(),
-          contentType: 'application/json',
-          body: JSON.stringify(detail),
-        });
+        await route.fulfill({ response, json: detail });
       });
     },
   });
