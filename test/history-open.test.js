@@ -53,6 +53,11 @@ test('open verifies exact hit and serves the same fixed snapshot in one lazy vie
   assert.deepEqual(state.historyViewer, { fixedScope: true });
   const resolveUrl = `${viewer}/api/history/resolve?ref=${encodeURIComponent(one.evidenceRef)}`;
   const resolved = await (await fetch(resolveUrl, { headers: { origin: viewer } })).json();
+  const pinned = await fetch(resolveUrl + '&indexRevision=' + state.indexRevision);
+  assert.deepEqual(await pinned.json(), resolved);
+  const retired = await fetch(resolveUrl + '&indexRevision=' + (state.indexRevision + 1));
+  assert.equal(retired.status, 409);
+  assert.equal((await retired.json()).code, 'INDEX_REVISION_RETIRED');
   assert.deepEqual(resolved.target, one.target);
   assert.deepEqual(resolved.excerpt, one.excerpt);
   const event = await (await fetch(`${viewer}/api/sessions/${encodeURIComponent(one.target.sessionId)}/events/${encodeURIComponent(one.target.eventId)}?layer=${one.target.layer}`)).json();

@@ -4,6 +4,8 @@ const { staticBudgetBytes } = require('../shared/static-projection');
 const { decodeStaticReference, staticReferenceFromEvent } = require('../shared/static-reference');
 const { staticReferenceResolution } = require('../shared/static-reference-resolution');
 
+const { assertViewOptions, captureView, retiredView, viewParameters } = require('./read-view');
+
 const LAYERS = ['main', 'protocol', 'raw'];
 const SEARCH_FILTERS = ['kind', 'status', 'tool', 'file'];
 const TIMELINE_PAGE_SIZE = 500;
@@ -109,6 +111,7 @@ function eventPermalink(sessionId, event) {
 
 function createPageApi({
   api,
+  displayedView,
   permalink = eventPermalink,
   beginNavigation = () => ({ current: () => true }),
   presentEvent,
@@ -119,55 +122,107 @@ function createPageApi({
   let cachedSearchBytes = 0;
   let pendingSearchBytes = 0;
 
-  async function captureContext(signal, locale) {
-    const state = await api(withQuery('/api/state', { locale }), { signal });
+  function assertOwner(context) {
+    if (context.origin && displayedView() !== context.origin) throw retiredView();
+  }
+
+  function staleCursor() {
+    return pageApiError('STALE_CURSOR', 'Read cursor no longer matches the selected data', 409);
+  }
+
+  async function captureContext(signal, locale, { indexRevision } = {}, { current = false, cursor } = {}) {
+    const origin = current ? undefined : displayedView?.();
+    if (displayedView && !current && !origin) throw cursor ? staleCursor() : retiredView();
+    const payload = await whileOwned({ origin }, () => api(withQuery('/api/state', { locale }), { signal }))
+      .catch(error => {
+        // Source selection can clear the index before the next job starts.
+        if (error.status === 409 && error.details?.projectSelected === false) return error.details;
+        throw error;
+      });
+    const state = payload.currentState || payload;
     if (!state.projectSelected || !state.indexRevision) {
+      if (cursor) throw staleCursor();
+      if (origin || indexRevision !== undefined) throw retiredView();
       throw pageApiError('INDEX_UNAVAILABLE', 'A selected, indexed project is required', 409);
     }
-    return { state, identity: contextIdentity(state), locale: state.locale, signal };
+    const view = captureView(state);
+    const identity = contextIdentity(state);
+    if (cursor && cursor.identity !== identity) throw staleCursor();
+    assertViewOptions({ indexRevision }, view);
+    if (origin) {
+      if (origin !== displayedView() || view.scope !== origin.scope) throw retiredView();
+      assertViewOptions(origin, view);
+    }
+    return { state, origin, view, identity, locale: state.locale, signal };
   }
 
   function assertRevision(data, context) {
-    if (data.indexRevision !== context.state.indexRevision) {
-      throw pageApiError('INDEX_REVISION_RETIRED', 'Index revision retired; reload and retry', 409);
-    }
+    if (data.indexRevision !== context.state.indexRevision) throw retiredView();
   }
 
   async function assertContext(context) {
+    assertOwner(context);
     const current = await captureContext(context.signal, context.locale);
-    if (current.identity !== context.identity) {
-      throw pageApiError('INDEX_REVISION_RETIRED', 'Index revision retired; reload and retry', 409);
-    }
+    assertOwner(context);
+    if (current.identity !== context.identity) throw retiredView();
   }
 
   function link(sessionId, event) {
     return permalink(sessionId, event);
   }
 
+  async function whileOwned(context, operation) {
+    assertOwner(context);
+    try {
+      return await operation();
+    } finally {
+      assertOwner(context);
+    }
+  }
+
+  function read(context, path, params) {
+    const query = { ...params, ...viewParameters(context.view), locale: context.locale };
+    return whileOwned(context, () => api(withQuery(path, query), { signal: context.signal, readView: context.view }));
+  }
+
+  // Direct getters use the visible view by default. An explicit current read
+  // captures the listener once, independently of the tab's displayed data.
+  async function direct(options, path, params) {
+    if (options.current !== undefined && typeof options.current !== 'boolean') throw invalid('current must be a boolean');
+    const view = displayedView?.();
+    if (options.current || !displayedView) {
+      const context = await captureContext(undefined, options.locale, options, { current: true });
+      return read(context, path, params);
+    }
+    if (!view) throw retiredView();
+    assertViewOptions(options, view);
+    return read({ view, origin: view, locale: options.locale }, path, params);
+  }
+
   function getEvent(options = {}) {
-    return api(withQuery(eventPath(options), { layer: layerValue(options.layer), locale: options.locale }));
+    return direct(options, eventPath(options), { layer: layerValue(options.layer) });
   }
 
   function getEventDetail(options = {}) {
     const view = options.view;
     if (view !== undefined && !['default', 'folded'].includes(view)) throw invalid('view must be default or folded');
-    return api(withQuery(`${eventPath(options)}/detail`, { layer: layerValue(options.layer), view, locale: options.locale }));
+    return direct(options, `${eventPath(options)}/detail`, { layer: layerValue(options.layer), view });
   }
 
   function getRawRecord(options = {}) {
     if (options.sessionId !== undefined || options.rawId !== undefined) {
       const rawId = encodeURIComponent(requiredText(options.rawId, 'rawId'));
-      return api(withQuery(`${sessionPath(options.sessionId)}/raw/${rawId}`, { locale: options.locale }));
+      return direct(options, `${sessionPath(options.sessionId)}/raw/${rawId}`);
     }
     const file = requiredText(options.file, 'file');
     const line = boundedInteger(options.line, 0, 1, Number.MAX_SAFE_INTEGER, 'line');
-    return api(withQuery('/api/raw', { file, line, locale: options.locale }));
+    return direct(options, '/api/raw', { file, line });
   }
 
   async function resolveReference(reference, context) {
     const anchor = decodeStaticReference(reference);
     if (!anchor || context.state.staticExport) {
-      return api(withQuery('/api/history/resolve', { ref: reference, locale: context.locale }), { signal: context.signal });
+      return read(context, '/api/history/resolve', { ref: reference });
     }
     const rows = readTimeline(context, anchor.sessionId, { layer: anchor.layer });
     const { event, index, total } = await rows.locate(
@@ -185,17 +240,18 @@ function createPageApi({
 
   async function resolveRef(options = {}, { signal } = {}) {
     const reference = requiredText(typeof options === 'string' ? options : options.ref, 'ref');
-    return resolveReference(reference, await captureContext(signal));
+    return resolveReference(reference, await captureContext(signal, undefined, options));
   }
 
   function listSessions(options = {}) {
-    return api(withQuery('/api/sessions', options));
+    const { current, ...filters } = options;
+    return direct(options, '/api/sessions', filters);
   }
 
   function timeline(context, sessionId, filters, offset) {
-    return api(withQuery(`${sessionPath(sessionId)}/timeline`, {
-      ...filters, offset, limit: TIMELINE_PAGE_SIZE, indexRevision: context.state.indexRevision, locale: context.locale,
-    }), { signal: context.signal }).then((data) => {
+    return read(context, `${sessionPath(sessionId)}/timeline`, {
+      ...filters, offset, limit: TIMELINE_PAGE_SIZE,
+    }).then((data) => {
       assertRevision(data, context);
       if (!Array.isArray(data.events) || data.offset !== offset || !Number.isSafeInteger(data.total)
           || data.events.length !== Math.min(TIMELINE_PAGE_SIZE, Math.max(0, data.total - offset))) {
@@ -244,7 +300,7 @@ function createPageApi({
     try {
       let candidates = [{ id: sessionId }];
       if (!sessionId) {
-        const data = await listSessions({ ...filters, sort: 'latest-match-desc', locale: context.locale });
+        const data = await read(context, '/api/sessions', { ...filters, sort: 'latest-match-desc' });
         assertRevision(data, context);
         candidates = data.sessions;
       }
@@ -284,6 +340,7 @@ function createPageApi({
         } while (start < page.total);
       }
       await assertContext(context);
+      assertOwner(context);
       const snapshot = { total, matches };
       if (bytes) rememberSearch(cacheKey, snapshot, bytes);
       return { snapshot, window: { total, results }, offset, limit };
@@ -296,7 +353,7 @@ function createPageApi({
     const { sessionId, ...filters } = normalizeSearchOptions(options);
     const offset = boundedInteger(options.offset, 0, 0, Number.MAX_SAFE_INTEGER, 'offset');
     const limit = boundedInteger(options.limit, 20, 1, 100, 'limit');
-    const context = await captureContext();
+    const context = await captureContext(undefined, undefined, options);
     const key = JSON.stringify([context.identity, context.locale, sessionId, filters]);
     const cached = searchSnapshots.get(key);
     let page = snapshotPage(cached?.snapshot, offset, limit);
@@ -314,6 +371,7 @@ function createPageApi({
       const { window } = await sharedSearch(windowKey, () => scanSearch(context, sessionId, filters, offset, limit));
       page = window;
     }
+    assertOwner(context);
     return { total: page.total, offset, limit, results: structuredClone(page.results) };
   }
 
@@ -344,7 +402,8 @@ function createPageApi({
   }
 
   async function readAround(options = {}) {
-    const context = await captureContext();
+    options = { ...options };
+    const cursor = options.cursor === undefined ? undefined : decodeCursor(options.cursor);
     let sessionId;
     let layer;
     let startingIndex;
@@ -358,15 +417,12 @@ function createPageApi({
       if (['sessionId', 'eventId', 'layer', 'before', 'after', 'includeDetail', 'maxBytes'].some((name) => options[name] !== undefined)) {
         throw invalid('A read cursor must be used by itself');
       }
-      const cursor = decodeCursor(options.cursor);
       if (!cursor || typeof cursor !== 'object') throw pageApiError('INVALID_CURSOR', 'Invalid read cursor');
-      if (cursor.identity !== context.identity) {
-        throw pageApiError('STALE_CURSOR', 'Read cursor no longer matches the selected data', 409);
-      }
       ({
         sessionId, layer, index: startingIndex, before, after, previousCount, nextCount, includeDetail, maxBytes,
       } = cursor);
-      const invalidCursor = typeof sessionId !== 'string' || !sessionId || !LAYERS.includes(layer)
+      const invalidCursor = typeof cursor.identity !== 'string' || !cursor.identity
+        || typeof sessionId !== 'string' || !sessionId || !LAYERS.includes(layer)
         || typeof cursor.locale !== 'string' || !cursor.locale
         || !Number.isSafeInteger(startingIndex) || startingIndex < 0
         || ![before, after].every((count) => Number.isInteger(count) && count >= 0 && count < 50)
@@ -374,7 +430,6 @@ function createPageApi({
         || typeof includeDetail !== 'boolean'
         || !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_CONTEXT_BYTES;
       if (invalidCursor) throw pageApiError('INVALID_CURSOR', 'Invalid read cursor');
-      context.locale = cursor.locale;
     } else {
       sessionId = requiredText(options.sessionId, 'sessionId');
       layer = layerValue(options.layer);
@@ -387,6 +442,8 @@ function createPageApi({
       maxBytes = boundedInteger(options.maxBytes, CONTEXT_BYTES, 1, MAX_CONTEXT_BYTES, 'maxBytes');
     }
 
+    const context = await captureContext(undefined, undefined, options, { cursor });
+    if (cursor) context.locale = cursor.locale;
     const rows = readTimeline(context, sessionId, { layer });
     if (startingIndex === undefined) {
       const eventId = requiredText(options.eventId, 'eventId');
@@ -398,7 +455,7 @@ function createPageApi({
 
     async function measure(event) {
       const record = includeDetail
-        ? { ...event, detail: await getEventDetail({ sessionId, eventId: event.id, layer, locale: context.locale }) }
+        ? { ...event, detail: await read(context, `${eventPath({ sessionId, eventId: event.id })}/detail`, { layer }) }
         : event;
       const bytes = staticBudgetBytes(record, context.state.sourceHome);
       return { bytes, record: { ...record, permalink: link(sessionId, event) } };
@@ -442,6 +499,7 @@ function createPageApi({
       }
     }
     await assertContext(context);
+    assertOwner(context);
     const cursorOptions = {
       identity: context.identity, locale: context.locale, sessionId, layer, previousCount, nextCount, includeDetail, maxBytes,
     };
@@ -460,12 +518,13 @@ function createPageApi({
   }
 
   async function openEvent(options = {}, navigation) {
+    options = { ...options };
     const modes = [options.eventId !== undefined || options.sessionId !== undefined || options.layer !== undefined,
       options.permalink !== undefined, options.ref !== undefined];
     if (modes.filter(Boolean).length !== 1) throw invalid('Specify an event, a permalink or a reference');
     const q = optionalText(options.q, 'q').trim();
     const operation = beginNavigation();
-    const context = await captureContext(operation.signal);
+    const context = await captureContext(operation.signal, undefined, options);
     let target;
     if (options.ref !== undefined) {
       target = (await resolveReference(requiredText(options.ref, 'ref'), context)).target;
@@ -485,18 +544,22 @@ function createPageApi({
     const rows = readTimeline(context, sessionId, { layer, q });
     const location = await rows.locate((event) => event.id === eventId);
     await assertContext(context);
+    assertOwner(context);
     if (!operation.current()) throw pageApiError('NAVIGATION_CANCELLED', 'Navigation changed', 409);
-    return presentEvent({
+    return whileOwned(context, () => presentEvent({
       sessionId, eventId, layer, q, ...location, permalink: link(sessionId, location.event),
-    }, { ...navigation, operation });
+    }, { ...navigation, operation }));
   }
 
   async function showSearch(options = {}, navigation) {
     const query = normalizeSearchOptions(options);
+    const origin = displayedView?.();
+    if (displayedView && !origin) throw retiredView();
+    if (origin) assertViewOptions(options, origin);
     if (query.tool) {
       throw pageApiError('UNSUPPORTED_IN_UI', 'The interface does not support the tool filter', 400, { conditions: ['tool'] });
     }
-    return presentSearch(query, { ...navigation, operation: beginNavigation() });
+    return whileOwned({ origin }, () => presentSearch(query, { ...navigation, operation: beginNavigation() }));
   }
 
   return Object.freeze({

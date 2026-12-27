@@ -3,6 +3,33 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createPageApi } = require('../src/browser/page-api');
+const { captureView } = require('../src/browser/read-view');
+
+test('direct getters keep their original view through late success and failure, even with reused locators', async () => {
+  for (const fail of [false, true]) {
+    const response = Promise.withResolvers();
+    const requests = [];
+    let view = captureView({ indexRevision: 1, repoRoot: '/A' });
+    const page = createPageApi({
+      displayedView: () => view,
+      api: path => { requests.push(path); return response.promise; },
+    });
+    const target = { sessionId: 'same', eventId: 'same' };
+    const retired = { status: 409, code: 'INDEX_REVISION_RETIRED' };
+    await assert.rejects(page.getEvent({ ...target, indexRevision: '' }), { status: 400 });
+    await assert.rejects(page.getEvent({ ...target, indexRevision: 2 }), retired);
+    const result = page.getEventDetail(target);
+    view = captureView({ indexRevision: 2, repoRoot: '/B' });
+    if (fail) response.reject(new Error('obsolete failure'));
+    else response.resolve({ message: 'obsolete' });
+    await assert.rejects(result, retired);
+    view = null;
+    await assert.rejects(page.getEvent(target), retired);
+    await assert.rejects(page.readAround(target), retired);
+    assert.equal(requests.length, 1);
+    assert.match(requests[0], /indexRevision=1/);
+  }
+});
 
 function row(id, { layer = 'main', kind = 'user_message', text = id, status = 'success', tool, file } = {}) {
   return {
@@ -65,6 +92,48 @@ function fixture(sessions, { beforeRequest, beginNavigation } = {}) {
   });
   return { page, requests, presented, details, state };
 }
+
+test('caller edits during state discovery cannot change a pin or retarget page reads', async () => {
+  const { page, state, requests } = fixture([{ id: 'session', events: [row('first'), row('second')] }]);
+  state.indexRevision = 2;
+  const target = { sessionId: 'session', eventId: 'first' };
+  const pin = { ...target, current: true, indexRevision: 1 };
+  const old = page.getEvent(pin);
+  pin.indexRevision = 2;
+  await assert.rejects(old, { status: 409, code: 'INDEX_REVISION_RETIRED' });
+  assert.deepEqual(requests, ['/api/state']);
+  const around = page.readAround(target);
+  const open = page.openEvent(target);
+  target.eventId = 'second';
+  assert.equal((await around).anchor.id, 'first');
+  assert.equal((await open).eventId, 'first');
+});
+
+test('a retired navigation owns its state lookup error, while same-view cancellation still reaches the caller', async () => {
+  for (const retire of [false, true]) {
+    const controller = new AbortController();
+    let view = captureView({ indexRevision: 1, repoRoot: '/A' });
+    const page = createPageApi({
+      displayedView: () => view,
+      beginNavigation: () => ({ signal: controller.signal }),
+      api: (path, { signal }) => {
+        assert.equal(path, '/api/state');
+        return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+      },
+    });
+    const opening = page.openEvent({ sessionId: 'session', eventId: 'first' });
+    if (retire) view = null;
+    controller.abort();
+    await assert.rejects(opening, retire ? { status: 409, code: 'INDEX_REVISION_RETIRED' } : { name: 'AbortError' });
+  }
+});
+
+test('an unrelated state error is preserved during pinned reads', async () => {
+  const view = captureView({ indexRevision: 1, repoRoot: '/A' });
+  const fault = Object.assign(new Error('upstream conflict'), { status: 409, code: 'OTHER_CONFLICT' });
+  const page = createPageApi({ displayedView: () => view, api: async () => { throw fault; } });
+  await assert.rejects(page.readAround({ sessionId: 'session', eventId: 'first' }), error => error === fault);
+});
 
 test('project event search uses ordered candidates and paginates over structural timeline rows', async () => {
   const sessions = [

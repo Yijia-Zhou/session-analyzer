@@ -110,6 +110,8 @@ For hosting, the measured package exceeds the GitHub Pages 1 GB published-site c
 
 ### Route inventory / 路由清单
 
+The table records the historical baseline. For current live reads, including fixed History resolution, follow the [Index lifecycle](../../design-docs/indexed-materialized-session-lifecycle.md) and [page API](../../design-docs/static-export.md). Verify live revision checks separately from the immutable export version. Keep canonical preview paths and permanent links independent of runtime identity. / 下表记录历史基线。当前在线读取（含固定范围 History 解析）遵循[索引生命周期](../../design-docs/indexed-materialized-session-lifecycle.md)及[页面 API](../../design-docs/static-export.md)。分别验证在线修订检查与静态导出的不可变版本。规范预览路径与永久链接独立于运行时身份。
+
 Baseline `54ea760`, `server.js:1105–1594`, `src/browser/app.js` and `src/session-query.js`. GET requests in the viewer add `locale`. The server resolves it from the parameter or `Accept-Language`, with `en` as fallback and `zh-CN` supported. Only the routes marked localized consume it. Fixed scope blocks non-GET and the four configuration routes with HTTP 403 `HISTORY_VIEWER_READ_ONLY`. The static transport instead returns 403 `STATIC_EXPORT_UNAVAILABLE` for those routes and the pi namespace. Unavailable raw endpoints return the same code with a specific message. Errors below have no code unless indicated. / 基线为 `54ea760`，核对服务端分发、浏览器调用及查询实现。查看器 GET 附加 `locale`，服务器按参数或 `Accept-Language` 解析，默认 `en`，另支持 `zh-CN`。表中标注本地化的接口使用该值。固定范围以 403 `HISTORY_VIEWER_READ_ONLY` 拒绝非 GET 与四个配置路由。静态版对这些路由与 pi 命名空间返回 403 `STATIC_EXPORT_UNAVAILABLE`。禁用的 raw 路由使用同一错误码及专门消息。下表仅在错误有代码时列出。
 
 | GET route / 路由 | Input, localization and pagination / 入参、本地化与分页 | Revision, errors and callers / 版本、错误与调用点 |

@@ -73,11 +73,14 @@ for (const width of [1440, 390]) test(`native pi saved images in source order ($
   };
   for (const [id, previewId] of [[userImageId, 'image-2-1'], [assistantImageId, 'image-3-1'], [callId, 'image-5-1']]) {
     await open(id);
-    const preview = page.locator(`#detail .imagePreviewGrid img[src$="/${previewId}"]`);
+    const preview = page.locator(`#detail .imagePreviewGrid img[src*="/${previewId}?"]`);
     await preview.waitFor();
+    const url = new URL(await preview.getAttribute('src'), page.url());
+    assert.deepEqual(url.searchParams.getAll('indexRevision'), ['1']);
     await preview.scrollIntoViewIfNeeded();
     await page.waitForFunction((suffix) => {
-      const image = [...document.querySelectorAll('#detail .imagePreviewGrid img')].find((item) => item.src.endsWith(suffix));
+      const image = [...document.querySelectorAll('#detail .imagePreviewGrid img')]
+        .find((item) => new URL(item.src).pathname.endsWith(suffix));
       return image?.complete && image.naturalWidth === 1 && image.naturalHeight === 1;
     }, `/${previewId}`);
     assert.equal(await preview.getAttribute('loading'), 'lazy');

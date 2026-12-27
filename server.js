@@ -32,6 +32,7 @@ const {
   validateIndexOwnershipForCommit,
 } = require('./src/source-adapters');
 const {
+  assertIndexRevisionCurrent,
   clearIndexRevision,
   initializeIndexRevisionState,
   installIndexRevision,
@@ -267,8 +268,10 @@ function staleSessionReason(state, sessionId) {
   }
 }
 
-function requireIndex(state, res) {
+function requireIndex(state, res, searchParams, options) {
   if (state.index) return state.index;
+  // A pinned request can arrive between clearing a source and installing its successor.
+  if (searchParams) requireQueryRevision(searchParams, null, options);
   sendError(res, 409, 'Project not selected', {
     ...sourceConfigurationPayload(state),
     projectSelected: false,
@@ -1148,8 +1151,25 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
   const server = http.createServer(async (req, res) => {
     const requestAbort = requestAbortContext(req, res);
     let readingSessionId;
+    let readLease;
     try {
       const { pathname, searchParams } = parseQuery(req.url);
+      function readIndex(operation, options) {
+        return withIndexRevisionLease(state, requestAbort.signal, capture => {
+          readLease = capture.lease;
+          requireQueryRevision(searchParams, capture.lease, options);
+          return operation(capture);
+        });
+      }
+
+      // The route resumes in a separate microtask. Recheck at the last await,
+      // then publish synchronously, including bare JSON and binary responses.
+      function forPublication(read) {
+        assertIndexRevisionCurrent(state, read.lease, requestAbort.signal);
+        res.setHeader('X-Index-Revision', String(read.lease.indexRevision));
+        return read;
+      }
+
       if (state.historyViewer) {
         const origin = `http://127.0.0.1:${server.address().port}`;
         res.setHeader('referrer-policy', 'no-referrer');
@@ -1172,16 +1192,17 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           return;
         }
         if (pathname === '/api/history/resolve') {
-          try {
-            const result = await state.historyViewer.resolve(searchParams.get('ref'));
+          const { value: { result, error } } = forPublication(await readIndex(async () => {
+            try { return { result: await state.historyViewer.resolve(searchParams.get('ref')) }; }
+            catch (error) { return { error }; }
+          }));
+          if (!error) {
             sendJson(res, 200, result);
-          } catch (error) {
-            if (error.code === 'INVALID_REFERENCE' && error.sessionFallback) {
-              sendJson(res, 400, { error: error.message, code: error.code,
-                targetVerified: false, sessionFallback: error.sessionFallback });
-            } else {
-              sendError(res, error.code ? 400 : 500, error.code ? error.message : 'Evidence resolution failed.', undefined, error.code);
-            }
+          } else if (error.code === 'INVALID_REFERENCE' && error.sessionFallback) {
+            sendJson(res, 400, { error: error.message, code: error.code,
+              targetVerified: false, sessionFallback: error.sessionFallback });
+          } else {
+            sendError(res, error.code ? 400 : 500, error.code ? error.message : 'Evidence resolution failed.', undefined, error.code);
           }
           return;
         }
@@ -1306,10 +1327,8 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
       }
 
       if (pathname === '/api/sessions') {
-        if (!requireIndex(state, res)) return;
-        const { value: result, lease } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
+        if (!requireIndex(state, res, searchParams)) return;
+        const { value: result, lease } = forPublication(await readIndex(
           async ({ index, signal }) => {
             const query = queryForIndex(index);
             const result = await query.filterSessions(
@@ -1326,7 +1345,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             }
             return result;
           },
-        );
+        ));
         sendJson(res, 200, { ...result, indexRevision: lease.indexRevision });
         return;
       }
@@ -1353,11 +1372,9 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
       }
 
       if (pathname === '/api/file-suggestions') {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const sessionId = searchParams.get('sessionId') || '';
-        const { value: files, lease } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
+        const { value: files, lease } = forPublication(await readIndex(
           async (capture) => {
             const { index, signal } = capture;
             const query = queryForIndex(index);
@@ -1368,7 +1385,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             const materializedSession = await readSession(capture, indexedSession);
             return query.sessionFileSuggestions(index, materializedSession, options);
           },
-        );
+        ));
         if (files === null) {
           sendError(res, 404, 'Unknown session');
           return;
@@ -1379,17 +1396,17 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       if (['/api/pi/navigation', '/api/pi/entry-reference', '/api/pi/entry'].includes(pathname)) {
         if (req.method !== 'GET') { sendError(res, 405, 'This navigation endpoint is read-only'); return; }
-        if (!requireIndex(state, res)) return;
-        if (!searchParams.has('indexRevision') || searchParams.get('source') !== 'pi' || !searchParams.get('repoRoot')) {
-          sendError(res, 400, 'Source, project and index revision are required'); return;
+        const pin = { required: true };
+        if (!requireIndex(state, res, searchParams, pin)) return;
+        if (searchParams.get('source') !== 'pi' || !searchParams.get('repoRoot')) {
+          sendError(res, 400, 'Source, project and index revision are required', undefined, 'INVALID_NAVIGATION_REQUEST'); return;
         }
         const branchOffset = searchParams.get('branchOffset');
         if (pathname === '/api/pi/entry' && branchOffset !== null
             && (!/^(0|[1-9]\d*)$/.test(branchOffset) || !Number.isSafeInteger(Number(branchOffset)))) {
           sendError(res, 400, 'Invalid branch offset'); return;
         }
-        const { value: result, lease } = await withIndexRevisionLease(state, requestAbort.signal, async (capture) => {
-          requireQueryRevision(searchParams.get('indexRevision'), capture.indexRevision);
+        const { value: result, lease } = forPublication(await readIndex(async (capture) => {
           const { index, signal } = capture;
           if (index.sourceKind !== 'pi' || index.repoRoot !== searchParams.get('repoRoot')) return null;
           if (pathname === '/api/pi/entry') return resolvePiEntryReference(index, searchParams.get('reference'), {
@@ -1401,7 +1418,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           const layer = searchParams.get('layer') || 'main';
           if (!['main', 'protocol', 'raw'].includes(layer)) return null;
           return createPiEntryReference(index, session, searchParams.get('eventId'), layer, { signal });
-        });
+        }, pin));
         if (!result) { sendError(res, 404, 'The selected pi history is unavailable'); return; }
         sendJson(res, 200, { ...result, indexRevision: lease.indexRevision });
         return;
@@ -1409,20 +1426,19 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       const fileActivityMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/file-activity$/);
       if (fileActivityMatch) {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const sessionId = decodePathSegment(fileActivityMatch[1]);
         const file = searchParams.get('file') || '';
         if (!file || file.length > 8192) { sendError(res, 400, 'Invalid file path'); return; }
         const pagination = queryPagination({ offset: searchParams.get('offset'), limit: searchParams.get('limit') }, 50, 100);
-        const { value: result, lease } = await withIndexRevisionLease(state, requestAbort.signal, async (capture) => {
-          requireQueryRevision(searchParams.get('indexRevision'), capture.indexRevision);
+        const { value: result, lease } = forPublication(await readIndex(async (capture) => {
           const indexedSession = capture.index.sessionsById.get(sessionId);
           if (!indexedSession) return null;
           const session = await readSession(capture, indexedSession);
           return queryForIndex(capture.index).getFileActivity(capture.index, session, file, {
             ...pagination, locale,
           });
-        });
+        }));
         if (!result) { sendError(res, 404, 'Unknown session'); return; }
         sendSession({ ...result, indexRevision: lease.indexRevision });
         return;
@@ -1430,14 +1446,11 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       const timelineMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/timeline$/);
       if (timelineMatch) {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const sessionId = decodePathSegment(timelineMatch[1]);
         const pagination = queryPagination({ offset: searchParams.get('offset'), limit: searchParams.get('limit') });
-        const { value: result, lease } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
+        const { value: result, lease } = forPublication(await readIndex(
           async (capture) => {
-            requireQueryRevision(searchParams.get('indexRevision'), capture.indexRevision);
             const { index } = capture;
             const indexedSession = index.sessionsById.get(sessionId);
             if (!indexedSession) return null;
@@ -1448,7 +1461,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
               locale,
             }), { signal: capture.signal });
           },
-        );
+        ));
         if (!result) {
           sendError(res, 404, 'Unknown session');
           return;
@@ -1459,12 +1472,10 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       const eventMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/events\/([^/]+)$/);
       if (eventMatch) {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const sessionId = decodePathSegment(eventMatch[1]);
         const eventId = decodePathSegment(eventMatch[2]);
-        const { value: event } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
+        const { value: event } = forPublication(await readIndex(
           async (capture) => {
             const { index } = capture;
             const indexedSession = index.sessionsById.get(sessionId);
@@ -1475,7 +1486,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
               locale,
             });
           },
-        );
+        ));
         if (!event) {
           sendError(res, 404, 'Unknown event');
           return;
@@ -1486,13 +1497,13 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       const lineageMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/events\/([^/]+)\/turn-lineage$/);
       if (lineageMatch) {
-        if (!requireIndex(state, res)) return;
+        const pin = { required: true };
+        if (!requireIndex(state, res, searchParams, pin)) return;
         const relation = searchParams.get('relation');
-        if (!['parent', 'root'].includes(relation) || !searchParams.has('indexRevision')) {
-          sendError(res, 400, 'Invalid turn relationship request'); return;
+        if (!['parent', 'root'].includes(relation)) {
+          sendError(res, 400, 'Invalid turn relationship request', undefined, 'INVALID_NAVIGATION_REQUEST'); return;
         }
-        const { value: lineage } = await withIndexRevisionLease(state, requestAbort.signal, async (capture) => {
-          requireQueryRevision(searchParams.get('indexRevision'), capture.indexRevision);
+        const { value: lineage } = forPublication(await readIndex(async (capture) => {
           const { index, signal } = capture;
           if (index.sourceKind !== searchParams.get('source') || index.repoRoot !== searchParams.get('repoRoot')) return null;
           const ownerId = decodePathSegment(lineageMatch[1]);
@@ -1515,7 +1526,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           const destinationDetail = await readDetail(session, destination.eventId, destination.layer);
           if (destinationDetail.failure) return destinationDetail;
           return destinationDetail.detail ? { target: destination } : null;
-        });
+        }, pin));
         if (lineage?.failure) {
           const { statusCode, error, details, code } = lineage.failure;
           sendError(res, statusCode, error, details, code);
@@ -1528,28 +1539,24 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       const detailMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/events\/([^/]+)\/detail$/);
       if (detailMatch) {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const sessionId = decodePathSegment(detailMatch[1]);
         const layer = searchParams.get('layer') || 'main';
         const view = searchParams.get('view') === 'folded' ? 'folded' : 'default';
-        const { value: result } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
-          async (capture) => {
-            const { index, signal } = capture;
-            const indexedSession = index.sessionsById.get(sessionId);
-            if (!indexedSession) return null;
-            const session = await readSession(capture, indexedSession);
-            const eventId = decodePathSegment(detailMatch[2]);
-            return readEventDetailForDelivery({ sessionId, eventId, layer, view }, () => state.buildEventDetail(
-              index,
-              session,
-              eventId,
-              layer,
-              { locale, signal, indexRevision: capture.indexRevision, foldedCodeMode: view === 'folded' },
-            ));
-          },
-        );
+        const { value: result } = forPublication(await readIndex(async (capture) => {
+          const { index, signal } = capture;
+          const indexedSession = index.sessionsById.get(sessionId);
+          if (!indexedSession) return null;
+          const session = await readSession(capture, indexedSession);
+          const eventId = decodePathSegment(detailMatch[2]);
+          return readEventDetailForDelivery({ sessionId, eventId, layer, view }, () => state.buildEventDetail(
+            index,
+            session,
+            eventId,
+            layer,
+            { locale, signal, indexRevision: capture.indexRevision, foldedCodeMode: view === 'folded' },
+          ));
+        }));
         if (result?.failure) {
           const { statusCode, error, details, code } = result.failure;
           sendError(res, statusCode, error, details, code);
@@ -1565,11 +1572,9 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       const imagePreviewMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/events\/([^/]+)\/image-previews\/([^/]+)$/);
       if (imagePreviewMatch) {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const sessionId = decodePathSegment(imagePreviewMatch[1]);
-        const { value: image } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
+        const { value: image } = forPublication(await readIndex(
           async (capture) => {
             const { index, signal } = capture;
             const indexedSession = index.sessionsById.get(sessionId);
@@ -1583,7 +1588,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
               { signal },
             );
           },
-        );
+        ));
         if (image.error) {
           sendError(
             res,
@@ -1602,11 +1607,9 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       const analysisMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/analysis$/);
       if (analysisMatch) {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const sessionId = decodePathSegment(analysisMatch[1]);
-        const { value: analysis } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
+        const { value: analysis } = forPublication(await readIndex(
           async (capture) => {
             const { index } = capture;
             const indexedSession = index.sessionsById.get(sessionId);
@@ -1614,7 +1617,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             const session = await readSession(capture, indexedSession);
             return session.analysis;
           },
-        );
+        ));
         if (!analysis) {
           sendError(res, 404, 'Unknown session');
           return;
@@ -1625,11 +1628,9 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       const rawRecordMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/raw\/([^/]+)$/);
       if (rawRecordMatch) {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const sessionId = decodePathSegment(rawRecordMatch[1]);
-        const { value: raw } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
+        const { value: raw } = forPublication(await readIndex(
           async (capture) => {
             const { index, signal } = capture;
             const indexedSession = index.sessionsById.get(sessionId);
@@ -1637,7 +1638,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             const session = await readSession(capture, indexedSession);
             return readIndexedRawRecord(index, session, decodePathSegment(rawRecordMatch[2]), { signal });
           },
-        );
+        ));
         if (!raw) {
           sendError(res, 404, 'Raw record not found');
           return;
@@ -1647,7 +1648,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
       }
 
       if (pathname === '/api/raw') {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const file = searchParams.get('file') || '';
         const lineText = searchParams.get('line') || '';
         const line = /^[1-9]\d*$/.test(lineText) ? Number(lineText) : Number.NaN;
@@ -1655,9 +1656,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           sendError(res, 400, 'file and line are required');
           return;
         }
-        const { value: result } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
+        const { value: result } = forPublication(await readIndex(
           async (capture) => {
             const { index, signal } = capture;
             if (legacyRawLookupCapabilityForIndex(index).status === 'unavailable') {
@@ -1671,7 +1670,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             return { raw: await readLegacyRawLineForSession(index, session, owner, owner.adapter,
               { signal, requestedFile: file }) };
           },
-        );
+        ));
         if (result.unavailable) {
           sendJson(res, 409, {
             error: 'Legacy file/line lookup is unavailable for this index',
@@ -1694,6 +1693,10 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
       await serveStatic(res, pathname);
     } catch (error) {
       if (res.destroyed) return;
+      if (readLease) {
+        try { assertIndexRevisionCurrent(state, readLease, requestAbort.signal); }
+        catch (retirement) { error = retirement; }
+      }
       const safeError = normalizeCaughtError(error);
       if (safeError.name === 'AbortError') return;
       // These codes also come from JSONL readers. Their diagnostic messages

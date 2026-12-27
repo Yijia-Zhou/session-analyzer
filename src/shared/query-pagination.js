@@ -20,13 +20,19 @@ function queryPagination(values = {}, defaultLimit = 150, maximumLimit = 500) {
   };
 }
 
-function requireQueryRevision(value, indexRevision) {
-  if (value === undefined || value === null) return;
-  if (paginationInteger(value, 'indexRevision', undefined, 1) === indexRevision) return;
-  const error = new Error('Index revision retired; reload and retry');
-  error.code = 'INDEX_REVISION_RETIRED';
-  error.statusCode = 409;
-  throw error;
+function requireQueryRevision(params, lease, { required = false } = {}) {
+  const revisions = params.getAll('indexRevision');
+  if (revisions.length > 1 || (required && !revisions.length)) {
+    throw Object.assign(new Error('Expected one positive indexRevision'), {
+      code: 'INVALID_INDEX_REVISION', statusCode: 400,
+    });
+  }
+  const revision = paginationInteger(revisions[0], 'indexRevision', undefined, 1);
+  if (revision !== undefined && revision !== lease?.indexRevision) {
+    throw Object.assign(new Error('Index revision retired; reload and retry'), {
+      code: 'INDEX_REVISION_RETIRED', statusCode: 409,
+    });
+  }
 }
 
 module.exports = { paginationInteger, queryPagination, requireQueryRevision };

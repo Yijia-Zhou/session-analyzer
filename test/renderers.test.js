@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  bindImagePreviews,
   orderDetailSections,
   renderAttemptSummary,
   renderInspectorSections,
@@ -10,6 +11,19 @@ const {
   renderSections,
   renderTimelineSections,
 } = require('../src/browser/renderers');
+
+test('only a canonical preview path carries the original Detail parameters and the model stays unchanged', () => {
+  const src = '/api/sessions/session/events/event/image-previews/preview';
+  const images = [src, src + '?indexRevision=99', src + '#other', 'https://outside.invalid' + src,
+    src + '/extra', 'data:image/png;base64,AAAA'].map(src => ({ src }));
+  const section = { type: 'image_preview', images };
+  const model = structuredClone(section);
+  bindImagePreviews({ inspectorSections: [section] }, { indexRevision: 7 });
+  assert.deepEqual([...renderSection(section).matchAll(/<img src="([^"]+)"/g)].map(match => match[1]),
+    [src + '?indexRevision=7']);
+  assert.deepEqual(section, model);
+  assert.doesNotMatch(renderSection(model), /indexRevision/);
+});
 
 test('attempt lists escape recorded names, arguments and result sources in folded and expanded cards', () => {
   const name = '<fixture>';

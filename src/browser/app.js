@@ -4,6 +4,9 @@ const { backgroundTerminalLabel } = require('../shared/background-terminal-prese
 const { sourceReferenceLabel } = require('../shared/source-reference-presentation');
 
 const { referenceFromHash, createEvidenceNavigation, createHistoryTraversalGuard } = require('./history-evidence');
+const {
+  captureView, checkReadResponse, isViewRead, pinRead, retiredView, viewParameters, viewScope,
+} = require('./read-view');
 const { createPageApi, eventPermalink, pageApiError } = require('./page-api');
 const { decodeStaticReference } = require('../shared/static-reference');
 const searchExcerpt = require('./search-excerpt');
@@ -227,6 +230,8 @@ const state = {
   collapsedPiGroups: new Set(),
   projectResults: [],
   indexRevision: 0,
+  readView: null,
+  viewGeneration: 0,
   projectResultsRevision: 0,
   revisionRecoveryPending: null,
   revisionRecoveryRequested: false,
@@ -798,7 +803,15 @@ function abortableDelay(ms, signal) {
 }
 
 function api(path, options = {}) {
-  const { preserveLocale, onProjectSearchProgress, ...init } = options;
+  const { preserveLocale, onProjectSearchProgress, readView, ...init } = options;
+  const origin = state.readView;
+  const view = readView || origin;
+  let bound = false;
+  const guard = () => {
+    if (init.signal?.aborted || (bound && !readView && origin !== state.readView)) {
+      throw new DOMException('The reading view changed', 'AbortError');
+    }
+  };
   let requestPath = path;
   let paginationRequest = null;
   let historySessionId;
@@ -807,6 +820,11 @@ function api(path, options = {}) {
   const method = String(init.method || 'GET').toUpperCase();
   if (method === 'GET') {
     const url = new URL(path, window.location.origin);
+    bound = isViewRead(url.pathname);
+    if (bound) {
+      if (!view) return Promise.reject(retiredView());
+      try { pinRead(url, view); } catch (error) { return Promise.reject(error); }
+    }
     if (state.sourceKind === 'deepseek-harness') {
       const sessionPath = url.pathname.match(/^\/api\/sessions\/([^/]+)\//);
       if (sessionPath) historySessionId = decodeURIComponent(sessionPath[1]);
@@ -817,9 +835,8 @@ function api(path, options = {}) {
         ...queryPagination({ offset: url.searchParams.get('offset'), limit: url.searchParams.get('limit') },
           url.pathname.endsWith('/file-activity') ? 50 : 150,
           url.pathname.endsWith('/file-activity') ? 100 : 500),
-        indexRevision: state.indexRevision,
+        indexRevision: view.indexRevision,
       };
-      url.searchParams.set('indexRevision', paginationRequest.indexRevision);
     }
     requestPath = `${url.pathname}${url.search}${url.hash}`;
   }
@@ -847,6 +864,7 @@ function api(path, options = {}) {
       if (!res.ok) error.status = res.status;
       throw error;
     }
+    guard();
     if (!res.ok) {
       if (allowRetry
           && method === 'GET'
@@ -860,6 +878,7 @@ function api(path, options = {}) {
           ? Math.max(0, Math.min(5, retryAfter)) * 1000
           : 1000;
         await abortableDelay(delayMs, init.signal);
+        guard();
         return request(false);
       }
       const error = new Error(sourceFailureMessage(body?.code, body?.error || `HTTP ${res.status}`));
@@ -876,17 +895,26 @@ function api(path, options = {}) {
       error.sessionFallback = body?.sessionFallback;
       throw error;
     }
+    if (bound) checkReadResponse(res, body, view);
     validatePage(body);
     // A cached timeline, a Detail request or a Raw read can be the first
     // response to report that this Session's source has become uncertain.
-    if (historySessionId && historyIds === state.incompleteHistoryIds && !init.signal?.aborted
+    if (historySessionId && !readView && historyIds === state.incompleteHistoryIds && !init.signal?.aborted
         && (res.headers.get('X-Session-History-Incomplete') === '1'
           || body?.historyMayBeIncomplete === true || body?.session?.historyMayBeIncomplete === true)) {
       noteIncompleteHistory(historySessionId);
     }
     return body;
   });
-  return request(true);
+  return request(true).catch(async error => {
+    guard();
+    // Page API callers receive typed failures. Interactive reads retire as
+    // one unit, including Detail, Raw and navigation with their own handlers.
+    if (bound && !readView && isRetiredIndexRevisionError(error) && await recoverRetiredIndexRevision(error)) {
+      throw new DOMException('The reading view was retired', 'AbortError');
+    }
+    throw error;
+  });
 }
 
 function debounce(fn, ms) {
@@ -1890,7 +1918,7 @@ function offerSqliteReindex(job) {
 function updateProjectRefreshControl() {
   if (!el.projectRefreshBtn) return;
   const refreshing = Boolean(state.projectRefreshing || state.projectRefreshJobId);
-  const disabled = state.historyViewer || !state.repoRoot
+  const disabled = state.historyViewer || !state.repoRoot || !state.readView
     || refreshing
     || state.selectingProject
     || state.projectReturning
@@ -1916,22 +1944,36 @@ function scheduleProjectRefreshPoll(jobId, requestId, delayMs = 400) {
   }, delayMs);
 }
 
+function captureReplacementContext() {
+  return {
+    sessionId: state.selectedSessionId,
+    restoreResults: state.projectReturnContext?.pending,
+  };
+}
+
+async function resumeProjectView(appState, context) {
+  // Discard a pending card's target. Once the drill-down is committed,
+  // keep the selected Session if it still exists, never its event ordinal.
+  if (context.restoreResults) {
+    state.searchScope = 'project';
+    setMobileView('sessions');
+  } else {
+    state.selectedSessionId = context.sessionId;
+  }
+  await applyAppState(appState, unsavedProfileDraft());
+  setAnalyzerDisabled(false);
+  return loadSessions();
+}
+
 async function finishProjectRefresh(appState, requestId) {
   if (requestId !== state.projectRefreshRequestId) return;
-  if (!projectPolicyMatches(appState) || !samePayloadProject(appState, { repoRoot: state.repoRoot, projectPath: state.projectPath })) {
-    throw new Error(t('projectIndexUnavailable'));
+  if (viewScope(appState) !== state.readView?.scope) {
+    requireExplicitReload();
+    return;
   }
-  Object.values(requestOwners).forEach((owner) => owner.abort());
-  clearContextReveal({ render: false });
-  beginSearchTargetContextTransition();
-  state.sessionsDataContext = '';
-  resetCommittedTimelineEventState();
-  state.timelineReplacementRetry = null;
-  renderTimeline();
-  resetSessionDetailCache();
-  invalidateNavigationCache();
-  await applyAppState(appState);
-  await loadSessions();
+  const context = captureReplacementContext();
+  resetProjectViewState();
+  await resumeProjectView(appState, context);
   if (requestId !== state.projectRefreshRequestId) return;
   state.projectRefreshing = false;
   state.projectRefreshJobId = '';
@@ -2035,7 +2077,7 @@ async function pollProjectRefreshJob(jobId, requestId) {
 }
 
 async function refreshCurrentProject(confirmSqliteLossJobId = '') {
-  if (!state.repoRoot || state.projectRefreshing || state.projectRefreshJobId) return false;
+  if (state.historyViewer || !state.readView || !state.repoRoot || state.projectRefreshing || state.projectRefreshJobId) return false;
   const requestId = state.projectRefreshRequestId + 1;
   const policyId = state.projectPathPolicyId;
   state.projectRefreshRequestId = requestId;
@@ -2313,6 +2355,7 @@ function searchDiscoveryContextReady() {
 function searchTargetKey() {
   const search = currentSearchState();
   return [
+    state.readView?.indexRevision,
     state.repoRoot,
     search.scope,
     state.selectedSessionId,
@@ -3505,6 +3548,12 @@ function syncProfileInfoSlot(analyzerDisabled = isAnalyzerInteractionDisabled())
 
 function activeProfileRules() {
   return state.profileDraft?.rules || activeProfile().rules || defaultRules();
+}
+
+function unsavedProfileDraft() {
+  return profileDirty()
+    ? { profileId: state.profileId, rules: normalizeRules(cloneProfile(state.profileDraft).rules || defaultRules()) }
+    : null;
 }
 
 function resetProfileDraft() {
@@ -4990,16 +5039,18 @@ async function resolveFocusTarget(anchor) {
   return null;
 }
 
+function captureSelectionGuard() {
+  const { readView, selectedSessionId, readingNavigationId, eventSelectionIntentId } = state;
+  return () => readView === state.readView && selectedSessionId === state.selectedSessionId
+    && readingNavigationId === state.readingNavigationId && eventSelectionIntentId === state.eventSelectionIntentId;
+}
+
 function captureFocusRestoreGuard() {
-  const sessionId = state.selectedSessionId;
-  const readingNavigationId = state.readingNavigationId;
-  const selectionIntentId = state.eventSelectionIntentId;
+  const selectionCurrent = captureSelectionGuard();
   const scope = readingScopeKey();
   const context = timelineSearchSurfaceContextKey();
   const mobileView = state.mobileView;
-  return () => state.selectedSessionId === sessionId
-    && state.readingNavigationId === readingNavigationId
-    && state.eventSelectionIntentId === selectionIntentId
+  return () => selectionCurrent()
     && readingScopeKey() === scope
     && timelineSearchSurfaceContextKey() === context
     && state.mobileView === mobileView;
@@ -5203,13 +5254,26 @@ function setProjectMode(selecting) {
 }
 
 function resetProjectViewState() {
+  state.readView = null;
+  state.viewGeneration += 1;
+  // Keep the query, but wait for the next list to validate the Session.
+  refreshFind.cancel();
+  reload.cancel();
+  state.eventSelectionIntentId += 1;
+  pageViewNavigation.cancel();
+  pageViewPositions.clear();
+  state.pageEventHighlight = null;
+  cancelHistoryNavigation();
+  state.historyEvidence = null;
+  renderHistoryEvidence();
   cancelPiEntryNavigation();
+  piReadingPositions.clear();
   piEntryReferences.clear();
   closeFileActivity();
   state.readingPositions.clear();
   state.readingHistory = [];
   state.readingNavigationId += 1;
-  Object.values(requestOwners).forEach((owner) => owner.abort());
+  Object.values(requestOwners).forEach((owner) => owner.clear());
   clearContextReveal({ render: false });
   clearNavigationEventReveal();
   state.sessions = [];
@@ -5255,6 +5319,7 @@ function resetProjectViewState() {
   state.searchTargetPreload = { key: '', pages: 0, pending: false, exhausted: false };
   state.fileSuggestions = [];
   state.fileSuggestionRequestId += 1;
+  renderFileSuggestions();
   state.eventKinds = { main: [], protocol: [], raw: [] };
   state.sessionEventKinds = { main: [], protocol: [], raw: [] };
   state.codeModeRequests = [];
@@ -5456,7 +5521,7 @@ async function exitProjectChooser() {
   }
 }
 
-async function applyAppState(appState) {
+async function applyAppState(appState, draft = null) {
   state.historyViewer = Boolean(appState.historyViewer?.fixedScope);
   state.rawRecordAvailable = appState.staticExport?.raw !== false;
   state.staticChrome = appState.staticExport
@@ -5479,6 +5544,10 @@ async function applyAppState(appState) {
     setProjectRefreshStatus();
   }
   state.indexRevision = revision;
+  if (!state.readView || state.readView.indexRevision !== revision || state.readView.scope !== viewScope(appState)) {
+    state.readView = captureView(appState);
+  }
+  updateProjectRefreshControl();
   state.refreshHistoryMayBeIncomplete = appState.refreshFailure?.historyMayBeIncomplete === true;
   state.legacyRawLookup = appState.capabilities?.legacyRawLookup || null;
   state.legacyRawNoticeKey = JSON.stringify([
@@ -5511,6 +5580,9 @@ async function applyAppState(appState) {
   syncProfileInfoSlot();
   updateProfileApplicabilityUi();
   resetProfileDraft();
+  if (draft && draft.profileId === state.profileId && state.profiles.some(profile => profile.id === draft.profileId)) {
+    state.profileDraft.rules = draft.rules;
+  }
   el.layerSelect.value = state.layerId;
   syncSearchAssistControls();
   resetDetailPane();
@@ -5543,10 +5615,7 @@ async function finishProjectSelection(appState, options = {}) {
 
 async function changeLocale(locale) {
   const next = i18n.resolveLocale(locale);
-  if (next === state.locale) return;
-  const dirtyDraft = profileDirty()
-    ? { profileId: state.profileId, rules: normalizeRules(cloneProfile(state.profileDraft).rules || defaultRules()) }
-    : null;
+  if (next === state.locale || (state.projectSelected && !state.readView)) return;
   state.locale = next;
   advancePresentationRevision('localePresentationRevision');
   clearContextReveal({ render: false });
@@ -5557,19 +5626,19 @@ async function changeLocale(locale) {
   if (state.projectSelected) {
     const linkedRecord = state.historyEvidence?.active && !hasCanonicalTimelineEvent(state.historyEvidence.target?.eventId)
       ? state.historyEvidence : null;
+    const origin = state.readView;
     const appState = await api('/api/state');
-    await applyAppState(appState.currentState || appState);
+    if (origin !== state.readView || next !== state.locale) return;
+    const current = appState.currentState || appState;
+    if (viewScope(current) !== origin?.scope) return requireExplicitReload();
+    if (current.indexRevision !== origin.indexRevision) {
+      await recoverIndexRevision(current);
+      return;
+    }
+    await applyAppState(current, unsavedProfileDraft());
     await loadSessions({ skipSelection: Boolean(linkedRecord) });
     if (linkedRecord && state.historyEvidence === linkedRecord && linkedRecord.active) {
       await openHistoryEvidence(linkedRecord.ref, { originalRef: linkedRecord.originalRef });
-    }
-    if (dirtyDraft && state.profileId === dirtyDraft.profileId && state.profiles.some((profile) => profile.id === dirtyDraft.profileId)) {
-      state.profileDraft = cloneProfile(activeProfile());
-      state.profileDraft.rules = normalizeRules(dirtyDraft.rules);
-      advancePresentationRevision('foldingPresentationRevision');
-      renderTimeline();
-      updateMetricActionStates();
-      if (state.detailView.type === 'profileRules') renderProfileRulesPane();
     }
   } else {
     renderProjects();
@@ -6679,6 +6748,7 @@ async function presentPageSearch(query, { restore = false, operation }) {
 }
 
 const pageApi = createPageApi({
+  displayedView: () => state.readView,
   api: (path, options) => api(path, { ...options, preserveLocale: true }),
   beginNavigation: () => pageViewNavigation.start(),
   presentEvent: presentPageEvent,
@@ -7019,46 +7089,64 @@ async function loadProjectResults() {
   }
 }
 
-async function recoverIndexRevision() {
+function stopObservingRefresh() {
+  state.projectRefreshRequestId += 1;
+  state.projectRefreshing = false;
+  state.projectRefreshJobId = '';
+  clearProjectRefreshPollTimer();
+}
+
+function requireExplicitReload() {
+  stopObservingRefresh();
+  resetProjectViewState();
+  setAnalyzerDisabled(true);
+  setProjectHeader(state.repoRoot, t('snapshotScopeChanged'), 'error');
+}
+
+// Several images and data requests can detect one retirement together.
+const viewStateChecks = new WeakMap();
+function checkViewState(origin) {
+  if (!viewStateChecks.has(origin)) {
+    const request = api('/api/state').finally(() => viewStateChecks.delete(origin));
+    viewStateChecks.set(origin, request);
+  }
+  return viewStateChecks.get(origin);
+}
+
+async function recoverIndexRevision(knownState) {
   if (state.revisionRecoveryPending) return state.revisionRecoveryPending;
-  Object.values(requestOwners).forEach((owner) => owner.abort());
-  state.sessions = [];
-  state.sessionTotal = 0;
-  state.sessionsDataContext = '';
-  resetCommittedTimelineEventState();
-  state.timelineTotal = 0;
-  state.timelineSearchMatchCount = 0;
-  state.timelineSearchEventCount = 0;
-  state.fileSuggestions = [];
-  state.projectResults = [];
-  state.projectResultsRevision = 0;
-  state.projectReturnContext = null;
-  renderSessions();
-  renderTimeline();
-  renderFileSuggestions();
-  renderProjectSearchView();
+  const origin = state.readView;
+  if (!origin) return false;
+  const context = captureReplacementContext();
+  stopObservingRefresh();
   const recovery = (async () => {
+    // Coalesce a burst from one retired view. Only a separate retirement
+    // observed while loading the replacement can request another state read.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       state.revisionRecoveryRequested = false;
-      const appState = await api('/api/state');
-      const currentState = appState.currentState || appState;
-      if (!currentState?.projectSelected) return false;
-      await applyAppState(currentState);
-      if (await loadSessions() && !state.revisionRecoveryRequested) return true;
+      resetProjectViewState();
+      setAnalyzerDisabled(true);
+      const generation = state.viewGeneration;
+      // A failed state check leaves no verified view to resume.
+      const payload = knownState || await checkViewState(origin).catch(() => null);
+      knownState = null;
+      if (state.viewGeneration !== generation || state.selectingProject) return false;
+      const current = payload?.currentState || payload;
+      if (!current?.projectSelected || viewScope(current) !== origin.scope || state.historyViewer) {
+        requireExplicitReload();
+        return false;
+      }
+      const loaded = await resumeProjectView(current, context);
+      if (!state.revisionRecoveryRequested) return loaded;
     }
+    requireExplicitReload();
     return false;
   })();
   state.revisionRecoveryPending = recovery;
   try {
     return await recovery;
   } finally {
-    if (state.revisionRecoveryPending === recovery) {
-      state.revisionRecoveryPending = null;
-      if (state.revisionRecoveryRequested) {
-        state.revisionRecoveryRequested = false;
-        Promise.resolve().then(() => recoverIndexRevision()).catch(showError);
-      }
-    }
+    if (state.revisionRecoveryPending === recovery) state.revisionRecoveryPending = null;
   }
 }
 
@@ -7165,6 +7253,7 @@ async function drillDownProjectResult(sessionId) {
   const readingNavigationId = ++state.readingNavigationId;
   state.readingHistory = [];
   const returnContext = {
+    pending: true,
     sessionId,
     eventId: latest.id,
     timelineIndex: latest.timelineIndex,
@@ -7210,10 +7299,10 @@ async function drillDownProjectResult(sessionId) {
   if (!loaded || !loaded[1]
       || state.searchScope !== 'session'
       || state.selectedSessionId !== sessionId
-      || !state.projectReturnContext
-      || state.projectReturnContext.eventId !== latest.id) return false;
+      || state.projectReturnContext !== returnContext) return false;
   const event = canonicalTimelineEvent(latest.id);
   if (!event) return false;
+  returnContext.pending = false;
   state.selectedEventId = event.id;
   updateSelectedTimelineEvent();
   if (state.searchQuery) {
@@ -7225,12 +7314,11 @@ async function drillDownProjectResult(sessionId) {
   } else {
     scrollToTimelineEvent(event.id);
   }
-  if (state.searchScope === 'session' && state.selectedSessionId === sessionId) {
-    state.projectReturnContext = returnContext;
-    renderTimeline();
-    updateSelectedTimelineEvent();
-    if (state.selectedEventId === event.id) syncStaticEventLink(event);
-  }
+  if (state.projectReturnContext !== returnContext || state.searchScope !== 'session'
+      || state.selectedSessionId !== sessionId) return false;
+  renderTimeline();
+  updateSelectedTimelineEvent();
+  if (state.selectedEventId === event.id) syncStaticEventLink(event);
   setMobileView('events');
   renderResultSummary();
   return true;
@@ -7517,11 +7605,13 @@ async function openInheritedSourceSession(button) {
   syncSearchAssistControls();
   renderSearchAssistChips();
   updateProfileApplicabilityUi();
-  await selectSession(sessionId, { mobileView: 'events' });
-  if (state.selectedSessionId !== sessionId) return;
+  const loading = selectSession(sessionId, { mobileView: 'events' });
+  const current = captureSelectionGuard();
+  await loading;
+  if (!current() || state.selectedSessionId !== sessionId) return;
   if (!hasCanonicalTimelineEvent(targetEventId)
       && Number.isInteger(targetIndex) && targetIndex >= 0) {
-    await loadTimelineThroughIndex(targetIndex);
+    if (!await loadTimelineThroughIndex(targetIndex) || !current()) return;
   }
   const target = canonicalTimelineEvent(targetEventId);
   if (!target) return;
@@ -8083,6 +8173,7 @@ async function restoreReadingPosition(position, operation, { historyPosition = p
       if (position.detailView.type === 'rawRefs') await showRaw(selected, { replace: true, passive: true });
       else showInspector(selected, { replace: true, passive: true, mobileView: 'events' });
     } else resetDetailPane();
+    if (!operation.current()) return false;
     const detailFailure = await restoreReadingDetails(position.detailRequests);
     if (!operation.current()) return false;
     if (detailFailure) throw Object.assign(new Error(detailFailure.message), detailFailure);
@@ -10079,6 +10170,7 @@ function loadEventDetail(event, { foldedCodeMode = false } = {}) {
   const layer = activeLayerId();
   const sessionId = state.selectedSessionId;
   const generation = state.detailCacheGeneration;
+  const origin = state.readView;
   const fullKey = detailKey(sessionId, layer, event.id);
   const key = foldedCodeMode ? detailKey(sessionId, 'folded-main', event.id) : fullKey;
   if (state.detailCache[key] || state.detailErrors[key]) {
@@ -10101,13 +10193,14 @@ function loadEventDetail(event, { foldedCodeMode = false } = {}) {
     });
     const classifiedPromise = transportPromise.then(
       (detail) => {
-        if (detailRequestControllers.get(key) !== controller
+        if (origin !== state.readView || detailRequestControllers.get(key) !== controller
             || (foldedCodeMode && state.detailCache[fullKey])
             || state.selectedSessionId !== sessionId
             || state.detailCacheGeneration !== generation) {
           return { requestOutcome: 'stale', acceptedMutation: false };
         }
         const beforeToken = currentTimelinePresentationToken();
+        if (!staticTransport) rendererApi.bindImagePreviews(detail, viewParameters(origin));
         state.detailCache[key] = detail;
         delete state.detailErrors[key];
         advancePresentationRevision('detailPresentationRevision');
@@ -10127,7 +10220,7 @@ function loadEventDetail(event, { foldedCodeMode = false } = {}) {
         if (isIntentionalAbort(error)) {
           return { requestOutcome: 'abort', acceptedMutation: false };
         }
-        if (detailRequestControllers.get(key) !== controller
+        if (origin !== state.readView || detailRequestControllers.get(key) !== controller
             || (foldedCodeMode && state.detailCache[fullKey])
             || state.selectedSessionId !== sessionId
             || state.detailCacheGeneration !== generation) {
@@ -10580,17 +10673,20 @@ function currentTimelineEvent(eventId, purpose = 'canonical') {
 }
 
 async function ensureEventLoaded(eventId, options = {}) {
-  const { current = () => true, ...loadingOptions } = options;
-  if (hasCanonicalTimelineEvent(eventId)) return;
+  const { current = captureSelectionGuard(), ...loadingOptions } = options;
+  if (hasCanonicalTimelineEvent(eventId)) return current();
   while (current() && state.offset < state.timelineTotal) {
     await waitForTimelineIdle();
-    if (!current()) return;
-    await loadTimeline(true, {
+    if (!current()) return false;
+    if (hasCanonicalTimelineEvent(eventId)) return true;
+    const loaded = await loadTimeline(true, {
       ...loadingOptions,
       paginationIntent: paginationIntent(options.paginationIntentKind || 'selected-event-navigation'),
     });
-    if (hasCanonicalTimelineEvent(eventId)) return;
+    if (!loaded || !current()) return false;
+    if (hasCanonicalTimelineEvent(eventId)) return true;
   }
+  return false;
 }
 
 function scrollToTimelineEvent(eventId, options = {}) {
@@ -10689,16 +10785,16 @@ async function revealEnclosingOperation(sourceEvent) {
 }
 
 async function inspectAndRevealEvent(target, options = {}) {
+  const current = options.current || captureSelectionGuard();
+  if (!current()) return false;
   if (options.temporary) {
     setTemporaryEventReveal({
       sourceEventId: options.sourceEventId || '',
       event: target,
     });
     renderTimeline();
-  } else {
-    await ensureEventLoaded(target.id);
-  }
-  if (options.selectionIntentId !== undefined && options.selectionIntentId !== state.eventSelectionIntentId) return false;
+  } else if (!await ensureEventLoaded(target.id, { current })) return false;
+  if (!current()) return false;
   const loaded = currentTimelineEvent(target.id) || target;
   if (displayState(loaded) === 'hidden') {
     setOverride(loaded.id, 'summary');
@@ -10782,7 +10878,8 @@ async function navigateToLayerEvent(targetLayerId, targetEventId, options = {}) 
 
 async function inspectEventRef(eventId) {
   if (!eventId) return;
-  const selectionIntentId = ++state.eventSelectionIntentId;
+  state.eventSelectionIntentId += 1;
+  const selectionCurrent = captureSelectionGuard();
   const sourceEventId = state.selectedEventId;
   const current = currentTimelineEvent(eventId);
   const requestContext = JSON.stringify([state.selectedSessionId, activeLayerId(), eventId, state.locale]);
@@ -10792,7 +10889,7 @@ async function inspectEventRef(eventId) {
     target = target || await api(`/api/sessions/${encodeURIComponent(state.selectedSessionId)}/events/${encodeURIComponent(eventId)}?layer=${encodeURIComponent(activeLayerId())}&locale=${encodeURIComponent(state.locale)}`, {
       signal: owner.controller.signal,
     });
-    if (!requestOwners.eventEnvelope.isCurrent(owner) || selectionIntentId !== state.eventSelectionIntentId) return false;
+    if (!requestOwners.eventEnvelope.isCurrent(owner) || !selectionCurrent()) return false;
   } catch (error) {
     if (isIntentionalAbort(error)) return false;
     throw error;
@@ -10803,7 +10900,7 @@ async function inspectEventRef(eventId) {
     temporary: !current,
     sourceEventId,
     replace: false,
-    selectionIntentId,
+    current: selectionCurrent,
   });
   return true;
 }
@@ -10811,9 +10908,10 @@ async function inspectEventRef(eventId) {
 async function navigateSelectedEvent(direction) {
   const current = currentSelectedEvent();
   if (!current) return;
-  const selectionIntentId = ++state.eventSelectionIntentId;
+  state.eventSelectionIntentId += 1;
+  const selectionCurrent = captureSelectionGuard();
   const cache = await ensureNavigationEvents();
-  if (!cache || selectionIntentId !== state.eventSelectionIntentId) return;
+  if (!cache || !selectionCurrent()) return;
   const categories = navigationCategoriesForEvent(current, cache.events);
   if (!categories.length) return;
   const categoryId = selectedNavigationCategoryId(current, categories);
@@ -10822,7 +10920,7 @@ async function navigateSelectedEvent(direction) {
   const index = matches.findIndex((event) => event.id === current.id);
   const nextIndex = direction === 'next' ? index + 1 : index - 1;
   if (index < 0 || nextIndex < 0 || nextIndex >= matches.length) return;
-  await inspectAndRevealEvent(matches[nextIndex], { selectionIntentId });
+  await inspectAndRevealEvent(matches[nextIndex], { current: selectionCurrent });
 }
 
 function isSelectedEventDetailView(view = state.detailView) {
@@ -11537,6 +11635,7 @@ function setProfileId(profileId, options = {}) {
 async function changeProfile(profileId) {
   if (!state.profiles.some((profile) => profile.id === profileId)) return false;
   if (profileId === state.profileId) return true;
+  const selectionCurrent = captureSelectionGuard();
   const focusAnchor = captureFocusAnchor();
   if (profileDirty() && !(await resolveDirtyProfileBeforeSwitch(profileId))) {
     el.profileSelect.value = state.profileId;
@@ -11545,7 +11644,7 @@ async function changeProfile(profileId) {
     return false;
   }
   setProfileId(profileId, { keepScroll: true });
-  await restoreFocus(focusAnchor);
+  if (selectionCurrent()) await restoreFocus(focusAnchor);
   return true;
 }
 
@@ -11897,6 +11996,18 @@ function showImagePreviewError(event) {
   const image = event.target.closest?.('.imagePreviewGrid img');
   if (!image) return;
   image.closest('figure')?.classList.add('failed');
+  // Native image errors do not expose HTTP status. A decode failure on
+  // the current lease stays local to the image and must not trigger retries.
+  const origin = state.readView;
+  if (!origin || staticTransport || !image.isConnected || state.revisionRecoveryPending) return;
+  const url = new URL(image.src);
+  if (url.searchParams.get('indexRevision') !== String(origin.indexRevision)) return;
+  checkViewState(origin).then(payload => {
+    const current = payload.currentState || payload;
+    if (origin === state.readView && current.indexRevision !== origin.indexRevision) return recoverIndexRevision(current);
+  }).catch(error => {
+    if (origin === state.readView && error.status === 409) requireExplicitReload();
+  });
 }
 
 el.timeline.addEventListener('error', showImagePreviewError, true);
@@ -12512,6 +12623,7 @@ document.addEventListener('keydown', (event) => {
 });
 
 function showError(error) {
+  if (isIntentionalAbort(error)) return;
   if (state.selectingProject) {
     setProjectHeader('', error.message, 'error');
   } else {

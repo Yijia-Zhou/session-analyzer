@@ -482,8 +482,27 @@
       && path.split('/').every((segment) => /^[a-z0-9_-][a-z0-9_.-]*$/i.test(segment));
   }
 
+  // Keep the canonical model URL intact for exports and citations. Only
+  // trusted request parameters from the owning Detail can follow that path.
+  const imagePins = new WeakMap();
+
+  function bindImagePreviews(detail, parameters) {
+    for (const sections of [detail.timelineSections, detail.inspectorSections]) {
+      for (const section of sections || []) {
+        if (section.type !== 'image_preview') continue;
+        for (const image of section.images || []) imagePins.set(image, parameters);
+      }
+    }
+  }
+
+  function imageRequestUrl(image) {
+    const pin = imagePins.get(image);
+    return pin && !globalThis.sessionAnalyzerStaticImagePrefix
+      ? `${image.src}?${new URLSearchParams(pin)}` : image.src;
+  }
+
   function renderImagePreview(section) {
-    const images = (section.images || []).filter((image) => isSafeImagePreviewUrl(image.src)).map((image) => `<figure><img src="${escapeHtml(image.src)}" alt="${escapeHtml(image.alt || tr('imageAlt'))}" loading="lazy" decoding="async"><p class="imagePreviewError">${escapeHtml(tr('imageError'))}</p>${image.detail ? `<figcaption>${escapeHtml(image.detail)}</figcaption>` : ''}</figure>`).join('');
+    const images = (section.images || []).filter((image) => isSafeImagePreviewUrl(image.src)).map((image) => `<figure><img src="${escapeHtml(imageRequestUrl(image))}" alt="${escapeHtml(image.alt || tr('imageAlt'))}" loading="lazy" decoding="async"><p class="imagePreviewError">${escapeHtml(tr('imageError'))}</p>${image.detail ? `<figcaption>${escapeHtml(image.detail)}</figcaption>` : ''}</figure>`).join('');
     const notice = section.notice || (!images ? tr('imageUnavailable') : '');
     const noticeHtml = notice ? `<div class="notice info"><p>${escapeHtml(notice)}</p></div>` : '';
     return `<section class="eventSection"><div class="imagePreviewBlock">${renderSectionTitle(section)}${images ? `<div class="imagePreviewGrid">${images}</div>` : ''}${noticeHtml}</div></section>`;
@@ -704,6 +723,7 @@
 
   return {
     escapeHtml,
+    bindImagePreviews,
     renderAttemptSummary,
     orderDetailSections: detailPurpose.orderDetailSections,
     renderInspectorSections,
