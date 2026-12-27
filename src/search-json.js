@@ -2,6 +2,30 @@
 
 const { forEachJsonChunk } = require('./plain-value-stream');
 
+// Resource contents carry a URI beside their binary payload. A field named
+// blob alone can hold ordinary text, including examples of encoded data.
+function isResourceBlob(key, parent) {
+  return key === 'blob' && typeof parent.blob === 'string'
+    && typeof parent.uri === 'string' && parent.uri.length > 0;
+}
+
+// Existing media policies also inspect JSON-shaped prose. Apply the resource
+// rule only to structured input or a field the adapter knows encodes JSON.
+function createResourceSearch(policy) {
+  const structured = { ...policy,
+    omitEntry: (key, parent) => isResourceBlob(key, parent) || policy.omitEntry?.(key, parent) };
+  return (value, { encodedJson = false } = {}) =>
+    projectSearchJson(value, typeof value === 'string' && !encodedJson ? policy : structured);
+}
+
+// Raw search sees these fields as strings inside the original record. Keep
+// unrelated content and the original JSON spelling when no payload changes.
+function projectEncodedResourceField(record, key) {
+  if (typeof record[key] !== 'string') return record;
+  const projected = projectSearchJson(record[key], { omitEntry: isResourceBlob });
+  return projected === record[key] ? record : { ...record, [key]: projected };
+}
+
 // Match sanitizeLogicalDetailValue's maxDepth: only containers at the
 // cutoff are omitted. Stop at the first one without walking its descendants.
 function jsonExceedsDepth(value, maxDepth) {
@@ -81,4 +105,4 @@ function projectSearchJson(value, policy) {
   return chunks.join('');
 }
 
-module.exports = { jsonExceedsDepth, projectSearchJson };
+module.exports = { createResourceSearch, jsonExceedsDepth, projectEncodedResourceField, projectSearchJson };
