@@ -32,23 +32,26 @@ npm install-scripts ls --json
 
 The final command must report no pending install scripts. `package.json#allowScripts` records reviewed allow/deny decisions and `.npmrc` enables strict enforcement; never use `--dangerously-allow-all-scripts` to pass a gate. See the [release runbook](design-docs/npm-release-runbook.md) for the full policy and publication procedure. / 最后一条命令必须报告没有待处理安装脚本。`package.json#allowScripts` 记录经过审查的允许／拒绝决定，`.npmrc` 启用严格执行；不得用 `--dangerously-allow-all-scripts` 让门槛通过。完整策略与发布流程见[发布运行手册](design-docs/npm-release-runbook.md)。
 
+<a id="source-startup"></a>
+
 ## Build, start, and verify / 构建、启动与核验
 
-For source previews, build and start in one command; server arguments follow `--`: / 源码预览使用同一命令构建并启动；服务参数放在 `--` 后：
+Run `npm run dev -- --repo <project>` in the Analyzer checkout. This builds the checkout and starts a foreground server. Quote paths with spaces. The target project (`--repo`) identifies the recorded work. The selected Transcript Source reads its own transcript root, such as Codex's `--codex-home`. / 在 Analyzer checkout 中运行 `npm run dev -- --repo <project>`，构建当前源码并前台启动服务。含空格的路径要加引号。目标项目（`--repo`）标识要查看的工作，所选转录来源读取各自的转录根，例如 Codex 的 `--codex-home`。
 
 ```sh
 npm run dev -- --repo /path/to/project
 ```
 
-Direct server startup requires a separate fresh build, including after branch switches; record the checkout commit when verifying branch features. `npm start` and the installed CLI continue to use existing assets. / 直接启动服务须先单独构建，切换分支后也一样；核验分支能力时记录 checkout commit。npm start 与已安装 CLI 仍使用已有资产。
-
 ```powershell
 git rev-parse HEAD
-npm run build
-node server.js --repo 'C:\projects\target-project'
+npm run dev -- --repo 'C:\projects\target project' --source codex --codex-home 'C:\transcript roots\codex' --port 17891
 ```
 
-Open `http://127.0.0.1:17890/`. Without `--repo`, select a project in the browser. The target project, Analyzer checkout, and transcript root are separate paths. Use [startup acceptance](usage/agent-quickstart.md) to check indexing outcome, source/root/project identity, session count, diagnostics, and actual reading; HTTP readiness alone is insufficient. Restart the local server when code changes require it for user acceptance. / 打开 `http://127.0.0.1:17890/`。未传 `--repo` 时在浏览器选择项目。目标项目、Analyzer checkout 与转录根是独立路径。按[启动验收](usage/agent-quickstart.md)核验索引结果、来源／根／项目身份、会话数、诊断与实际阅读；仅 HTTP 就绪不充分。代码修改需要重启才能供用户验收时，重启本地服务。
+Direct `node server.js` and `npm start` serve existing assets. Run `npm run build` successfully first, including after switching branches. For the installed CLI, follow the [version-specific startup guide](usage/agent-quickstart.md). / 直接运行 `node server.js` 和 `npm start` 使用已有资产，须先成功执行 `npm run build`，切换分支后也一样。已安装的 CLI 请按[对应版本的启动指南](usage/agent-quickstart.md)操作。
+
+To restart after a code change, press Ctrl+C in the known foreground server's own console, wait for it to exit, then rerun the command. A port, PID or process name alone cannot establish ownership. If unsure, leave the listener running and choose another free `--port`. / 代码变更后需要重启时，在确认属于该前台服务的控制台按 Ctrl+C，等它退出后重跑命令。仅凭端口、PID 或进程名无法确认归属。无法确认时保留原监听进程，使用 `--port` 选择其他空闲端口。
+
+Check that Node is available, the build succeeds and the new process prints its URL and stays running. Stop verification on early exit or bind failure, even if the port answers HTTP. Open the printed URL (default `http://127.0.0.1:17890/`). Without `--repo`, select a project in the browser. Use [bounded startup checks](usage/agent-quickstart.md#verify-indexing) to verify the job, source, root, project, diagnostics, Session count and a Timeline → Detail → Raw read. / 确认 Node 可用、构建成功、新进程打印 URL 并持续运行。若提前退出或绑定失败，即使该端口有 HTTP 响应也要停止验收。打开打印的 URL（默认 `http://127.0.0.1:17890/`）。未传 `--repo` 时在浏览器选择项目。按[有界启动核验](usage/agent-quickstart.md#verify-indexing)检查任务、来源、根、项目、诊断、会话数以及一次时间线 → 详情 → Raw 阅读。
 
 | Task / 任务 | Command / 命令 |
 | --- | --- |

@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const childProcess = require('node:child_process');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const {
@@ -250,6 +251,30 @@ test('packaged third-party notice preserves the Highlight.js and KaTeX licenses 
     assert.ok(fs.readFileSync(path.join(repoRoot, 'public', 'vendor', 'katex', 'fonts', font))
       .equals(fs.readFileSync(path.join(repoRoot, 'node_modules', 'katex', 'dist', 'fonts', font))), font);
   }
+});
+
+test('the checkout omits the retired Windows restart shortcut', () => {
+  assert.ok(!fs.readdirSync(repoRoot).some(name => name.toLowerCase() === 'restart-default.cmd'));
+});
+
+test('CLI reports a bind failure and leaves a healthy listener for another project alone', async t => {
+  const other = http.createServer((_req, res) => res.end(JSON.stringify({ repoRoot: 'another project' })));
+  await new Promise((resolve, reject) => {
+    other.once('error', reject);
+    other.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise(resolve => other.close(resolve)));
+  const { port } = other.address();
+  const result = childProcess.spawnSync(process.execPath, ['server.js', '--port', String(port)], {
+    cwd: repoRoot, encoding: 'utf8', timeout: 10000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /EADDRINUSE/u);
+  assert.doesNotMatch(result.stdout, /Session Analyzer: http/u);
+  const response = await fetch(`http://127.0.0.1:${port}/api/state`, { signal: AbortSignal.timeout(5000) });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { repoRoot: 'another project' });
 });
 
 test('source setup docs bootstrap exact npm before strict installation', () => {
