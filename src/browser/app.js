@@ -1966,7 +1966,7 @@ async function resumeProjectView(appState, context) {
   } else {
     state.selectedSessionId = context.sessionId;
   }
-  await applyAppState(appState, unsavedProfileDraft());
+  if (!applyAppState(appState, unsavedProfileDraft())) return false;
   setAnalyzerDisabled(false);
   return loadSessions();
 }
@@ -5526,10 +5526,19 @@ async function exitProjectChooser() {
   }
 }
 
-async function applyAppState(appState, draft = null) {
-  const view = sameView(state.readView, appState)
-    ? state.readView : captureView(appState, t('snapshotUpgradeRequired'));
+function applyAppState(appState, draft = null) {
+  // The fixed viewer must stay read-only even if this state lacks a pin.
   state.historyViewer = Boolean(appState.historyViewer?.fixedScope);
+  let view = state.readView;
+  if (!sameView(view, appState)) {
+    try {
+      view = captureView(appState, t('snapshotUpgradeRequired'));
+    } catch (error) {
+      if (error.code !== 'SNAPSHOT_ID_REQUIRED') throw error;
+      requireExplicitReload(error.message);
+      return false;
+    }
+  }
   state.rawRecordAvailable = appState.staticExport?.raw !== false;
   state.staticChrome = appState.staticExport
     ? { siteLabel: appState.staticExport.siteLabel || '', home: appState.staticExport.home || null }
@@ -5594,6 +5603,7 @@ async function applyAppState(appState, draft = null) {
     handleProjectRefreshError({ message: projectFailureMessage(appState.refreshFailure),
       dataMayBeStale: true, refreshJob: appState.refreshFailure });
   }
+  return true;
 }
 
 async function finishProjectSelection(appState, options = {}) {
@@ -5608,7 +5618,7 @@ async function finishProjectSelection(appState, options = {}) {
   updateProjectChrome({ displayRoot: appState.repoRoot, returnRoot: appState.repoRoot });
   renderProjects();
   resetProjectViewState();
-  await applyAppState(appState);
+  if (!applyAppState(appState)) return;
   setProjectMode(false);
   await loadSessions();
   await hydratePiEntryUrl();
@@ -5649,7 +5659,7 @@ async function changeLocale(locale) {
       await recoverIndexRevision(current);
       return;
     }
-    await applyAppState(current, unsavedProfileDraft());
+    if (!applyAppState(current, unsavedProfileDraft())) return;
     await loadSessions({ skipSelection: Boolean(linkedRecord) });
     if (linkedRecord && state.historyEvidence === linkedRecord && linkedRecord.active) {
       await openHistoryEvidence(linkedRecord.ref, { originalRef: linkedRecord.originalRef });
@@ -6920,7 +6930,7 @@ async function init() {
         state.projectRefreshRequestId += 1;
         state.projectRefreshing = true;
         state.projectRefreshJobId = job.id || '';
-        await applyAppState(currentState);
+        if (!applyAppState(currentState)) return;
         setProjectMode(false);
         renderProjectRefreshJob(job);
         await loadSessions();
@@ -6940,7 +6950,7 @@ async function init() {
       if (state.projectJobId) await pollProjectJob(state.projectJobId, { restore: true });
       return;
     }
-    await applyAppState(appState);
+    if (!applyAppState(appState)) return;
     setProjectMode(false);
   } catch (error) {
     if (error.status !== 409) throw error;
@@ -7142,6 +7152,7 @@ function requireExplicitReload(message = t('snapshotScopeChanged')) {
   resetProjectViewState();
   setAnalyzerDisabled(true);
   setProjectHeader(state.repoRoot, message, 'error');
+  if (state.selectingProject && el.projectStatus) el.projectStatus.textContent = message;
 }
 
 // Several images and data requests can detect one retirement together.

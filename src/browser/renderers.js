@@ -487,12 +487,18 @@
   const imagePins = new WeakMap();
 
   function bindImagePreviews(detail, parameters) {
-    for (const sections of [detail.timelineSections, detail.inspectorSections]) {
+    function bindSections(sections) {
       for (const section of sections || []) {
-        if (section.type !== 'image_preview') continue;
-        for (const image of section.images || []) imagePins.set(image, parameters);
+        if (section.type === 'image_preview') {
+          for (const image of section.images || []) imagePins.set(image, parameters);
+        } else if (section.type === 'code_mode_tool_projection') {
+          bindSections(section.requestSections);
+          bindSections(section.resultSections);
+        }
       }
     }
+    bindSections(detail.timelineSections);
+    bindSections(detail.inspectorSections);
   }
 
   function imageRequestUrl(image) {

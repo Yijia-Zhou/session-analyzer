@@ -4,7 +4,7 @@ const { staticBudgetBytes } = require('../shared/static-projection');
 const { decodeStaticReference, staticReferenceFromEvent } = require('../shared/static-reference');
 const { staticReferenceResolution } = require('../shared/static-reference-resolution');
 
-const { assertViewOptions, captureView, retiredView, viewParameters } = require('./read-view');
+const { assertPinSyntax, assertViewOptions, captureView, retiredView, viewParameters } = require('./read-view');
 
 const LAYERS = ['main', 'protocol', 'raw'];
 const SEARCH_FILTERS = ['kind', 'status', 'tool', 'file'];
@@ -133,7 +133,11 @@ function createPageApi({
 
   async function captureContext(signal, locale, { indexRevision, snapshotId } = {}, { current = false, cursor } = {}) {
     const origin = current ? undefined : displayedView?.();
-    if (displayedView && !current && !origin) throw cursor ? staleCursor() : retiredView();
+    const pins = { indexRevision, snapshotId };
+    if (displayedView && !current && !origin) {
+      assertPinSyntax(pins);
+      throw cursor ? staleCursor() : retiredView();
+    }
     const payload = await whileOwned({ origin }, () => api(withQuery('/api/state', { locale }), { signal }))
       .catch(error => {
         // Source selection can clear the index before the next job starts.
@@ -143,14 +147,18 @@ function createPageApi({
     const state = payload.currentState || payload;
     observeState?.(state);
     if (!state.projectSelected || !state.indexRevision) {
+      assertPinSyntax(pins);
       if (cursor) throw staleCursor();
       if (origin || indexRevision !== undefined || snapshotId !== undefined) throw retiredView();
       throw pageApiError('INDEX_UNAVAILABLE', 'A selected, indexed project is required', 409);
     }
     const view = captureView(state);
     const identity = contextIdentity(state);
-    if (cursor && cursor.identity !== identity) throw staleCursor();
-    assertViewOptions({ indexRevision, snapshotId }, view);
+    if (cursor && cursor.identity !== identity) {
+      assertPinSyntax(pins, view.static);
+      throw staleCursor();
+    }
+    assertViewOptions(pins, view);
     if (origin) {
       if (origin !== displayedView() || view.scope !== origin.scope) throw retiredView();
       assertViewOptions(origin, view);
@@ -196,7 +204,6 @@ function createPageApi({
       const context = await captureContext(undefined, options.locale, options, { current: true });
       return read(context, path, params);
     }
-    if (!view) throw retiredView();
     assertViewOptions(options, view);
     return read({ view, origin: view, locale: options.locale }, path, params);
   }
@@ -562,8 +569,7 @@ function createPageApi({
   async function showSearch(options = {}, navigation) {
     const query = normalizeSearchOptions(options);
     const origin = displayedView?.();
-    if (displayedView && !origin) throw retiredView();
-    if (origin) assertViewOptions(options, origin);
+    if (displayedView) assertViewOptions(options, origin);
     if (query.tool) {
       throw pageApiError('UNSUPPORTED_IN_UI', 'The interface does not support the tool filter', 400, { conditions: ['tool'] });
     }

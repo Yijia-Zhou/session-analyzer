@@ -93,6 +93,17 @@ for (const mode of ['server', 'static']) {
     if (mode === 'static') {
       assert.equal(typeof pin.indexRevision, 'string');
       assert.deepEqual(Object.keys(pin), ['indexRevision']);
+      const outcomes = await page.evaluate(async () => {
+        const api = window.sessionAnalyzer;
+        const { indexRevision } = await api.getSnapshot();
+        const other = (indexRevision[0] === 'a' ? 'b' : 'a') + indexRevision.slice(1);
+        return Promise.all(['', 0, 1, other].map(async value => {
+          try { return await api.listSessions({ indexRevision: value }); }
+          catch ({ status, code }) { return [status, code]; }
+        }));
+      });
+      assert.deepEqual(outcomes, [[400, 'INVALID_INDEX_REVISION'], [400, 'INVALID_INDEX_REVISION'],
+        [409, 'INDEX_REVISION_RETIRED'], [409, 'INDEX_REVISION_RETIRED']]);
     } else {
       assert.ok(pin.snapshotId);
       assert.equal(pin.indexRevision, 1);

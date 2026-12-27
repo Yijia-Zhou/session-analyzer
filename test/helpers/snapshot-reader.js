@@ -33,6 +33,10 @@ async function readerFiles(t, source, longTimeline = false) {
         { type: 'message', id: 'first', parentId: null, message: { role: 'user', content: text } },
         { type: 'message', id: 'last', parentId: 'first', message: { role: 'assistant', content: [{ type: 'text', text: 'Tail' }] } },
       ];
+    } else if (source === 'qoder') {
+      file = path.join(home, 'projects', 'fixture', id + '.jsonl');
+      rows = [{ type: 'user', uuid: 'qoder-user', parentUuid: null, sessionId: id, cwd,
+        message: { role: 'user', content: [{ type: 'text', text }] } }];
     } else if (source === 'claude-code') {
       file = path.join(home, 'projects', '-fixture', id + '.jsonl');
       rows = [
@@ -90,8 +94,27 @@ async function waitForJob(base, id, status = 'succeeded') {
   assert.fail('Project job did not settle');
 }
 
+function titleDatabase(files, marker) {
+  const { DatabaseSync } = require('node:sqlite');
+  const file = path.join(files.home, 'desktop-' + marker + '.sqlite');
+  const db = new DatabaseSync(file);
+  try {
+    db.exec(`CREATE TABLE chat_sessions(session_id TEXT PRIMARY KEY, cwd TEXT, title TEXT, extra_json TEXT,
+      conversation_mode TEXT, execution_kind TEXT, deleted_at TEXT, session_kind TEXT DEFAULT 'standard')`);
+    db.prepare(`INSERT INTO chat_sessions(session_id,cwd,title,extra_json,conversation_mode,execution_kind)
+      VALUES(?,?,?,'{}','normal','local')`).run(id, files.repo, 'Desktop title ' + marker);
+  } finally {
+    db.close();
+  }
+  return file;
+}
+
 async function startReader(t, source, { longTimeline, ...options } = {}) {
   const files = await readerFiles(t, source, longTimeline);
+  if (source === 'qoder') {
+    options.qoderDesktopDb = titleDatabase(files, 'A');
+    files.otherDesktopDb = titleDatabase(files, 'B');
+  }
   let fail = false;
   const server = createServer(null, 0, {
     source, repo: files.repo, [getSourceAdapter(source).homeOption]: files.home, sessionPrewarm: false,

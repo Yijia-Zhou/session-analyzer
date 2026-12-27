@@ -172,6 +172,40 @@ for (const mode of ['session', 'legacy', 'other project']) {
   });
 }
 
+test('switching the Qoder title database for the same project requires an explicit reload', timeout, async t => {
+  const reader = await startReader(t, 'qoder');
+  const { page, writer, requests, rebuild } = await tabs(t, reader);
+  await inspect(page, reader.base);
+  assert.match(await page.locator('#sessionList').innerText(), /Desktop title A/);
+  const config = { home: reader.home, desktopDb: reader.otherDesktopDb };
+  await writer.evaluate(async qoder => {
+    const response = await fetch('/api/source', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ source: 'qoder', sourceConfigs: { qoder } }),
+    });
+    if (!response.ok) throw new Error(await response.text());
+  }, config);
+  const next = await rebuild();
+  assert.equal(next.sourceConfigs.qoder.desktopDb, config.desktopDb);
+  assert.equal(next.projectPathPolicyId, reader.initial.projectPathPolicyId);
+  assert.equal(next.projectPath.key, reader.initial.projectPath.key);
+  await inspect(writer, reader.base);
+  assert.match(await writer.locator('#sessionList').innerText(), /Desktop title B/);
+  const first = requests.length;
+  const pending = page.waitForResponse(rawRoute);
+  await page.locator(rawButton).click();
+  const response = await pending;
+  assert.equal(response.status(), 409);
+  assertPin(new URL(response.url()), reader.initial);
+  await page.waitForFunction(() => document.querySelector('#stateLine').textContent.includes('Reload')
+    || document.querySelector('#sessionList').textContent.includes('Desktop title B'));
+  assert.doesNotMatch(await page.locator('body').innerText(), /Desktop title [AB]|SNAPSHOT_A/);
+  assert.match(await page.locator('#stateLine').innerText(), /Reload/);
+  assert.equal(requests.slice(first).filter(url => url.pathname.startsWith('/api/sessions')).length, 1);
+  await page.reload();
+  await page.locator('#sessionList').getByText('Desktop title B').first().waitFor();
+});
+
 test('an old page retires its reads and cursors while the other tab has no selected project', timeout, async t => {
   const reader = await startReader(t, 'pi');
   const { page, writer, requests } = await tabs(t, reader);
@@ -194,10 +228,13 @@ test('an old page retires its reads and cursors while the other tab has no selec
     const api = window.sessionAnalyzer;
     const outcomes = await Promise.allSettled([
       api.readAround({ cursor }), api.readAround(input), api.getEvent({ ...input, current: true }),
+      api.getEvent({ ...input, current: true, indexRevision: 0 }),
+      api.getEvent({ ...input, current: true, snapshotId: 'malformed' }),
     ]);
     return outcomes.map(({ reason }) => [reason?.status, reason?.code]);
   }, { cursor, input });
-  assert.deepEqual(errors, [[409, 'STALE_CURSOR'], [409, 'INDEX_REVISION_RETIRED'], [409, 'INDEX_UNAVAILABLE']]);
+  assert.deepEqual(errors, [[409, 'STALE_CURSOR'], [409, 'INDEX_REVISION_RETIRED'], [409, 'INDEX_UNAVAILABLE'],
+    [400, 'INVALID_INDEX_REVISION'], [400, 'INVALID_SNAPSHOT_ID']]);
   assert.equal(requests.slice(first).some(url => url.pathname.startsWith('/api/sessions')), false);
 });
 
@@ -887,26 +924,47 @@ test('old tabs reject image, Raw, cursor and direct calls after a same-port proc
   await page.locator('#detail .rawRefsView pre').filter({ hasText: 'SNAPSHOT_B' }).waitFor();
 });
 
-for (const mode of ['state', 'response']) {
+for (const mode of ['state', 'active job', 'refresh completion', 'response']) {
   test('a server without snapshot identity requires an upgrade at ' + mode, timeout, async t => {
     const reader = await startReader(t, 'codex');
     const { page, requests } = await tabs(t, reader);
-    if (mode === 'state') {
+    if (mode === 'state' || mode === 'active job') {
       await page.route('**/api/state*', async route => {
         const response = await route.fetch();
         const data = await response.json();
         delete data.snapshotId;
-        await route.fulfill({ response, json: data });
+        const { repoRoot, projectPath, projectPathPolicyId } = data;
+        const job = { id: 'pending', status: 'running', repoRoot, projectPath, projectPathPolicyId };
+        if (mode === 'active job') {
+          await route.fulfill({ response, status: 202, json: { ...data, projectSelected: false, job, currentState: data } });
+        } else await route.fulfill({ response, json: data });
       });
       await page.goto(reader.base);
+    } else if (mode === 'refresh completion') {
+      await inspect(page, reader.base);
+      await reader.write('B');
+      await page.route('**/api/project/status*', async route => {
+        const response = await route.fetch();
+        const data = await response.json();
+        if (data.state) delete data.state.snapshotId;
+        await route.fulfill({ response, json: data });
+      });
+      await page.locator('#projectRefreshBtn').click();
     } else {
       await inspect(page, reader.base);
       await page.route(rawRoute, route => route.fulfill({ json: { raw: 'UNVERIFIED_BODY' } }));
       await page.locator(rawButton).click();
     }
-    await page.locator('#stateLine').filter({ hasText: /upgrade/i }).waitFor();
-    assert.doesNotMatch(await page.locator('body').innerText(), /UNVERIFIED_BODY/);
-    if (mode === 'state') assert.equal(requests.some(url => url.pathname.startsWith('/api/sessions')), false);
-    else assert.equal(requests.filter(url => rawRoute.test(url.href)).length, 1);
+    await page.waitForFunction(() => /upgrade/i.test(document.querySelector('#stateLine').textContent
+      + document.querySelector('#projectRefreshStatus').textContent));
+    assert.match(await page.locator('#stateLine').innerText(), /upgrade/i);
+    assert.doesNotMatch(await page.locator('body').innerText(), /UNVERIFIED_BODY|SNAPSHOT_[AB]/);
+    assert.equal(await page.locator('#searchInput').isDisabled(), true);
+    assert.equal(await page.locator('#projectRefreshBtn').isDisabled(), true);
+    assert.equal(await page.locator('#projectRefreshBtn').getAttribute('aria-busy'), 'false');
+    if (mode === 'state' || mode === 'active job') {
+      assert.equal(requests.some(url => url.pathname.startsWith('/api/sessions') || url.pathname === '/api/project/status'), false);
+    } else if (mode === 'response') assert.equal(requests.filter(url => rawRoute.test(url.href)).length, 1);
+    else assert.equal(requests.some(url => url.searchParams.get('indexRevision') === '2'), false);
   });
 }

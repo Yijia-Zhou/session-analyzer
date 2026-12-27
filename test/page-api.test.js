@@ -3,10 +3,64 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createPageApi } = require('../src/browser/page-api');
-const { captureView, checkReadResponse } = require('../src/browser/read-view');
+const { captureView, checkReadResponse, viewScope } = require('../src/browser/read-view');
 
 const firstId = '11111111-1111-4111-8111-111111111111';
 const secondId = '22222222-2222-4222-8222-222222222222';
+
+test('only the active Qoder title database participates in view recovery', () => {
+  const state = (sourceKind, desktopDb) => ({ sourceKind, sourceConfigs: { qoder: { desktopDb } } });
+  assert.equal(viewScope(state('pi', 'first')), viewScope(state('pi', 'second')));
+  assert.notEqual(viewScope(state('qoder', 'first')), viewScope(state('qoder', 'second')));
+  assert.notEqual(viewScope(state('qoder', '')), viewScope(state('qoder', undefined)));
+});
+
+test('malformed page pins remain invalid even with no displayed view or selected project', async () => {
+  const target = { sessionId: 's', eventId: 'e' };
+  const unavailable = { projectSelected: false };
+  const page = createPageApi({
+    displayedView: () => null,
+    api: async path => {
+      assert.equal(path, '/api/state');
+      throw Object.assign(new Error('No project'), { status: 409, details: unavailable });
+    },
+  });
+  await assert.rejects(page.getEvent({ ...target, current: true }), { status: 409, code: 'INDEX_UNAVAILABLE' });
+  await assert.rejects(page.getEvent({ ...target, current: true, snapshotId: firstId }),
+    { status: 409, code: 'INDEX_REVISION_RETIRED' });
+  for (const current of [true, false]) {
+    const args = { ...target, current };
+    await assert.rejects(page.getEvent({ ...args, indexRevision: 0 }), { status: 400, code: 'INVALID_INDEX_REVISION' });
+    await assert.rejects(page.getEvent({ ...args, snapshotId: 'malformed' }), { status: 400, code: 'INVALID_SNAPSHOT_ID' });
+  }
+  await assert.rejects(page.readAround({ ...target, indexRevision: '' }), { status: 400, code: 'INVALID_INDEX_REVISION' });
+  await assert.rejects(page.showSearch({ q: 'sample', indexRevision: 1 }), { status: 409, code: 'INDEX_REVISION_RETIRED' });
+  await assert.rejects(page.showSearch({ q: 'sample', indexRevision: 0 }), { status: 400, code: 'INVALID_INDEX_REVISION' });
+  await assert.rejects(page.showSearch({ q: 'sample', snapshotId: 'malformed' }), { status: 400, code: 'INVALID_SNAPSHOT_ID' });
+});
+
+test('static page pins distinguish malformed inputs from other export versions and numeric revisions', async () => {
+  const version = 'a'.repeat(64);
+  const state = { projectSelected: true, staticExport: { dataVersion: version }, indexRevision: version };
+  const view = captureView(state);
+  const page = createPageApi({ displayedView: () => view, api: async path => {
+    const url = new URL(path, 'https://static.example.test');
+    if (url.pathname === '/api/state') return state;
+    assert.equal(url.searchParams.get('indexRevision'), version);
+    assert.equal(url.searchParams.has('snapshotId'), false);
+    return { id: 'e' };
+  } });
+  for (const current of [false, true]) {
+    const get = indexRevision => page.getEvent({ sessionId: 's', eventId: 'e', current, indexRevision });
+    assert.equal((await get(version)).id, 'e');
+    for (const revision of ['b'.repeat(64), 1]) {
+      await assert.rejects(get(revision), { status: 409, code: 'INDEX_REVISION_RETIRED' });
+    }
+    for (const revision of ['', 0, -1, null, 'not-a-version', Number.MAX_SAFE_INTEGER + 1]) {
+      await assert.rejects(get(revision), { status: 400, code: 'INVALID_INDEX_REVISION' });
+    }
+  }
+});
 
 test('a bare live response must confirm the captured snapshot and its revision', () => {
   const view = captureView({ indexRevision: 1, snapshotId: firstId });
@@ -365,6 +419,9 @@ test('a cursor invalidates when a restarted listener reuses the same numeric rev
   const result = await page.readAround({ sessionId: 'session', eventId: 'start', before: 0, after: 0 });
   state.snapshotId = secondId;
   await assert.rejects(page.readAround({ cursor: result.afterCursor }), { status: 409, code: 'STALE_CURSOR' });
+  await assert.rejects(page.readAround({ cursor: result.afterCursor, snapshotId: firstId }), { status: 409, code: 'STALE_CURSOR' });
+  await assert.rejects(page.readAround({ cursor: result.afterCursor, indexRevision: 0 }),
+    { status: 400, code: 'INVALID_INDEX_REVISION' });
   state.snapshotId = firstId;
   state.generatedAt = 'second index';
   await assert.rejects(page.readAround({ cursor: result.afterCursor }), { code: 'STALE_CURSOR' });

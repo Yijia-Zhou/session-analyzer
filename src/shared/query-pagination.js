@@ -20,6 +20,10 @@ function queryPagination(values = {}, defaultLimit = 150, maximumLimit = 500) {
   };
 }
 
+function isStaticDataVersion(value) {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+}
+
 function isSnapshotId(value) {
   return typeof value === 'string'
     && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
@@ -47,4 +51,4 @@ function requireQueryRevision(params, lease, { required = false, requireSnapshot
   }
 }
 
-module.exports = { isSnapshotId, paginationInteger, queryPagination, requireQueryRevision };
+module.exports = { isSnapshotId, isStaticDataVersion, paginationInteger, queryPagination, requireQueryRevision };

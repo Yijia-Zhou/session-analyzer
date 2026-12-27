@@ -30,6 +30,27 @@ test('only a canonical preview path carries the original Detail parameters and t
   assert.doesNotMatch(renderSection(model), /indexRevision/);
 });
 
+test('contract-valid Code Mode request and result previews use their containing live Detail pin', () => {
+  const { validateLogicalDetailSection } = require('../src/shared/logical-detail-contract');
+  const preview = purpose => ({ type: 'image_preview', purpose, images: [{ previewId: purpose,
+    src: '/api/sessions/s/events/e/image-previews/' + purpose, mimeType: 'image/png',
+    estimatedBytes: 69, detail: '', alt: purpose }] });
+  const composite = { type: 'code_mode_tool_projection', purpose: 'content', toolName: 'sample',
+    requestEvidence: 'declared_source', resultAssociation: 'exact', resultObserved: true,
+    requestSections: [preview('request')], resultSections: [preview('result')] };
+  validateLogicalDetailSection(composite);
+  const model = structuredClone(composite);
+  const snapshotId = '11111111-1111-4111-8111-111111111111';
+  const detail = { inspectorSections: [composite], timelineSections: [structuredClone(composite)] };
+  bindImagePreviews(detail, { indexRevision: 1, snapshotId });
+  for (const [section] of [detail.inspectorSections, detail.timelineSections]) {
+    assert.deepEqual(section, model);
+    assert.deepEqual([...renderSection(section).matchAll(/<img src="([^"]+)"/g)].map(match => match[1]),
+      ['request', 'result'].map(id => '/api/sessions/s/events/e/image-previews/live/' + id
+        + '?indexRevision=1&amp;snapshotId=' + snapshotId));
+  }
+});
+
 test('attempt lists escape recorded names, arguments and result sources in folded and expanded cards', () => {
   const name = '<fixture>';
   const summary = renderAttemptSummary({ names: [{ name, count: 1 }], count: 1, partial: false });

@@ -1,6 +1,6 @@
 'use strict';
 
-const { isSnapshotId } = require('../shared/query-pagination');
+const { isSnapshotId, isStaticDataVersion } = require('../shared/query-pagination');
 
 // Only reads of installed data have an originating view. State discovery,
 // project jobs and durable links must remain usable without a transient pin.
@@ -10,6 +10,7 @@ function isViewRead(pathname) {
 
 function viewScope(state) {
   return JSON.stringify([state.sourceKind, state.sourceHome, state.sourceRoot,
+    state.sourceKind === 'qoder' ? state.sourceConfigs?.qoder?.desktopDb : undefined,
     state.projectPath?.key ?? state.repoRoot, state.projectPathPolicyId, Boolean(state.historyViewer?.fixedScope)]);
 }
 
@@ -41,15 +42,19 @@ function retiredView() {
   });
 }
 
-function assertViewOptions(options, view) {
-  const { indexRevision, snapshotId } = options;
-  if (indexRevision !== undefined && !view.static && (!Number.isSafeInteger(indexRevision) || indexRevision < 1)) {
+function assertPinSyntax({ indexRevision, snapshotId }, frozen = false) {
+  if (indexRevision !== undefined && !(frozen && isStaticDataVersion(indexRevision))
+      && (!Number.isSafeInteger(indexRevision) || indexRevision < 1)) {
     throw Object.assign(new Error('Invalid indexRevision'), { status: 400, code: 'INVALID_INDEX_REVISION' });
   }
   if (snapshotId !== undefined && !isSnapshotId(snapshotId)) {
     throw Object.assign(new Error('Invalid snapshotId'), { status: 400, code: 'INVALID_SNAPSHOT_ID' });
   }
-  if ((indexRevision !== undefined && indexRevision !== view.indexRevision)
+}
+
+function assertViewOptions({ indexRevision, snapshotId }, view) {
+  assertPinSyntax({ indexRevision, snapshotId }, view?.static);
+  if (!view || (indexRevision !== undefined && indexRevision !== view.indexRevision)
       || (snapshotId !== undefined && snapshotId !== view.snapshotId)) throw retiredView();
 }
 
@@ -70,5 +75,6 @@ function checkReadResponse(response, body, view) {
 }
 
 module.exports = {
-  assertViewOptions, captureView, checkReadResponse, isViewRead, pinRead, retiredView, sameView, viewParameters, viewScope,
+  assertPinSyntax, assertViewOptions, captureView, checkReadResponse, isViewRead, pinRead, retiredView,
+  sameView, viewParameters, viewScope,
 };

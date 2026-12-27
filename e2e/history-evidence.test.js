@@ -182,6 +182,26 @@ for (const width of [1440, 390]) {
   });
 }
 
+test('fixed History keeps project controls disabled when the live identity is unavailable', async t => {
+  const { page, url, requests, hit } = await fixture(t, { prefixCount: 1 });
+  await page.route('**/api/state*', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    assert.equal(data.historyViewer.fixedScope, true);
+    assert.ok(data.snapshotId);
+    delete data.snapshotId;
+    await route.fulfill({ response, json: data });
+  }, { times: 1 });
+  await page.goto(`${url}/#evidenceRef=${encodeURIComponent(hit.ref)}`);
+  await page.locator('#stateLine').filter({ hasText: /upgrade/i }).waitFor();
+  assert.equal(await page.locator('#projectRefreshBtn').isDisabled(), true);
+  assert.equal(await page.locator('#projectSwitchControl').isDisabled(), true);
+  assert.deepEqual(requests.filter(path => path.startsWith('/api/')), ['/api/state']);
+  await page.reload();
+  await selected(page, hit.eventId);
+  assert.equal(await page.locator('#projectSwitchControl').isDisabled(), true);
+});
+
 test('history reference cold landing is bounded, expanded, repeatable, and continues to the exact late event', async (t) => {
   const { page, url, requests, hit, context } = await fixture(t, { withContext: true });
   await page.goto(`${url}/#evidenceRef=${encodeURIComponent(hit.ref)}`, { waitUntil: 'domcontentloaded' });
