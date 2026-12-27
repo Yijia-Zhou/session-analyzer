@@ -283,6 +283,7 @@ test('source-specific builders remain isolated from the other transcript source'
     'src/claude-source.js',
     'src/claude-logical.js',
     'src/claude-detail.js',
+    'src/claude-images.js',
   ]) {
     assert.doesNotMatch(readText(relativePath), /\bcodex\b/i, relativePath);
   }

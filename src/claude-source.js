@@ -7,6 +7,7 @@ const { jsonExceedsDepth, projectSearchJson } = require('./search-json');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { sameRecordedPath } = require('./shared/fs-path');
 const { DATA_URL_MARKER, redactEmbeddedDataUrls, sanitizeLogicalDetailValue } = require('./shared/logical-detail-sanitizer');
+const { claudeEmbeddedImages, externalizeResultImage } = require('./claude-images');
 
 const CLAUDE_SOURCE_KIND = 'claude-code';
 const JSONL_LINE_LOCATOR_TYPE = 'jsonl_line';
@@ -348,6 +349,8 @@ function recordedExitCode(value) {
 }
 
 function toolResultStatus(record, block, ownsRecordResultMetadata) {
+  // The session ended before the call returned; the client recorded no outcome.
+  if (ownsRecordResultMetadata && record?.toolDenialKind === 'interrupted') return 'incomplete';
   if (ownsRecordResultMetadata && record?.toolDenialKind) return 'declined';
   if (block?.is_error === true) return 'failed';
   if (ownsRecordResultMetadata && record?.toolUseResult?.interrupted === true) return 'failed';
@@ -471,6 +474,21 @@ function deepSearchEvidence(record, blocks) {
   };
 }
 
+// The desktop app marks prompts it submits on its own, such as resuming after
+// a usage limit. SDK-submitted prompts remain the caller's own messages.
+function isHostGeneratedPrompt(raw) {
+  const turnOrigin = raw.parsed?.turnOrigin;
+  return (turnOrigin?.kind ?? turnOrigin) === 'host_synthetic' && raw.originKind !== 'human';
+}
+
+// A forked transcript keeps the parent's ID on copied rows as session_id. Some
+// clients write only that field on their own rows, so a session is not its own
+// origin whichever field names it.
+function copiedFromSession(raw) {
+  const { session_id: origin, sessionId } = raw.parsed || {};
+  return origin && origin !== sessionId && origin !== raw.sourceSessionId ? String(origin) : '';
+}
+
 function makeClaudeRawEvent(record, lineNumber, relFile, analyzerSessionId, sourceSessionId, options = {}) {
   const parseError = String(options.parseError || '');
   const rawText = parseError ? String(options.rawText || '').slice(0, TEXT_LIMIT) : '';
@@ -478,7 +496,9 @@ function makeClaudeRawEvent(record, lineNumber, relFile, analyzerSessionId, sour
   const notificationEvidence = parseError ? null : exactNotificationEvidence(record);
   const originalBlocks = normalizedContentBlocks(record);
   const deepSearch = parseError ? null : deepSearchEvidence(record, originalBlocks);
+  const embeddedImages = parseError ? [] : claudeEmbeddedImages(record, { file: relFile, line: lineNumber });
   const parsed = parseError ? null : sanitizeLogicalDetailValue(record, { maxDepth: DISPLAY_DEPTH });
+  externalizeResultImage(parsed);
   const searchRecord = deepSearch ? record : parsed;
   record = parsed;
   const hasPlainRecord = isPlainObject(record);
@@ -605,6 +625,7 @@ function makeClaudeRawEvent(record, lineNumber, relFile, analyzerSessionId, sour
       : null,
     touchedFiles,
     contentBlocks: blocks,
+    ...(embeddedImages.length ? { embeddedImages } : {}),
     toolCalls,
     toolResults,
     toolUseResult: record.toolUseResult,
@@ -654,7 +675,9 @@ module.exports = {
   claudeBashEditDiff,
   claudeSourceLocator,
   collectText,
+  copiedFromSession,
   deltaNamesFile,
+  isHostGeneratedPrompt,
   isPlainObject,
   makeClaudeRawEvent,
   normalizedContentBlocks,

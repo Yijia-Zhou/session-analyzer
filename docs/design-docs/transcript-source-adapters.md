@@ -266,7 +266,7 @@ Inherited Session Context never turns a parent Raw Record into a child Raw Refer
 
 When a source line is malformed JSON, the indexed Raw Record keeps `parsed: null` plus its bounded exact source text. Raw-reference drill-down explicitly renders that source text rather than serializing the null parse result, so parse failure never hides the evidence being inspected. / 当来源行是 malformed JSON 时，索引原始记录会保留 `parsed: null` 与有界的精确来源文本。原始引用下钻会显式渲染该来源文本，而不是序列化空解析结果，因此解析失败不会隐藏正在检查的证据。
 
-A legal JSON `null` line remains distinguishable from malformed JSON in structured detail. Indexed Claude projections hold sanitized clones rather than long-lived embedded payload bytes: data URLs and native `{ type: "base64", data }` image/document sources are replaced by traceability markers before Raw previews, search text, Logical Events, or ordinary detail are built. Exact payloads remain available only through the indexed Raw route, which validates the locator and re-reads the source JSONL line. / 合法 JSON `null` 行在结构化详情中继续与 malformed JSON 区分。索引中的 Claude 投影保存脱敏克隆，而不会长期持有内嵌 payload 字节：data URL 与原生 `{ type: "base64", data }` 图片／文档来源会在构造 Raw preview、搜索文本、逻辑事件或普通详情前替换为可追溯 marker。精确 payload 只通过已索引 Raw route 提供；该 route 会验证 locator 并重新读取来源 JSONL 行。
+A legal JSON `null` line remains distinguishable from malformed JSON in structured detail. Indexed Claude projections hold sanitized clones rather than long-lived embedded payload bytes: data URLs and native `{ type: "base64", data }` image/document sources are replaced by traceability markers before Raw previews, search text, Logical Events, or ordinary detail are built. Exact payloads remain available only through the indexed Raw route and the image previews built on it; both validate the locator and re-read the source JSONL line. A Raw Record keeps compact descriptors, including a payload digest, for the inline images of its user content blocks. The Inspector previews at most eight distinct images on the event that owns the block, and a row that no longer rebuilds to the indexed Raw Record makes the preview stale. URLs, file references, `toolUseResult` copies and request mirrors are never previewed. / 合法 JSON `null` 行在结构化详情中继续与 malformed JSON 区分。索引中的 Claude 投影保存脱敏克隆，而不会长期持有内嵌 payload 字节：data URL 与原生 `{ type: "base64", data }` 图片／文档来源会在构造 Raw preview、搜索文本、逻辑事件或普通详情前替换为可追溯 marker。精确 payload 只通过已索引 Raw route 及基于它的图片预览提供；两者都会验证 locator 并重新读取来源 JSONL 行。原始记录为 user 内容 block 中的内嵌图片保留含 payload 摘要的紧凑描述符。Inspector 在拥有该 block 的事件上预览至多八张不同图片；来源行无法重建为已索引的原始记录时，预览视为过期。URL、文件引用、`toolUseResult` 副本与请求镜像不预览。
 
 Claude Raw reads require both lexical and real-path containment under the selected Claude source root. Source-record paths are never resolved from an arbitrary client-provided absolute path. / Claude 原始记录读取同时要求词法路径与 real path 都位于所选 Claude 来源根目录内。绝不会根据客户端任意提供的绝对路径解析来源记录。
 
@@ -288,10 +288,10 @@ Main Timeline mapping: / 主时间线映射：
 
 | Claude evidence | Canonical Logical Event |
 |---|---|
-| real human user text | `user_message` |
+| real human user text, exclusive queued human prompt | `user_message` |
 | assistant `text` | `assistant_message` |
 | assistant `thinking` | `reasoning` |
-| API error message | `error` |
+| API error message, retried `system:api_error` with text | `error` |
 | `Bash`, `PowerShell` | `command` |
 | `Read` | `read` |
 | `Write`, `Edit`, `MultiEdit`, `NotebookEdit` | `patch` |
@@ -300,18 +300,23 @@ Main Timeline mapping: / 主时间线映射：
 | proven MCP name | `mcp_call` |
 | approved `ExitPlanMode` with an exactly echoed non-empty plan | `proposed_plan` (Plan Artifact) |
 | `TaskCreate`, `TaskUpdate` | `other_tool_call` classified as Plan Update |
+| `mcp__ccd_turn__update_plan` | `mcp_call` classified as Plan Update |
 | `AskUserQuestion` | `other_tool_call` with a shared `user_input` section / 使用共享 `user_input` section 的 `other_tool_call` |
 | novel non-empty `task_reminder` state | `plan_update` (Plan Update) |
 | unknown tools | `other_tool_call` |
-| compact boundary plus summary/reference | `compaction` |
+| compact boundary plus summary and its first uninterrupted run of file references, all on the same side of a fork point | `compaction` |
 | informational warning/error | `warning` / `error` |
 | shutdown-interrupted user turn | user message plus `abort` |
+| shutdown-interrupted host-generated prompt | Protocol record plus `abort` |
 
 Meta user messages, synthetic acknowledgements, tool-result user envelopes, exact `<command-…>` and `<local-command-…>` user envelopes, queue records, title/mode/permission records, `last-prompt`, ordinary system metadata, and unmatched attachments remain Protocol or Raw. Local-command request/output wrappers are runtime evidence rather than human messages, so they do not affect Main search, message metrics, fallback titles, or inherited Main previews. Compact summaries are not user messages. A thinking signature remains Raw-only and is excluded from display/search text. Unknown or future Assistant content blocks receive block-level Protocol fallbacks even when modeled sibling blocks from the same Raw Record produce Main events; an Assistant row with no modeled projection receives a record-level Protocol fallback. The sole exception is a row whose only content blocks are whitespace-only Assistant text: it intentionally produces no Logical Event. / Meta user message、synthetic acknowledgement、tool-result user envelope、精确的 `<command-…>` 与 `<local-command-…>` user envelope、queue 记录、标题/模式/权限记录、`last-prompt`、普通 system metadata 与未匹配 attachment 保持在 Protocol 或 Raw。Local-command request／output wrapper 属于运行时证据而非人类消息，因此不会影响 Main 搜索、消息指标、fallback title 或继承的 Main 预览。Compact summary 不是用户消息。Thinking signature 只保留在 Raw，不进入展示或搜索文本。未知或未来的 Assistant content block 会获得 block 级 Protocol fallback，即使同一原始记录中的已建模 sibling block 已生成 Main event；若整条 Assistant 记录没有任何已建模投影，则生成记录级 Protocol fallback。唯一例外是内容 block 全部属于仅含空白的 Assistant text 行：它有意不生成逻辑事件。
+
+Prompts submitted by the host (`turnOrigin: host_synthetic` without human origin) stay in Protocol. A `queued_command` attachment becomes a user message only when it has a string prompt, `commandMode: "prompt"`, `origin.kind: "human"`, `humanTurn: true`, and a `source_uuid` that no other `queued_command` row uses and that names no other row; meta, sidechain, peer, notification and command-envelope prompts stay in Protocol. A `last-prompt` row whose exact text repeats, whole or shortened with an ellipsis, an earlier host prompt of the same session does not title the session, and neither does one that holds only an ellipsis. Every Claude title uses the shared data URL redaction, also recognizes headers with spaces or quoted parameters, and ends at the first marker, so text after it is not shown. / 宿主提交的提示（`turnOrigin: host_synthetic` 且无 human origin）留在 Protocol。`queued_command` attachment 只有在 prompt 为字符串、`commandMode: "prompt"`、`origin.kind: "human"`、`humanTurn: true`，且 `source_uuid` 未被其他 `queued_command` 行使用、也不指向任何其他行时才成为用户消息；meta、sidechain、peer、通知与命令 envelope 的 prompt 留在 Protocol。`last-prompt` 行的原文若与同一会话中更早的宿主提示完全相同，或为其以省略号截短的开头，则不作为会话标题；仅含省略号的行同样不作为标题。所有 Claude 标题都使用共用的 data URL 脱敏，并额外识别含空格或带引号参数的数据头，在首个标记处截止，其后的文字不显示。
 
 Tool operations correlate within one Analyzer Session by exact `tool_use.id == tool_result.tool_use_id` in conversation records. Request mirrors such as `api-request-blob` remain searchable in Protocol and accessible in Raw. / 工具操作在同一分析器会话的会话记录中按精确的 `tool_use.id == tool_result.tool_use_id` 关联。`api-request-blob` 等请求镜像可在 Protocol 中检索，并可在 Raw 中查看。
 
 ```text
+client-interrupted call (outcome not recorded) -> incomplete
 tool denial -> declined
 explicit tool error or non-zero exit -> failed
 paired result without contrary evidence -> success

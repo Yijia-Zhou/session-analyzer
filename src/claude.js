@@ -22,7 +22,9 @@ const {
   CLAUDE_SOURCE_KIND,
   claudeBashEditDiff,
   claudeRawRef,
+  copiedFromSession,
   deltaNamesFile,
+  isHostGeneratedPrompt,
   isPlainObject,
   makeClaudeRawEvent,
   recordedDuration,
@@ -33,6 +35,7 @@ const {
   truncate,
 } = require('./claude-source');
 const { createClaudeLogicalBuilder } = require('./claude-logical');
+const { DATA_URL_MARKER, redactEmbeddedDataUrls } = require('./shared/logical-detail-sanitizer');
 const {
   compactClaudeForkRelationshipFacts,
   inferClaudeForkRelationships,
@@ -67,6 +70,7 @@ const CLAUDE_ID_COMPONENT_SAFE = /^[A-Za-z0-9\-._!~*'()]$/u;
 // and persisting these implementation details would make the public index shape
 // depend on an optimisation.
 const claudeReuseEvidenceBySession = new WeakMap();
+const unusableLastPromptRows = new WeakSet();
 const claudeStrictReuseEvidenceByIndex = new WeakMap();
 const CLAUDE_MATERIALIZATION_SCHEMA_VERSION = 1;
 const claudeSearch = createSessionQuery();
@@ -826,6 +830,7 @@ function makeSession(candidate, context) {
     _aiTitle: '',
     _agentName: '',
     _lastPrompt: '',
+    _hostPrompts: [],
     _foreignSessionIds: new Set(candidate.foreignSessionIds || []),
     _rawUuidSet: new Set(),
     _subagentDescription: context.description || '',
@@ -845,7 +850,19 @@ function updateSessionMetadata(session, record, raw, repoRoot, projectPathContex
   if (record.type === 'custom-title' && record.customTitle) session._customTitle = String(record.customTitle);
   if (record.type === 'ai-title' && record.aiTitle) session._aiTitle = String(record.aiTitle);
   if (record.type === 'agent-name' && record.agentName) session._agentName = String(record.agentName);
-  if (record.type === 'last-prompt' && record.lastPrompt) session._lastPrompt = String(record.lastPrompt);
+  if (record.type === 'last-prompt') {
+    const text = onOneLine(record.lastPrompt);
+    if (isUsableLastPrompt(session, raw, text)) session._lastPrompt = text;
+    else unusableLastPromptRows.add(raw);
+  } else if (record.type === 'user' && isHostGeneratedPrompt(raw)) {
+    const content = record.message?.content;
+    session._hostPrompts.push({
+      origin: copiedFromSession(raw),
+      text: onOneLine(Array.isArray(content)
+        ? content.map((block) => (block?.type === 'text' && typeof block.text === 'string' ? block.text : '')).join('\n')
+        : content),
+    });
+  }
   if (record.session_id && String(record.session_id) !== String(record.sessionId || session.sourceSessionId)) {
     session._foreignSessionIds.add(String(record.session_id));
   }
@@ -854,21 +871,61 @@ function updateSessionMetadata(session, record, raw, repoRoot, projectPathContex
   if (raw.timestamp && (!session.updatedAt || raw.timestamp > session.updatedAt)) session.updatedAt = raw.timestamp;
 }
 
+// Headers of embedded data that the shared redaction does not recognize: base64
+// after any parameters, and a media type or parameters containing spaces. After
+// "data: " a comma followed by a space is prose, as in "data: a/b, then c".
+const MEDIA_TYPE = '[\\w!#$&^.+-]+/[\\w!#$&^.+-]+';
+const PARAMETERS = '(?:"(?:\\\\.|[^"\\\\])*"|[^,"])*';
+const TITLE_DATA_HEADER = new RegExp([
+  `data:${PARAMETERS}; ?base64 ?,`,
+  `(?<![a-z0-9])data:(?:${MEDIA_TYPE})?(?: ?;[^,]*)? ?,`,
+  `(?<![a-z0-9])data: (?:${MEDIA_TYPE})?(?: ?;${PARAMETERS})? ?,(?=\\S)`,
+].join('|'), 'i');
+const TITLE_SCAN_LIMIT = 1000;
+
+// A title ends where embedded data starts: redaction can leave part of a payload
+// after its marker. The session list applies the same shared redaction.
+function endAtEmbeddedData(line) {
+  const text = redactEmbeddedDataUrls(line.slice(0, TITLE_SCAN_LIMIT).replace(TITLE_DATA_HEADER, DATA_URL_MARKER));
+  const end = text.indexOf(DATA_URL_MARKER);
+  return end < 0 ? line : text.slice(0, end + DATA_URL_MARKER.length);
+}
+
 function cleanTitle(text) {
   const source = String(text || '').trim();
   if (!source) return '';
   for (const line of source.split(/\r?\n/)) {
-    const cleaned = line
+    const marked = line
       .trim()
       .replace(/^>\s*/, '')
       .replace(/^#{1,6}\s*/, '')
       .replace(/^[-*+]\s+/, '')
+      .replace(/\s+/g, ' ');
+    // Marks can bound a header or sit inside one, so look before and after
+    // removing them.
+    const cleaned = endAtEmbeddedData(endAtEmbeddedData(marked)
       .replace(/[*_`~]+/g, '')
       .replace(/\s+/g, ' ')
-      .trim();
+      .trim());
     if (cleaned) return truncate(cleaned, 120);
   }
   return '';
+}
+
+function onOneLine(text) {
+  return typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : '';
+}
+
+// A last-prompt row repeats the latest prompt on one line, shortened with an
+// ellipsis when long, and does not say who submitted it. Raw Records omit
+// embedded data, so compare while the exact text is still available. Only an
+// earlier prompt can be repeated, and one copied from a fork parent says nothing
+// about the child's own last prompt. A row without text names no prompt.
+function isUsableLastPrompt(session, raw, text) {
+  const start = text.replace(/(?:…|\.\.\.)$/u, '').trimEnd();
+  const origin = copiedFromSession(raw);
+  return Boolean(start) && !session._hostPrompts.some((prompt) => prompt.origin === origin
+    && (prompt.text === text || (start !== text && prompt.text.startsWith(start))));
 }
 
 function inferTitle(session) {
@@ -1017,7 +1074,9 @@ const logicalBuilder = createClaudeLogicalBuilder({
   blockText: require('./claude-source').blockText,
   blockSearchText: require('./claude-source').blockSearchText,
   claudeBashEditDiff,
+  copiedFromSession,
   deltaNamesFile,
+  isHostGeneratedPrompt,
   rawRef: claudeRawRef,
   recordedDuration,
   sameRecordedCommand,
@@ -1113,6 +1172,7 @@ async function parseClaudeSession(candidate, context) {
   }
   return observeMaterializationPhase('adapter_source_canonical_construction', () => {
     session.logicalEvents = logicalBuilder.buildLogicalEvents(session.rawEvents);
+    delete session._hostPrompts;
     return finalizeSession(session);
   });
 }
@@ -2016,8 +2076,8 @@ function applyClaudeMaterializedForkOwnership(session, errorFactory) {
     }
     if (record.type === 'ai-title' && record.aiTitle) session._aiTitle = String(record.aiTitle);
     if (record.type === 'agent-name' && record.agentName) session._agentName = String(record.agentName);
-    if (record.type === 'last-prompt' && record.lastPrompt) {
-      session._lastPrompt = String(record.lastPrompt);
+    if (record.type === 'last-prompt' && !unusableLastPromptRows.has(raw)) {
+      session._lastPrompt = onOneLine(record.lastPrompt);
     }
   }
   const finalized = finalizeSession(session);

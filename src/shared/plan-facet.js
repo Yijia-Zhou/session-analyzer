@@ -32,6 +32,9 @@
     if (kind === 'other_tool_call' && subtype === toolName && ['TaskCreate', 'TaskUpdate'].includes(toolName)) {
       return PLAN_UPDATE_FACET;
     }
+    if (kind === 'mcp_call' && subtype === toolName && toolName === 'mcp__ccd_turn__update_plan') {
+      return PLAN_UPDATE_FACET;
+    }
     if (kind === 'plan_update' && ['plan_update', 'plan_delta'].includes(subtype) && !toolName) {
       return PLAN_UPDATE_FACET;
     }
