@@ -13,6 +13,8 @@ git -C session-analyzer rev-parse HEAD
 
 For historical 0.2.1 reproduction, choose `--branch v0.2.1` and follow [that immutable tag's guide](https://github.com/Yijia-Zhou/session-analyzer/blob/v0.2.1/docs/development.md). That tag has no `dev` script: after its setup, use `npm run build` followed by `npm start`. / 复现历史 0.2.1 时选择 v0.2.1 分支参数，并遵循[该不可变 tag 的指南](https://github.com/Yijia-Zhou/session-analyzer/blob/v0.2.1/docs/development.md)。该 tag 没有 dev 脚本：完成其配置后先构建，再运行 npm start。
 
+If Windows PowerShell blocks `npm.ps1`, invoke `npm.cmd` for the npm commands below, including setup and `npm.cmd --version`. Leave the execution policy unchanged. / 若 Windows PowerShell 拦截 `npm.ps1`，下列 npm 命令（包括环境配置与 `npm.cmd --version`）请改用 `npm.cmd`。保留现有执行策略。
+
 Before any repository-local `npm install`, `npm ci`, or `npm run`, select supported Node.js and bootstrap the exact npm CLI globally **from a directory outside this checkout**. This first npm command updates the toolchain without installing project dependencies: / 执行仓库内任何 `npm install`、`npm ci` 或 `npm run` 前，先选择受支持 Node.js，并**从 checkout 之外的目录**全局 bootstrap 精确版本 npm。第一条 npm 命令只更新工具链，不安装项目依赖：
 
 ```sh
@@ -44,7 +46,7 @@ npm run dev -- --repo /path/to/project
 
 ```powershell
 git rev-parse HEAD
-npm run dev -- --repo 'C:\projects\target project' --source codex --codex-home 'C:\transcript roots\codex' --port 17891
+npm.cmd run dev -- --repo 'C:\projects\target project' --source codex --codex-home 'C:\transcript roots\codex' --port 17891
 ```
 
 Direct `node server.js` and `npm start` serve existing assets. Run `npm run build` successfully first, including after switching branches. For the installed CLI, follow the [version-specific startup guide](usage/agent-quickstart.md). / 直接运行 `node server.js` 和 `npm start` 使用已有资产，须先成功执行 `npm run build`，切换分支后也一样。已安装的 CLI 请按[对应版本的启动指南](usage/agent-quickstart.md)操作。

@@ -24,10 +24,12 @@ npx session-analyzer@0.2.1 --repo /path/to/target-project
 
 For this checkout's features, complete the [source setup](../development.md) and run the [build and start command](../development.md#source-startup) from that checkout. Replace the example paths with the user's target project and DeepSeek sessions persistence root: / 要使用此 checkout 的功能，先完成[源码配置](../development.md)，再从该 checkout 执行[构建和启动命令](../development.md#source-startup)。将示例路径替换为用户目标项目及 DeepSeek sessions 持久化根：
 
+The Windows PowerShell example uses `npm.cmd` so it works when PowerShell blocks `npm.ps1`. Use the same entry point during source setup and keep the current execution policy. / 下方 Windows PowerShell 示例使用 `npm.cmd`，适用于 PowerShell 拦截 `npm.ps1` 的环境。源码配置时也使用此入口，保留现有执行策略。
+
 ```powershell
 git rev-parse HEAD
 node --version
-npm run dev -- --source deepseek-harness --repo 'C:\projects\target-project' --dsh-home 'C:\transcripts\sessions'
+npm.cmd run dev -- --source deepseek-harness --repo 'C:\projects\target-project' --dsh-home 'C:\transcripts\sessions'
 ```
 
 For Codex or Claude Code, use `--source codex` or `--source claude-code` and the corresponding root flag only if needed. Without `--repo`, open the printed URL (default `http://127.0.0.1:17890/`) and select the source and project in the chooser; source roots can also be edited there. Keep a foreground terminal open, or use your environment's persistent background-process facility. / Codex 或 Claude Code 使用 `--source codex` 或 `--source claude-code`，仅在需要时指定对应根参数。未传 `--repo` 时打开打印的 URL（默认 `http://127.0.0.1:17890/`），在选择器中选择来源与项目；也可在那里修改来源根。保持前台终端运行，或使用环境支持的持久后台进程方式。
