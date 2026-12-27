@@ -58,6 +58,11 @@ const admitted = [
     category: PLAN_EVENT_CATEGORY.UPDATE,
   },
   {
+    name: 'Claude desktop plan update',
+    event: { kind: 'mcp_call', subtype: 'mcp__ccd_turn__update_plan', toolName: 'mcp__ccd_turn__update_plan' },
+    category: PLAN_EVENT_CATEGORY.UPDATE,
+  },
+  {
     name: 'protocol plan_update',
     event: { kind: 'plan_update', subtype: 'plan_update', toolName: '' },
     category: PLAN_EVENT_CATEGORY.UPDATE,
@@ -104,6 +109,9 @@ test('Plan facet rejects incomplete, label-only, conflicting, and presentation-o
     { kind: 'other_tool_call', subtype: 'plan_delta', toolName: 'update_plan' },
     { kind: 'other_tool_call', subtype: 'TaskCreate', toolName: 'TaskUpdate' },
     { kind: 'other_tool_call', subtype: 'TaskUpdate', toolName: '' },
+    { kind: 'other_tool_call', subtype: 'mcp__ccd_turn__update_plan', toolName: 'mcp__ccd_turn__update_plan' },
+    { kind: 'mcp_call', subtype: 'mcp_call', toolName: 'mcp__ccd_turn__update_plan' },
+    { kind: 'mcp_call', subtype: 'mcp__ccd_turn__wrap_up', toolName: 'mcp__ccd_turn__wrap_up' },
     { kind: 'plan_update' },
     { kind: 'plan_update', subtype: 'plan_update', toolName: 'update_plan' },
     { kind: 'plan_update', subtype: 'future_plan_shape', toolName: '' },

@@ -349,6 +349,7 @@ test('Scripted operation folding condition matches only unprojected Code Mode ca
   assert.equal(folding.conditionMatches('codeModeScriptOperation', projectedOperation), false);
   assert.equal(folding.conditionMatches('updatePlanCall', scriptOperation), false);
   assert.equal(folding.conditionMatches('userInputRequest', scriptOperation), false);
+  assert.equal(folding.conditionMatches('userInputRequest', { toolName: 'AskUserQuestion' }), true);
   assert.equal(folding.conditionMatches('codeModeScriptOperation', {
     kind: 'other_tool_call',
     subtype: 'update_plan',

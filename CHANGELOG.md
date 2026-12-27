@@ -20,6 +20,8 @@
 
 - Show Claude PowerShell calls as commands and recover reported shell exit codes from corroborated error results. Use conversation records for tool pairing so request mirrors cannot hide a recorded result.
 
+- Preview inline images recorded in Claude Code history. Show prompts queued while Claude is working as user messages, prompts submitted by the desktop app itself in Protocol, desktop plan updates as Plan Updates, and retried API connection failures as stream errors. Show recorded thinking time and the exit code of failed background commands, keep every file reference of a compaction, and include `AskUserQuestion` in the user-input folding condition for every source. Show calls that the client interrupted as incomplete instead of declined, and count file edits they recorded. Recognize a fork whose copied history ends inside a compaction. Keep embedded data out of session titles. Search again to refresh stale references to affected sessions.
+
 - Default history responses to `compact` JSON with context-bound short handles and keep explicit `full` available. Export durable `evidenceRef` values from compact reads and align the packaged English Skill with the recommended workflow.
 
 - Keep ordinary history reads in `content` mode and offer `--mode auto` as an opt-in. Add ordinary CLI flags for existing around-hit reads and support UTF-8 JSON input from a file or piped stdin with `--input-file`.
@@ -61,6 +63,8 @@
 - 展示 Claude Code 提问的选项和已记录回答，保留结果中的附加内容，标明已停止的后台命令，留空未记录的工具耗时，清理多 block 结果中的类型标记，并在记录的目录能够确认同一文件时合并重复路径。
 
 - 将 Claude PowerShell 调用显示为命令，根据相互印证的错误结果显示已报告的退出码。工具配对使用会话记录，保留可能被请求镜像掩盖的已记录结果。
+
+- 预览 Claude Code 历史中记录的内嵌图片。Claude 工作期间排队的提示显示为用户消息，桌面应用自行提交的提示留在 Protocol，桌面计划更新归为计划更新，重试的 API 连接失败显示为流错误。显示已记录的思考时长与失败后台命令的退出码，一次压缩保留其全部文件引用，并让所有来源的 `AskUserQuestion` 命中用户输入折叠条件。被客户端中断的调用显示为未完成，不再显示为已拒绝，其已记录的文件修改计入统计。复制的历史止于一次压缩中间时，仍能识别分叉。会话标题不再露出内嵌数据。受影响会话的旧引用失效时，请重新搜索。
 
 - 历史检索默认返回 `compact` JSON 和绑定上下文的短句柄，保留显式 `full`。compact 读取导出持久 `evidenceRef`，随包英文 Skill 与推荐调用流程同步。
 

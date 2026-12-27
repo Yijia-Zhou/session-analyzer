@@ -1,5 +1,7 @@
 'use strict';
 
+const DESKTOP_PLAN_TOOL = 'mcp__ccd_turn__update_plan';
+
 function createClaudeLogicalBuilder(deps) {
   const {
     CANONICAL_SCHEMA_VERSION,
@@ -7,7 +9,9 @@ function createClaudeLogicalBuilder(deps) {
     blockText,
     blockSearchText,
     claudeBashEditDiff,
+    copiedFromSession,
     deltaNamesFile,
+    isHostGeneratedPrompt,
     rawRef,
     recordedDuration,
     sameRecordedCommand,
@@ -127,6 +131,7 @@ function createClaudeLogicalBuilder(deps) {
     if (!match) return 'incomplete';
     const { raw: result, result: resultBlock } = match;
     const ownsResultMetadata = hasUniqueStructuredResultOwner(match);
+    if (resultBlock.status === 'incomplete') return 'incomplete';
     if ((ownsResultMetadata && result.toolDenialKind) || resultBlock.status === 'declined') return 'declined';
     if (resultBlock.isError || resultBlock.status === 'failed') return 'failed';
     if (ownsResultMetadata && result.exitCode != null && result.exitCode !== 0) return 'failed';
@@ -166,7 +171,7 @@ function createClaudeLogicalBuilder(deps) {
   }
 
   function isTaskPlanTool(name) {
-    return ['TaskCreate', 'TaskUpdate'].includes(String(name || ''));
+    return ['TaskCreate', 'TaskUpdate', DESKTOP_PLAN_TOOL].includes(String(name || ''));
   }
 
   function toolLabel(kind, name, status, lifecycle = null) {
@@ -199,6 +204,25 @@ function createClaudeLogicalBuilder(deps) {
     return 'Other tool call';
   }
 
+  // Report only what the request states. Deriving the resulting plan would
+  // require app-side rules that the transcript does not record.
+  function desktopPlanPreview(input) {
+    if (Array.isArray(input.items)) {
+      const items = input.items.filter((item) => item && typeof item.content === 'string');
+      const current = items.find((item) => item.status === 'in_progress')
+        || items.find((item) => item.status === 'pending') || items.at(-1);
+      if (!current) return '';
+      const completed = items.filter((item) => item.status === 'completed').length;
+      return `${completed}/${items.length} · ${current.content}`;
+    }
+    const steps = Array.isArray(input.done) ? input.done.filter(Number.isSafeInteger) : [];
+    return [
+      input.advance === true ? 'advance' : '',
+      steps.length ? `done ${steps.join(', ')}` : '',
+      Number.isSafeInteger(input.start) ? `start ${input.start}` : '',
+    ].filter(Boolean).join(' · ');
+  }
+
   function toolPreview(call, kind) {
     const input = call.input || {};
     if (call.name === 'AskUserQuestion' && Array.isArray(input.questions)) {
@@ -212,6 +236,7 @@ function createClaudeLogicalBuilder(deps) {
       const task = input.taskId ? `Task #${input.taskId}` : call.name;
       return truncate(input.status ? `${task} → ${input.status}` : task);
     }
+    if (call.name === DESKTOP_PLAN_TOOL) return truncate(desktopPlanPreview(input) || call.name);
     if (call.name === 'ExitPlanMode') return truncate(input.plan || call.name);
     if (call.name === 'SendMessage') return truncate(input.summary || input.message || input.content || call.name);
     if (kind === 'command') return truncate(input.command || input.description || call.name);
@@ -523,7 +548,8 @@ function createClaudeLogicalBuilder(deps) {
       toolUses: numericUsageValue(usageText, 'tool_uses'),
       durationMs: numericUsageValue(usageText, 'duration_ms'),
     } : null;
-    const exitMatch = summary.match(/\(exit code (-?\d+)\)\s*$/i);
+    const exitMatch = summary.match(/\(exit code (-?\d+)\)\s*$/i)
+      || (status === 'failed' ? summary.match(/ failed with exit code (-?\d+)\s*$/i) : null);
     const exitCode = exitMatch && Number.isSafeInteger(Number(exitMatch[1])) ? Number(exitMatch[1]) : null;
     // Compare free text before redaction and clipping. IDs, status and
     // counters retain their existing validated, normalized semantics.
@@ -1315,27 +1341,64 @@ function createClaudeLogicalBuilder(deps) {
     if (raw.recordType !== 'user' || raw.contentBlocks.length !== 1) return false;
     const [block] = raw.contentBlocks;
     if (block.type !== 'text') return false;
-    const text = blockSearchText(block).trim();
+    return isLocalCommandText(blockSearchText(block).trim());
+  }
+
+  function isLocalCommandText(text) {
     if (/^<local-command-([a-z][a-z-]*)>[\s\S]*<\/local-command-\1>$/u.test(text)) return true;
     return isSlashCommandEnvelopeText(text);
+  }
+
+  // A prompt typed while the model is working is delivered mid-turn as a
+  // queued_command attachment and has no ordinary user row of its own.
+  function queuedHumanPrompt(raw) {
+    if (raw.recordType !== 'attachment' || raw.payloadType !== 'queued_command') return '';
+    const attachment = raw.parsed?.attachment;
+    if (raw.isMeta || raw.isSidechain || attachment?.isMeta === true
+        || attachment?.commandMode !== 'prompt' || attachment.humanTurn !== true
+        || attachment.origin?.kind !== 'human'
+        || typeof attachment.source_uuid !== 'string' || !attachment.source_uuid.trim()
+        || typeof attachment.prompt !== 'string') return '';
+    const text = attachment.prompt.trim();
+    if (text.startsWith('<task-notification>') || isLocalCommandText(text)) return '';
+    return attachment.prompt;
+  }
+
+  function queuedHumanMessageRawIds(raws) {
+    const candidates = raws.filter((raw) => queuedHumanPrompt(raw).trim());
+    if (!candidates.length) return new Set();
+    const uuids = new Set(raws.map((raw) => raw.uuid).filter(Boolean));
+    // Every queued row counts: a peer or meta row that names the same source
+    // leaves the origin of the prompt undecided.
+    const sourceCounts = new Map();
+    for (const raw of raws) {
+      if (raw.recordType !== 'attachment' || raw.payloadType !== 'queued_command') continue;
+      const sourceUuid = raw.parsed?.attachment?.source_uuid;
+      sourceCounts.set(sourceUuid, (sourceCounts.get(sourceUuid) || 0) + 1);
+    }
+    return new Set(candidates.filter((raw) => {
+      const sourceUuid = raw.parsed.attachment.source_uuid;
+      return sourceCounts.get(sourceUuid) === 1 && !uuids.has(sourceUuid);
+    }).map((raw) => raw.rawId));
   }
 
   function isHumanUserRaw(raw) {
     if (raw.recordType !== 'user') return false;
     if (raw.isMeta || raw.isCompactSummary || raw.originKind === 'task-notification') return false;
+    if (isHostGeneratedPrompt(raw)) return false;
     if (raw.contentBlocks.some((block) => block.type === 'tool_result')) return false;
     if (isLocalCommandEnvelope(raw)) return false;
     return raw.contentBlocks.some((block) => block.type === 'text' && blockSearchText(block).trim());
   }
 
-  function messageEvent(raw, block, blockIndex, role) {
+  function messageEvent(raw, block, blockIndex, role, subtype = 'text') {
     const text = blockSearchText(block);
     return createEvent({
       id: `${raw.sessionId}:logical:${role}:${raw.line}:${blockIndex}`,
       timestamp: raw.timestamp,
       turnId: raw.turnId,
       kind: role === 'user' ? 'user_message' : 'assistant_message',
-      subtype: 'text',
+      subtype,
       layer: 'main',
       role,
       label: role === 'user' ? 'User message' : 'Assistant message',
@@ -1346,6 +1409,13 @@ function createClaudeLogicalBuilder(deps) {
       messageId: raw.messageId,
       blockIndex,
     });
+  }
+
+  // The duration belongs to the row, so it needs a single thinking block.
+  function thinkingDuration(raw) {
+    const durationMs = recordedDuration(raw.parsed?.thinkingDurationMs);
+    return durationMs != null && raw.contentBlocks.filter((block) => block.type === 'thinking').length === 1
+      ? { durationMs } : {};
   }
 
   function reasoningEvent(raw, block, blockIndex) {
@@ -1363,6 +1433,7 @@ function createClaudeLogicalBuilder(deps) {
       preview: truncate(text),
       searchText: text,
       hasReadableReasoning: readable,
+      outputStats: thinkingDuration(raw),
       raws: [raw],
       sourceOrder: raw.rawIndex * 100 + blockIndex,
       messageId: raw.messageId,
@@ -1432,6 +1503,32 @@ function createClaudeLogicalBuilder(deps) {
     });
   }
 
+  // Connection failures the client retried. A final failure is a separate
+  // assistant API error row.
+  function streamErrorEvent(raw) {
+    const error = raw.parsed?.error;
+    const text = [error?.formatted, error?.message].find((value) => typeof value === 'string' && value.trim());
+    if (!text) return null;
+    const { retryAttempt, maxRetries } = raw.parsed;
+    const attempt = Number.isSafeInteger(retryAttempt) && Number.isSafeInteger(maxRetries)
+      ? ` (retry ${retryAttempt}/${maxRetries})` : '';
+    return createEvent({
+      id: `${raw.sessionId}:logical:error:${raw.line}`,
+      timestamp: raw.timestamp,
+      turnId: raw.turnId,
+      kind: 'error',
+      subtype: 'api_error',
+      layer: 'main',
+      role: 'system',
+      label: 'Stream error',
+      preview: truncate(`${text.trim()}${attempt}`),
+      searchText: `${text.trim()}${attempt}`,
+      severity: 'error',
+      raws: [raw],
+      sourceOrder: raw.rawIndex * 100,
+    });
+  }
+
   function protocolEvent(raw) {
     const subtype = isLocalCommandEnvelope(raw) ? 'local_command' : raw.payloadType || raw.recordType;
     return createEvent({
@@ -1486,14 +1583,17 @@ function createClaudeLogicalBuilder(deps) {
     for (let index = 0; index < boundaries.length; index += 1) {
       const boundary = boundaries[index];
       const nextLine = boundaries[index + 1]?.line || Number.POSITIVE_INFINITY;
-      const summary = raws.find((raw) => raw.isCompactSummary && raw.line > boundary.line && raw.line < nextLine);
-      const reference = raws.find((raw) => (
-        raw.recordType === 'attachment'
-        && raw.payloadType === 'compact_file_reference'
-        && raw.line > boundary.line
-        && raw.line < nextLine
-      ));
-      groups.set(boundary.rawId, [boundary, summary, reference].filter(Boolean));
+      // A forked transcript continues the copied rows. Rows from the other side
+      // of the fork point stay separate, so no event spans that boundary.
+      const inScope = (raw) => raw.line > boundary.line && raw.line < nextLine
+        && copiedFromSession(raw) === copiedFromSession(boundary);
+      const summary = raws.find((raw) => raw.isCompactSummary && inScope(raw));
+      // References are written as one uninterrupted run.
+      const isReference = (raw) => raw?.recordType === 'attachment'
+        && raw.payloadType === 'compact_file_reference' && inScope(raw);
+      const references = [];
+      for (let at = raws.findIndex(isReference); at >= 0 && isReference(raws[at]); at += 1) references.push(raws[at]);
+      groups.set(boundary.rawId, [boundary, summary, ...references].filter(Boolean));
     }
     return groups;
   }
@@ -1802,6 +1902,7 @@ function createClaudeLogicalBuilder(deps) {
     const taskReminderProjection = buildTaskReminderProjection(raws, toolCorrelation);
     const goalProjection = buildGoalProjection(raws);
     const compactByBoundary = compactGroups(raws);
+    const queuedHumanMessages = queuedHumanMessageRawIds(raws);
     for (const group of compactByBoundary.values()) {
       for (const raw of group.slice(1)) consumedRawIds.add(raw.rawId);
     }
@@ -1902,6 +2003,7 @@ function createClaudeLogicalBuilder(deps) {
           if (raw.interruptedByShutdown) events.push(abortEvent(raw));
         } else {
           events.push(protocolEvent(raw));
+          if (raw.interruptedByShutdown && isHostGeneratedPrompt(raw)) events.push(abortEvent(raw));
         }
         continue;
       }
@@ -1910,8 +2012,17 @@ function createClaudeLogicalBuilder(deps) {
         events.push(compactionEvent(raw, compactByBoundary.get(raw.rawId) || [raw]));
         continue;
       }
+      if (queuedHumanMessages.has(raw.rawId)) {
+        events.push(messageEvent(raw, { type: 'text', text: queuedHumanPrompt(raw) }, 0, 'user', 'queued_command'));
+        continue;
+      }
       if (raw.recordType === 'system' && raw.payloadType === 'informational') {
         events.push(informationalEvent(raw));
+        continue;
+      }
+      const streamError = raw.recordType === 'system' && raw.payloadType === 'api_error' ? streamErrorEvent(raw) : null;
+      if (streamError) {
+        events.push(streamError);
         continue;
       }
       events.push(protocolEvent(raw));

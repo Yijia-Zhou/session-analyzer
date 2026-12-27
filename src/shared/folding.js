@@ -144,7 +144,7 @@
     {
       id: 'userInputRequest',
       name: 'User input request',
-      description: 'Calls to request_user_input that collect user choices during a conversation.',
+      description: 'Calls to request_user_input or AskUserQuestion that collect user choices during a conversation.',
     },
     {
       id: 'codeModeScriptOperation',
@@ -191,6 +191,7 @@
 
   function isUserInputRequestEvent(event = {}) {
     return event.toolName === 'request_user_input'
+      || event.toolName === 'AskUserQuestion'
       || event.subtype === 'request_user_input'
       || event.label === 'request_user_input';
   }

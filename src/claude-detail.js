@@ -8,6 +8,7 @@ const {
   sanitizeLogicalDetailValue,
   withMarkdownSource,
 } = require('./shared/logical-detail-sanitizer');
+const { claudeImagePreviewSection } = require('./claude-images');
 const {
   CANONICAL_SCHEMA_VERSION,
   CLAUDE_SOURCE_KIND,
@@ -244,6 +245,15 @@ function planUpdateSection(explanation, items, purpose = 'content') {
 
 function taskToolPlanSection(call, structured, locale) {
   const request = call?.input || {};
+  if (call?.name === 'mcp__ccd_turn__update_plan') {
+    const done = Array.isArray(request.done) ? request.done.filter(Number.isSafeInteger) : [];
+    return planUpdateSection([
+      request.advance === true ? claudeDetailText('desktopPlanAdvance', locale) : '',
+      done.length ? claudeDetailText('desktopPlanDone', locale, { steps: done.join(', ') }) : '',
+      Number.isSafeInteger(request.start) ? claudeDetailText('desktopPlanStart', locale, { step: request.start }) : '',
+    ].filter(Boolean).join(' '), (Array.isArray(request.items) ? request.items : [])
+      .map((item) => ({ step: item?.content, status: item?.status })));
+  }
   if (call?.name === 'TaskCreate') {
     return planUpdateSection(
       request.description || '',
@@ -512,17 +522,23 @@ function toolDetailSections(raws, event, locale) {
   const timelineSections = [];
   const inspectorSections = [];
 
-  if (['TaskCreate', 'TaskUpdate'].includes(call?.name)) {
+  if (['TaskCreate', 'TaskUpdate', 'mcp__ccd_turn__update_plan'].includes(call?.name)) {
     timelineSections.push(taskToolPlanSection(call, structuredResult, locale));
     if (!timelineSections[0]) timelineSections.push(jsonSection('Request', request, 'request'));
-    timelineSections.push(noticeSection(
-      'Result',
-      resultText,
-      event.status === 'failed' ? 'error' : event.status === 'incomplete' ? 'warning' : 'info',
-      'result',
-    ));
+    // A call moved to the background returns a launch receipt, not its outcome.
+    if (!event.lifecycle) {
+      timelineSections.push(noticeSection(
+        'Result',
+        resultText,
+        event.status === 'failed' ? 'error' : event.status === 'incomplete' ? 'warning' : 'info',
+        'result',
+      ));
+    }
     inspectorSections.push(jsonSection('Request', request, 'request'));
-    inspectorSections.push(jsonSection('Structured result', structuredResult, 'result'));
+    inspectorSections.push(jsonSection(event.lifecycle ? 'Launch result' : 'Structured result', structuredResult, 'result'));
+    const lifecycle = lifecycleDetailSections(event, locale);
+    timelineSections.push(...lifecycle.timelineSections);
+    inspectorSections.push(...lifecycle.inspectorSections);
     return {
       timelineSections: timelineSections.filter(Boolean),
       inspectorSections: inspectorSections.filter(Boolean),
@@ -635,8 +651,9 @@ function rawTimelineSections(raw, locale) {
   }
   if (raw.toolCalls?.length) {
     for (const call of raw.toolCalls) {
-      if (String(call.name).toLowerCase() === 'bash') {
-        sections.push(codeSection('Command', call.input?.command || stringifyValue(call.input), 'bash', 'command'));
+      const shell = String(call.name).toLowerCase();
+      if (['bash', 'powershell'].includes(shell)) {
+        sections.push(codeSection('Command', call.input?.command || stringifyValue(call.input), shell, 'command'));
       } else {
         sections.push(jsonSection(toolRequestTitle(call.name, locale), call.input));
       }
@@ -668,16 +685,26 @@ function logicalDetailSections(event, raws, locale) {
   if (['user_message', 'assistant_message', 'reasoning'].includes(event.kind)) {
     const raw = raws[0];
     const block = raw?.contentBlocks?.[event.blockIndex ?? 0];
+    const duration = event.kind === 'reasoning' ? event.outputStats?.durationMs : null;
+    const durationNotice = duration == null ? null
+      : noticeSection('', claudeDetailText('reasoningDuration', locale, { duration }), 'info', 'context');
     // A parent message can contain other answers and search-only attribution.
     if (event.kind === 'reasoning' && !event.hasReadableReasoning) {
       return {
-        timelineSections: [noticeSection('', 'No readable reasoning text was recorded.', 'info', 'context')],
+        timelineSections: [
+          noticeSection('', 'No readable reasoning text was recorded.', 'info', 'context'),
+          durationNotice,
+        ].filter(Boolean),
         inspectorSections: [],
       };
     }
-    const text = block ? blockText(block) : raw?.messageText || event.searchText;
+    const text = event.subtype === 'queued_command' ? raw?.parsed?.attachment?.prompt
+      : block ? blockText(block) : raw?.messageText || event.searchText;
     return {
-      timelineSections: [markdownSection(eventTitle(event, locale), text, { hideTitle: true, purpose: 'content' })].filter(Boolean),
+      timelineSections: [
+        markdownSection(eventTitle(event, locale), text, { hideTitle: true, purpose: 'content' }),
+        durationNotice,
+      ].filter(Boolean),
       inspectorSections: [],
     };
   }
@@ -772,6 +799,7 @@ function buildClaudeEventDetail(session, eventId, layer = 'main', options = {}) 
   if (!event) return null;
   const raws = rawEventsForLogicalEvent(session, event);
   const detailSections = logicalDetailSections(event, raws, locale);
+  const imagePreview = claudeImagePreviewSection(event, raws, locale);
   return sanitizeClaudeDetailDto({
     id: event.id,
     schemaVersion: CANONICAL_SCHEMA_VERSION,
@@ -784,7 +812,7 @@ function buildClaudeEventDetail(session, eventId, layer = 'main', options = {}) 
     meta: logicalMeta(event),
     rawRefs: event.rawRefs,
     timelineSections: localizeSections(detailSections.timelineSections, locale),
-    inspectorSections: localizeSections(detailSections.inspectorSections, locale),
+    inspectorSections: localizeSections([imagePreview, ...detailSections.inspectorSections].filter(Boolean), locale),
   }, { omitObjectKeys: CLAUDE_LOGICAL_DETAIL_OMIT_OBJECT_KEYS });
 }
 

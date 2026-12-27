@@ -41,6 +41,7 @@
     "server.js",
     "src/claude-detail.js",
     "src/claude-forks.js",
+    "src/claude-images.js",
     "src/claude-logical.js",
     "src/claude-source.js",
     "src/claude.js",

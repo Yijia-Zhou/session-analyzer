@@ -16,6 +16,7 @@ const workbuddy = require('./workbuddy');
 const qoder = require('./qoder');
 const { withIndexResources } = require('./index-resources');
 const { buildClaudeEventDetail } = require('./claude-detail');
+const { readClaudeImagePreview } = require('./claude-images');
 const { collaborationNavigation } = require('./shared/collaboration-navigation');
 const { detailNavigation } = require('./shared/detail-navigation');
 const { withTurnLineage, turnLineageSection } = require('./codex-turn-lineage');
@@ -506,6 +507,12 @@ const claudeAdapter = {
     },
     async readRawRecord(index, session, raw, options) {
       return claude.readClaudeRawRecord(index, session, raw, options);
+    },
+    async readImagePreview(index, session, eventId, previewId, options) {
+      return readClaudeImagePreview(index, session, eventId, previewId, {
+        signal: options?.signal,
+        readRawRecord: claude.readClaudeRawRecord,
+      });
     },
   };
 
