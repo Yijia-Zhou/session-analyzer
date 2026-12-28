@@ -3100,24 +3100,21 @@ async function readClaudeDependencyPrefix(target, acceptedBytes, signal, onChunk
   return { bytesRead, digest: hash.digest('hex') };
 }
 
+// A path that now leads outside the source root is no longer the indexed
+// source. A failure to resolve it does not show that.
+async function indexedRealPath(sourceRoot, target) {
+  const realTarget = await containedRealPath(sourceRoot, target, (error) => { throw error; });
+  if (!realTarget) throw indexedSourceStaleError();
+  return realTarget;
+}
+
 async function verifyClaudeMaterializationDependency(sourceRoot, entry, signal) {
   throwIfAborted(signal);
   if (entry.existence === 'absent' && entry.policy === 'copied_value') return;
   const lexicalTarget = path.resolve(sourceRoot, entry.pathIdentity);
   if (!isPathInsideOrSame(lexicalTarget, sourceRoot)) throw indexedSourceStaleError();
-  let realTarget;
-  try {
-    realTarget = await containedRealPath(sourceRoot, lexicalTarget);
-  } catch {
-    throw indexedSourceStaleError();
-  }
-  if (!realTarget) throw indexedSourceStaleError();
-  let stat;
-  try {
-    stat = await sourceStat(realTarget);
-  } catch {
-    throw indexedSourceStaleError();
-  }
+  const realTarget = await indexedRealPath(sourceRoot, lexicalTarget);
+  const stat = await sourceStat(realTarget);
   if (!sameSourceIdentity(sourceFileIdentity(stat), entry.evidence?.fileIdentity)) {
     throw indexedSourceStaleError();
   }
@@ -3125,12 +3122,7 @@ async function verifyClaudeMaterializationDependency(sourceRoot, entry, signal) 
     if (!stat.isDirectory() || entry.policy !== 'directory_snapshot') {
       throw indexedSourceStaleError();
     }
-    let names;
-    try {
-      names = new Set((await fsp.readdir(realTarget, { withFileTypes: true })).map((value) => value.name));
-    } catch {
-      throw indexedSourceStaleError();
-    }
+    const names = new Set((await fsp.readdir(realTarget, { withFileTypes: true })).map((value) => value.name));
     if (entry.directoryEntries.some((name) => !names.has(name))) throw indexedSourceStaleError();
     return;
   }
@@ -3157,9 +3149,8 @@ async function materializeClaudeSession({ materializationContext, indexedSession
   if (!isPathInsideOrSame(target, index.sourceRoot)) throw indexedSourceStaleError();
   const realTarget = await observeMaterializationPhase(
     'adapter_source_path_resolution',
-    () => containedRealPath(index.sourceRoot, target),
+    () => indexedRealPath(index.sourceRoot, target),
   );
-  if (!realTarget) throw indexedSourceStaleError();
   const candidate = {
     filePath: realTarget,
     containerKey: '',
@@ -3329,20 +3320,9 @@ async function readClaudeRawLines(index, session, lines, signal) {
   // lexical guard when both paths share an anchor, then always enforce the
   // canonical physical containment check below.
   if (rootAnchor === targetAnchor && !isPathInsideOrSame(target, sourceRoot)) return;
-  let realRoot;
-  let realTarget;
-  try {
-    [realRoot, realTarget] = await Promise.all([fsp.realpath(sourceRoot), fsp.realpath(target)]);
-  } catch {
-    throw indexedSourceStaleError();
-  }
-  if (!isPathInsideOrSame(realTarget, realRoot)) return;
-  try {
-    await readSnapshotLines(realTarget, lines, rawSourceSnapshot(index, session), signal);
-  } catch (error) {
-    if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error.code)) throw indexedSourceStaleError();
-    throw error;
-  }
+  const [realRoot, realTarget] = await Promise.all([fsp.realpath(sourceRoot), fsp.realpath(target)]);
+  if (!isPathInsideOrSame(realTarget, realRoot)) throw indexedSourceStaleError();
+  await readSnapshotLines(realTarget, lines, rawSourceSnapshot(index, session), signal);
 }
 
 function reconstructClaudeRawRecord(session, raw, lineNumber, line) {

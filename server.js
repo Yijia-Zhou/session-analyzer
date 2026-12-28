@@ -55,6 +55,8 @@ const { withQueryStoreBuildScope } = require('./src/project-query-disk');
 const { withIndexResourceBuildScope } = require('./src/index-resources');
 const { readPiNavigation, createPiEntryReference, resolvePiEntryReference } = require('./src/pi-navigation');
 const { SNAPSHOT_CLEANUP_FAILED: QODER_TITLE_SNAPSHOT_CLEANUP_FAILED } = require('./src/qoder-desktop-titles');
+const { publicSourceError } = require('./src/source-access');
+const { publicHistoryError } = require('./src/history-server');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -66,20 +68,7 @@ const MIME = {
   '.woff2': 'font/woff2',
 };
 
-const PUBLIC_SOURCE_ERROR_CODES = new Set([
-  'DEEPSEEK_SOURCE_BUSY', 'DEEPSEEK_SQLITE_UNAVAILABLE', 'DEEPSEEK_DISK_FULL',
-  'DEEPSEEK_PERMISSION_DENIED', 'DEEPSEEK_SOURCE_UNREADABLE', 'DEEPSEEK_SCHEMA_UNSUPPORTED',
-  'OPENCODE_CAPTURE_LIMIT', 'OPENCODE_BUDGET_EXCEEDED', 'OPENCODE_DISK_FULL',
-  'OPENCODE_PERMISSION_DENIED', 'OPENCODE_DATABASE_BUSY', 'OPENCODE_DATABASE_INVALID',
-  'OPENCODE_DATABASE_NOT_FOUND', 'OPENCODE_SOURCE_UNREADABLE', 'OPENCODE_SOURCE_UNSUPPORTED',
-  'OPENCODE_SQLITE_UNAVAILABLE', 'OPENCODE_SCHEMA_UNSUPPORTED', 'OPENCODE_DATA_INVALID',
-  'OPENCODE_READONLY_VIOLATION', 'OPENCODE_INVALID_LIMIT', 'OPENCODE_PROJECT_INVALID',
-]);
-const PUBLIC_RUNTIME_ERROR_CODES = new Set([
-  'MATERIALIZATION_BUSY',
-  'MATERIALIZATION_CONTRACT_VIOLATION',
-  ...PUBLIC_SOURCE_ERROR_CODES,
-]);
+const PUBLIC_RUNTIME_ERROR_CODES = new Set(['MATERIALIZATION_BUSY', 'MATERIALIZATION_CONTRACT_VIOLATION']);
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload);
@@ -1227,13 +1216,17 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             try { return { result: await state.historyViewer.resolve(searchParams.get('ref')) }; }
             catch (error) { return { error }; }
           }));
+          const shown = error && publicHistoryError(error);
           if (!error) {
             sendJson(res, 200, result);
-          } else if (error.code === 'INVALID_REFERENCE' && error.sessionFallback) {
-            sendJson(res, 400, { error: error.message, code: error.code,
-              targetVerified: false, sessionFallback: error.sessionFallback });
+          } else if (!shown) {
+            sendError(res, 500, 'Evidence resolution failed.');
+          } else if (shown.code === 'INVALID_REFERENCE' && shown.sessionFallback) {
+            sendJson(res, 400, { error: shown.message, code: shown.code,
+              targetVerified: false, sessionFallback: shown.sessionFallback });
           } else {
-            sendError(res, error.code ? 400 : 500, error.code ? error.message : 'Evidence resolution failed.', undefined, error.code);
+            if (shown.retryAfterSeconds) res.setHeader('retry-after', String(shown.retryAfterSeconds));
+            sendError(res, shown.statusCode, shown.message, undefined, shown.code, shown.reason);
           }
           return;
         }
@@ -1277,6 +1270,20 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           selection = projectSelection(repoRoot, state.localInputBase, body.projectPathSemantics);
         } catch (error) {
           sendError(res, 400, error.message, undefined, error.code);
+          return;
+        }
+        // A page that refreshes the project it shows names its view. Another
+        // source, project or index may have replaced that view since.
+        if (['indexRevision', 'snapshotId'].some((pin) => body[pin] !== undefined && body[pin] !== state.revisionLease?.[pin])) {
+          sendError(res, 409, 'Index revision retired; reload and retry', undefined, 'INDEX_REVISION_RETIRED');
+          return;
+        }
+        // Another page may be opening a project that has no index yet. Starting
+        // this refresh would cancel it.
+        const activeJob = state.activeProjectJob;
+        if ((body.indexRevision !== undefined || body.snapshotId !== undefined)
+            && ['queued', 'running'].includes(activeJob?.status) && activeJob.projectPath.key !== selection.key) {
+          sendError(res, 409, 'Another project is being indexed. Wait for it to finish.', undefined, 'PROJECT_JOB_ACTIVE');
           return;
         }
         if ((body.projectPathPolicyId !== undefined && body.projectPathPolicyId !== activeProjectPathContext(state).digest)
@@ -1744,17 +1751,8 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
       }
       const safeError = normalizeCaughtError(error);
       if (safeError.name === 'AbortError') return;
-      // These codes also come from JSONL readers. Their diagnostic messages
-      // can contain file paths or record details and are not HTTP responses.
-      if (safeError.code === 'DEEPSEEK_STORAGE_INVALID') {
-        sendError(res, 422, 'Invalid DeepSeek session storage.', undefined, safeError.code);
-        return;
-      }
-      if (safeError.code === 'DEEPSEEK_ZSTD_UNAVAILABLE') {
-        sendError(res, 501, 'DeepSeek compressed data requires built-in Zstandard support.', undefined, safeError.code);
-        return;
-      }
-      const statusCode = safeError.statusCode || 500;
+      const sourceError = publicSourceError(safeError);
+      const statusCode = sourceError?.statusCode || safeError.statusCode || 500;
       if (safeError.retryAfterSeconds && !res.headersSent) {
         res.setHeader('retry-after', String(safeError.retryAfterSeconds));
       }
@@ -1764,12 +1762,12 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
       sendError(
         res,
         statusCode,
-        statusCode >= 500 && !PUBLIC_SOURCE_ERROR_CODES.has(safeError.code) ? 'Internal server error' : safeError.message,
+        sourceError?.message || (statusCode >= 500 ? 'Internal server error' : safeError.message),
         details,
-        statusCode < 500 || PUBLIC_RUNTIME_ERROR_CODES.has(safeError.code)
+        sourceError || statusCode < 500 || PUBLIC_RUNTIME_ERROR_CODES.has(safeError.code)
           ? safeError.code
           : undefined,
-        safeError.code === 'INDEXED_SOURCE_STALE' ? staleSessionReason(state, readingSessionId) : undefined,
+        safeError.code === 'INDEXED_SOURCE_STALE' ? staleSessionReason(state, readingSessionId) : sourceError?.reason,
       );
     } finally {
       requestAbort.cleanup();

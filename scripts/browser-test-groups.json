@@ -30,6 +30,7 @@
     "history-evidence.test.js",
     "page-api.test.js",
     "snapshot-reads.test.js",
+    "source-read-failures.test.js",
     "recorded-configuration.test.js",
     "turn-lineage.test.js",
     "unavailable-sessions.test.js"

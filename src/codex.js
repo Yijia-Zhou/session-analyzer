@@ -8241,13 +8241,13 @@ async function materializeCodexSessionInternal(
   }
   const target = sourceDescriptor.physicalPath;
   if (!isPathInsideOrSame(target, index.sessionsRoot)) throw indexedSourceStaleError();
-  const session = descriptor.payload.kind === 'rollout-history-v1'
-    ? await parseSessionHistory(descriptor.payload.historyPlan, index.sessionsRoot, index.repoRoot, signal, {
+  const session = await (descriptor.payload.kind === 'rollout-history-v1'
+    ? parseSessionHistory(descriptor.payload.historyPlan, index.sessionsRoot, index.repoRoot, signal, {
       projectPathContext: index.projectPathContext,
       historySnapshots: descriptor.payload.historySnapshots,
       canonicalRawDigests: indexedSession.forkStorageMode === 'materialized',
       captureCacheObservationSeeds: cacheObservation,
-    }) : await parseSessionFile(
+    }) : parseSessionFile(
     target,
     descriptor.payload.sourceFile,
     index.repoRoot,
@@ -8265,7 +8265,7 @@ async function materializeCodexSessionInternal(
       canonicalRawDigests: indexedSession.forkStorageMode === 'materialized',
       captureCacheObservationSeeds: cacheObservation,
     },
-  );
+  )).catch((error) => { throw indexedContentError(error); });
   return observeMaterializationPhase('adapter_source_finalization', () => {
     if (session.id !== indexedSession.id || session.lineCount !== indexedSession.lineCount) {
       throw indexedSourceStaleError();
@@ -8704,6 +8704,14 @@ function indexedSourceStaleError() {
   return error;
 }
 
+// Indexed content met every storage and history rule. A later read that
+// breaks one of them shows that the content changed. The decoder also wraps
+// system errors, such as a full disk, that say nothing about the content.
+function indexedContentError(error) {
+  return /^CODEX_(?:HISTORY_\w+|ROLLOUT_STORAGE_INVALID|ROLLOUT_RECORD_TOO_LARGE)$/.test(error?.code)
+    && !/^E[A-Z0-9]+$/.test(error.cause?.code) ? indexedSourceStaleError() : error;
+}
+
 function validateIndexedCodexRaw(session, raw, sessionRawIds, historySources = null) {
   const expectedLocator = codexSourceLocator(raw?.source);
   const locator = raw?.sourceLocator;
@@ -8782,7 +8790,7 @@ async function readIndexedCodexSourceRowsUncoordinated(index, session, raws, opt
       });
     } catch (error) {
       if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') throw indexedSourceStaleError();
-      throw error;
+      throw indexedContentError(error);
     }
     if (!codexRolloutStorage.isHistoryRelativePath(index.sessionsRoot, relFile)) throw indexedSourceStaleError();
     await options.onFileOpen?.(relFile);
@@ -8848,8 +8856,8 @@ async function readIndexedCodexSourceRowsUncoordinated(index, session, raws, opt
       }
     } catch (error) {
       throwIfAborted(signal);
-      if (error.code === 'ENOENT') throw indexedSourceStaleError();
-      throw error;
+      if (error.code === 'ENOENT' && !error.privateCopy) throw indexedSourceStaleError();
+      throw indexedContentError(error);
     } finally {
       signal?.removeEventListener('abort', abortScan);
       stream.destroy();

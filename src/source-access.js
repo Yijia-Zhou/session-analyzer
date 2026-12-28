@@ -79,4 +79,56 @@ function transcriptNameId(file, directory) {
   return directory ? '' : path.basename(file, '.jsonl');
 }
 
-module.exports = { accessFailureReason, createAccessFailureReporter, retryWithoutUnreadableFiles, transcriptNameId };
+const INDEXED_READ_FAILURES = new Map([
+  ...['EBUSY', 'CODEX_ROLLOUT_SOURCE_BUSY'].map((code) => [code, 'busy']),
+  ...['EACCES', 'EPERM'].map((code) => [code, 'permission_denied']),
+  ...['ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP'].map((code) => [code, 'missing']),
+]);
+
+// Give a failed read of indexed evidence its public error. Evidence that is
+// gone has changed. A busy or denied source may still hold the same evidence:
+// the next read checks it again, so neither calls for a new index.
+function indexedReadError(error) {
+  // A copy that this process made is not the source.
+  const reason = error?.privateCopy ? undefined : INDEXED_READ_FAILURES.get(error?.code);
+  if (!reason) return error;
+  const publicError = (message, fields) => Object.assign(new Error(message, { cause: error }), fields);
+  if (reason === 'missing') {
+    return publicError('Indexed source changed; reindex required', { code: 'INDEXED_SOURCE_STALE', statusCode: 409 });
+  }
+  return reason === 'busy'
+    ? publicError('The indexed source is in use. Wait a moment, then retry this read.',
+      { code: 'INDEXED_SOURCE_UNAVAILABLE', reason, statusCode: 503, retryAfterSeconds: 1 })
+    : publicError('Access to the indexed source was denied. Restore read permission, then retry this read.',
+      { code: 'INDEXED_SOURCE_UNAVAILABLE', reason, statusCode: 403 });
+}
+
+// Source errors whose message is written for the reader.
+const PUBLIC_SOURCE_ERROR_CODES = new Set([
+  'INDEXED_SOURCE_UNAVAILABLE',
+  'DEEPSEEK_SOURCE_BUSY', 'DEEPSEEK_SQLITE_UNAVAILABLE', 'DEEPSEEK_DISK_FULL',
+  'DEEPSEEK_PERMISSION_DENIED', 'DEEPSEEK_SOURCE_UNREADABLE', 'DEEPSEEK_SCHEMA_UNSUPPORTED',
+  'OPENCODE_CAPTURE_LIMIT', 'OPENCODE_BUDGET_EXCEEDED', 'OPENCODE_DISK_FULL',
+  'OPENCODE_PERMISSION_DENIED', 'OPENCODE_DATABASE_BUSY', 'OPENCODE_DATABASE_INVALID',
+  'OPENCODE_DATABASE_NOT_FOUND', 'OPENCODE_SOURCE_UNREADABLE', 'OPENCODE_SOURCE_UNSUPPORTED',
+  'OPENCODE_SQLITE_UNAVAILABLE', 'OPENCODE_SCHEMA_UNSUPPORTED', 'OPENCODE_DATA_INVALID',
+  'OPENCODE_READONLY_VIOLATION', 'OPENCODE_INVALID_LIMIT', 'OPENCODE_PROJECT_INVALID',
+]);
+// These codes also come from JSONL readers. Their diagnostic messages can
+// contain file paths or record details, so a response uses these instead.
+const REPLACED_SOURCE_ERRORS = new Map([
+  ['DEEPSEEK_STORAGE_INVALID', { statusCode: 422, message: 'Invalid DeepSeek session storage.' }],
+  ['DEEPSEEK_ZSTD_UNAVAILABLE', { statusCode: 501, message: 'DeepSeek compressed data requires built-in Zstandard support.' }],
+]);
+
+// What a response may say about a source error, or null when it is not public.
+function publicSourceError(error) {
+  const { code, message, reason, statusCode = 500, retryAfterSeconds } = error || {};
+  if (REPLACED_SOURCE_ERRORS.has(code)) return { code, ...REPLACED_SOURCE_ERRORS.get(code) };
+  return PUBLIC_SOURCE_ERROR_CODES.has(code) ? { code, message, reason, statusCode, retryAfterSeconds } : null;
+}
+
+module.exports = {
+  accessFailureReason, createAccessFailureReporter, indexedReadError, publicSourceError,
+  retryWithoutUnreadableFiles, transcriptNameId,
+};

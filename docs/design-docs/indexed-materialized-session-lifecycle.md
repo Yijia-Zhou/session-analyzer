@@ -387,6 +387,7 @@ A request captures Index, revision, and lease together before asynchronous work 
 | Owner retires / Owner retire | Reject all waiters, remove queued jobs, abort active/search work, mark owner terminal / 拒绝全部 waiter、移除 queued job、中止 active／search、把 owner 标为 terminal | 409 `INDEX_REVISION_RETIRED` for open requests / 对仍开放请求返回 409 `INDEX_REVISION_RETIRED` |
 | Adapter ignores/delays abort / Adapter 忽略／延迟 abort | Keep global slot; post-await retirement check discards value / 保持全局 slot；post-await retirement check 丢弃值 | Diagnostic warning, no cache/response / 诊断 warning，无 cache／response |
 | Source stale / 来源 stale | Remove in-flight job, keep owner usable / 移除 in-flight job，owner 保持可用 | 409 `INDEXED_SOURCE_STALE`; browser offers/requires reindex; retry before reindex may fail again / 409 `INDEXED_SOURCE_STALE`；浏览器提供／要求 reindex；reindex 前重试可能再次失败 |
+| Source busy or denied / 来源被占用或拒绝访问 | Remove in-flight job, keep owner usable / 移除 in-flight job，owner 保持可用 | 503 or 403 `INDEXED_SOURCE_UNAVAILABLE` with `reason`; browser offers a read retry, not a reindex / 503 或 403 `INDEXED_SOURCE_UNAVAILABLE`，附带 `reason`；浏览器提供重试读取，不建议 reindex |
 | Parse/I/O failure / Parse／I/O 失败 | Remove job; do not cache / 移除 job；不 cache | Existing safe 5xx envelope; later request may retry / 既有安全 5xx envelope；后续可重试 |
 | Contract failure / 契约失败 | Remove job; emit diagnostic; do not cache / 移除 job；发诊断；不 cache | 500 `MATERIALIZATION_CONTRACT_VIOLATION` / 500 `MATERIALIZATION_CONTRACT_VIOLATION` |
 | Successful adapter result / Adapter 成功结果 | Validate, post-await owner/revision/live-waiter check, cache exactly once / validate、post-await owner／revision／活 waiter 检查、只 cache 一次 | Every live waiter gets same identity / 每个活 waiter 获得相同 identity |
@@ -414,10 +415,31 @@ For Claude, immutable request-time dependency sets are interned at Index scope a
 | Caller cancellation / Caller 取消 | This waiter removed; underlying work continues only for live waiters / 移除该 waiter；只有存在活 waiter 时底层工作继续 | Socket-aborted requests emit no response; no partial response / Socket-aborted request 不发送 response；无部分 response |
 | Lease/owner retirement or source switch / Lease／owner retire 或来源切换 | From M3 abort in-flight/search through the lease; from M6 also remove queued work and release cache with the old owner / M3 起通过 lease 中止 in-flight／search；M6 起还会移除 queued work并随旧 owner 释放 cache | HTTP 409 `INDEX_REVISION_RETIRED`; browser reloads state / HTTP 409 `INDEX_REVISION_RETIRED`；浏览器重载状态 |
 | Source stale / 来源 stale | Do not cache / 不 cache | `INDEXED_SOURCE_STALE`; request asks for/requires reindex / `INDEXED_SOURCE_STALE`；请求要求／需要 reindex |
+| Source busy or denied / 来源被占用或拒绝访问 | Do not cache; the next read verifies the evidence again / 不 cache；下次读取重新核验证据 | `INDEXED_SOURCE_UNAVAILABLE`; see below / `INDEXED_SOURCE_UNAVAILABLE`；见下文 |
 | Parse or I/O error / Parse 或 I/O error | Do not cache; later request may retry / 不 cache；后续请求可重试 | Existing safe 5xx source-neutral envelope / 既有安全 5xx 来源中立 envelope |
 | Canonical/adapter validation error / Canonical／adapter validation error | Do not cache; diagnostic retained / 不 cache；保留诊断 | HTTP 500 `MATERIALIZATION_CONTRACT_VIOLATION` / HTTP 500 `MATERIALIZATION_CONTRACT_VIOLATION` |
 | Successful concurrent materialization / 成功并发物化 | Commit exactly one validated object to current owner / 只向当前 owner 提交一个已校验 object | All live waiters receive the same object identity / 所有活 waiter 获得相同 object identity |
 | Failed/cancelled reindex / 失败／取消的 reindex | Old owner/cache unchanged / 旧 owner／cache 不变 | Current project remains usable / 当前项目继续可用 |
+
+### Request-time source failures / 读取请求中的来源失败
+
+Every request-time read of indexed evidence passes through `readIndexedEvidence` in [`source-adapters.js`](../../src/source-adapters.js), so all sources report a failure in the same way. Index builds call the adapters directly and keep their diagnostics. / 读取已索引证据的每个请求都经过 [`source-adapters.js`](../../src/source-adapters.js) 的 `readIndexedEvidence`，因此所有来源以相同方式报告失败。建立索引时直接调用适配器，沿用原有诊断。
+
+| Cause / 原因 | Web viewer / Web 查看器 | History / 历史检索 | Recovery / 恢复方式 |
+| --- | --- | --- | --- |
+| Evidence changed, was replaced, or disappeared (`ENOENT`, `ENOTDIR`, `EISDIR`, `ELOOP`) / 证据已改变、被替换或消失 | 409 `INDEXED_SOURCE_STALE` | 400 `STALE_REFERENCE` | Reindex; for History, restart and search again / 重新索引；History 需重启并重新搜索 |
+| Source in use (`EBUSY`) / 来源被占用 | 503 `INDEXED_SOURCE_UNAVAILABLE`, `reason: busy`, `Retry-After: 1` | Same / 相同 | Retry the read / 重试读取 |
+| Access denied (`EACCES`, `EPERM`) / 拒绝访问 | 403 `INDEXED_SOURCE_UNAVAILABLE`, `reason: permission_denied` | Same / 相同 | Restore permission, then retry the read / 恢复权限后重试读取 |
+| Existing `DEEPSEEK_*` and `OPENCODE_*` codes / 既有的 `DEEPSEEK_*` 与 `OPENCODE_*` 错误码 | Unchanged / 不变 | Same code and status / 错误码与状态码相同 | As before / 与原来相同 |
+| Any other failure / 其他失败 | 500 without a code / 500，无错误码 | 500 `INTERNAL_ERROR` | Retry / 重试 |
+
+An unavailable source may still hold the same evidence. A successful retry therefore uses the installed index, and verifies identity and digest before it returns anything. A busy compressed file is unavailable, while content that breaks a storage rule after indexing is stale. Containment, symlink and ownership checks and each source's append policy are unchanged. An OpenCode read uses the private snapshot, so a moved or locked database does not affect it. / 无法读取的来源可能仍保存着相同的证据，因此重试成功时沿用已安装的索引，并在返回内容前核验身份与摘要。压缩文件被占用属于无法读取；索引后内容违反存储规则则属于 stale。路径包含、符号链接与归属检查，以及各来源的追加策略均不变。OpenCode 从私有快照读取，数据库被移动或锁定都不影响阅读。
+
+An uncompressed Codex transcript can depend on a compressed ancestor. If the reader loses its private decoded copy, History reports `INTERNAL_ERROR` for both event references and source locators. The missing copy alone cannot establish that the original evidence changed. / 未压缩的 Codex 转录可能依赖压缩的祖先转录。读取器丢失私有解压副本时，通过事件引用或来源定位器读取，History 都会报告 `INTERNAL_ERROR`。仅凭副本丢失无法判定原始证据已改变。
+
+Both interfaces return a code and message only when they are on an allowlist. System messages, paths and record content stay on the server. / 两种接口只返回允许列表中的错误码和消息；系统消息、路径和记录内容不会离开服务器。
+
+A reindex started from a stale notice sends the `indexRevision` and `snapshotId` of the page. If the server has since installed another source, project or index, `POST /api/project` returns 409 `INDEX_REVISION_RETIRED` and starts no job. While another project is still being indexed, it returns 409 `PROJECT_JOB_ACTIVE` instead of cancelling that job. A client that omits both fields keeps the previous behavior. / 从 stale 提示发起重新索引时，页面会附带自己的 `indexRevision` 与 `snapshotId`。若服务器之后已安装其他来源、项目或索引，`POST /api/project` 返回 409 `INDEX_REVISION_RETIRED`，不启动任务。若另一个项目仍在索引，则返回 409 `PROJECT_JOB_ACTIVE`，不会取消该任务。不发送这两个字段的客户端行为不变。
 
 ## Source migration sketches / 来源迁移草图
 

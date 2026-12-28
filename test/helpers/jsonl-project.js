@@ -84,20 +84,29 @@ async function jsonlProject(t, source) {
   return project;
 }
 
-// Fail reads of selected paths as Node.js does. Metadata stays available, as it
-// does for a file that another Windows process holds open. `after` lets that
-// many reads succeed first.
+const readOperations = ['open', 'readFile', 'readdir', 'opendir'];
+
+// Fail reads of selected paths as Node.js does. A target is a path or a
+// pattern. Metadata stays available, as it does for a file that another Windows
+// process holds open, unless `operations` names it. `after` lets that many
+// reads succeed first.
 function blockReads(t) {
   const blocked = new Map();
-  const failure = (target) => {
-    const rule = typeof target === 'string' && blocked.get(path.resolve(target).toLowerCase());
-    if (!rule || ++rule.reads <= rule.after) return null;
-    return Object.assign(new Error(`${rule.code}: synthetic failure, open '${target}'`), { code: rule.code, path: target });
+  const key = (target) => target instanceof RegExp ? target : path.resolve(target).toLowerCase();
+  const failure = (target, operation = 'open') => {
+    if (typeof target !== 'string') return null;
+    const file = path.resolve(target);
+    const rule = blocked.get(key(target))
+      || [...blocked].find(([pattern]) => pattern instanceof RegExp && pattern.test(file))?.[1];
+    if (!rule?.operations.includes(operation)) return null;
+    rule.files.add(file);
+    if (++rule.reads <= rule.after) return null;
+    return Object.assign(new Error(`${rule.code}: synthetic failure, ${operation} '${target}'`), { code: rule.code, path: target });
   };
-  for (const name of ['open', 'readFile', 'readdir', 'opendir']) {
+  for (const name of [...readOperations, 'realpath']) {
     const original = fsp[name];
     t.mock.method(fsp, name, async (target, ...rest) => {
-      const error = failure(target);
+      const error = failure(target, name);
       if (error) throw error;
       return original.call(fsp, target, ...rest);
     });
@@ -108,12 +117,12 @@ function blockReads(t) {
     return error ? new Readable({ read() { this.destroy(error); } }) : createReadStream(target, ...rest);
   });
   return {
-    block(target, code, { after = 0 } = {}) {
-      const rule = { code, after, reads: 0 };
-      blocked.set(path.resolve(target).toLowerCase(), rule);
+    block(target, code, { after = 0, operations = readOperations } = {}) {
+      const rule = { code, after, operations, reads: 0, files: new Set() };
+      blocked.set(key(target), rule);
       return rule;
     },
-    unblock: (target) => blocked.delete(path.resolve(target).toLowerCase()),
+    unblock: (target) => blocked.delete(key(target)),
   };
 }
 
@@ -144,7 +153,8 @@ async function openProject(t, source, project, options = {}) {
     },
     async sessions() {
       const { sessions } = await read('/api/sessions');
-      return sessions.map((session) => ({ ...session, name: Object.keys(ids).find((name) => ids[name] === session.sourceSessionId) }))
+      return sessions.map((session) => ({ ...session,
+        name: Object.keys(project.ids).find((name) => project.ids[name] === session.sourceSessionId) }))
         .sort((left, right) => left.id.localeCompare(right.id));
     },
     async names() { return (await this.sessions()).map(({ name }) => name).sort(); },

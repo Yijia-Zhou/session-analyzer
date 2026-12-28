@@ -70,6 +70,8 @@ An evidence reference identifies the source, session and event against verified 
 
 If accepted evidence changes or disappears, History reports `STALE_REFERENCE` whether the reader detects it while loading the Session or reopening the source for Raw or Detail. Obtain fresh references by rebuilding the snapshot and searching again. / 已接纳的证据发生变化或消失时，无论在加载会话时发现，还是在为原始记录或详情重新读取来源时发现，History 都返回 `STALE_REFERENCE`。重建快照并重新搜索即可获取新引用。
 
+A source that is only in use or denied is a different case. History reports `INDEXED_SOURCE_UNAVAILABLE` with the reason `busy` (HTTP 503) or `permission_denied` (HTTP 403). The reference stays valid, so the same request can be retried once the source is readable. The fixed viewer offers that retry. For a stale reference it explains how to restart the service and search again, and it never offers a reindex. / 来源只是被占用或拒绝访问时，情况不同。History 报告 `INDEXED_SOURCE_UNAVAILABLE`，原因为 `busy`（HTTP 503）或 `permission_denied`（HTTP 403）。引用仍然有效，来源恢复可读后可重试同一请求。固定查看器提供这种重试。引用失效时，查看器说明如何重启服务并重新搜索，不提供重新索引。
+
 ## Candidate diversity and scope / 候选会话覆盖与范围
 
 Search defaults to `order=diverse`: return each matching session's first eligible event before their second events, then continue by the same rule. Sessions are ordered by latest update (ID breaks ties); eligible events keep their session order. Artifact exclusion precedes the ordering. `order=session` retains the earlier grouped session order. These are deterministic discovery orders, not claims about decision importance or semantic relevance. / 搜索默认 `order=diverse`：先返回每个匹配会话首个合格事件，再返回各会话第二个，依此类推。会话按最近更新排序（ID 打破平局）；合格事件保留会话内顺序。工件排除先于排序。`order=session` 保留此前按会话分组的顺序。这些是确定性发现顺序，不表示决定重要性或语义相关性。

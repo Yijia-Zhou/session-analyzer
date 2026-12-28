@@ -6,6 +6,8 @@
 
 - Keep readable sessions available when another JSONL file is in use, denied or unreadable. This covers Codex, Claude Code, DeepSeek Harness JSONL, pi, Qoder and WorkBuddy. A reindex names the sessions it could not read and keeps the warning until they return or are confirmed as removed. If the open session is affected, the viewer waits for your choice. The previous index stays in use when nothing can be read or a missing session cannot be explained.
 
+- Reading a session now tells you whether its source file is in use, denied or changed. A file in use or denied offers a retry that keeps the current index; a changed or missing file asks for a reindex. This covers sessions, Timeline, Detail, Raw and image previews from every source. History reports `INDEXED_SOURCE_UNAVAILABLE` with a reason, and keeps `STALE_REFERENCE` for evidence that changed. A reindex button from an older view no longer affects a project you opened since.
+
 - DeepSeek Harness now keeps reasoning and tool previews out of assistant reply bodies, including interrupted streams. Search again to refresh stale references to affected sessions.
 
 - Keep empty and whitespace-only reasoning out of Main, its counts and History message bodies. Expanding an empty Claude Code block no longer shows the adjacent answer or skill name. Search again to refresh older OpenCode references or stale references to sessions whose event layers changed.
@@ -51,6 +53,8 @@
 ### 中文
 
 - 某个 JSONL 文件被占用、拒绝访问或无法读取时，其他可读会话仍可使用。适用于 Codex、Claude Code、DeepSeek Harness JSONL、pi、Qoder 和 WorkBuddy。重新索引会列出无法读取的会话，并保留警告，直到会话恢复可读或确认已删除。当前打开的会话受影响时，查看器等待你选择。若没有任何会话可读，或无法确定会话为何缺失，则继续使用原索引。
+
+- 阅读会话时，界面会说明来源文件是被占用、拒绝访问还是已改变。被占用或拒绝访问时可重试读取，沿用当前索引；文件已改变或消失时提示重新索引。适用于所有来源的会话、时间线、详情、Raw 和图片预览。History 以 `INDEXED_SOURCE_UNAVAILABLE` 及原因报告前一种情况，证据改变时仍使用 `STALE_REFERENCE`。旧视图中的重新索引按钮不再影响之后打开的项目。
 
 - DeepSeek Harness 的助手回复正文不再混入推理和工具预览，中断流也按此规则处理。受影响会话的旧引用若失效，请重新搜索。
 

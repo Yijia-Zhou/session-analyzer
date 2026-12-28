@@ -12,7 +12,8 @@ const { accessFailureReason } = require('./source-access');
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 function failure(code, message) { return Object.assign(new Error(message), { code }); }
 function stale(cause) {
-  return Object.assign(failure('INDEXED_SOURCE_STALE', 'The indexed Qoder transcript changed; reindex this project.'), cause && { cause });
+  return Object.assign(failure('INDEXED_SOURCE_STALE', 'The indexed Qoder transcript changed; reindex this project.'),
+    { statusCode: 409 }, cause && { cause });
 }
 function abort(signal) { signal?.throwIfAborted(); }
 function identity(stat) { return { device: String(stat.dev), inode: String(stat.ino) }; }
@@ -59,7 +60,7 @@ async function readQoderSnapshot(filePath, { sessionsRoot, acceptedSnapshot, sig
     return { lines, acceptedBytes: committedBytes, digest, torn, fileIdentity: identity(before) };
   } catch (error) {
     abort(signal);
-    if (acceptedSnapshot && ['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM'].includes(error.code)) throw stale(error);
+    if (acceptedSnapshot && accessFailureReason(error) === 'missing') throw stale(error);
     throw error;
   } finally { await handle?.close(); }
 }

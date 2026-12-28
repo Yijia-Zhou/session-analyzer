@@ -261,8 +261,9 @@ const state = {
   projectRefreshNoticeTimer: 0,
   projectRefreshing: false,
   refreshHistoryMayBeIncomplete: false,
-  staleSessionLoad: false,
-  summaryBeforeStaleRead: null,
+  // Why the selected Session or its Timeline could not be read.
+  sessionReadError: null,
+  summaryBeforeReadError: null,
   failedRefreshGeneration: 0,
   incompleteHistoryIds: new Set(),
   projectChooserRequestId: 0,
@@ -893,16 +894,14 @@ function api(path, options = {}) {
         guard();
         return request(false);
       }
-      const error = new Error(sourceFailureMessage(body?.code, body?.error || `HTTP ${res.status}`));
+      const error = new Error(body?.error || `HTTP ${res.status}`);
       error.status = res.status;
       error.code = body?.code;
-      if (isDeepSeekStaleRead(error)) {
-        // The response may have crossed a blocked replacement without a revision change.
-        if (allowRetry && method === 'GET' && refreshGeneration !== state.failedRefreshGeneration
-            && !init.signal?.aborted) return request(false);
-        error.reason = body?.reason;
-        error.message = t(staleRecoveryKey(error));
-      }
+      error.reason = body?.reason;
+      // The response may have crossed a blocked replacement without a revision change.
+      if (isIndexedSourceStaleError(error) && allowRetry && method === 'GET'
+          && refreshGeneration !== state.failedRefreshGeneration && !init.signal?.aborted) return request(false);
+      error.message = readFailureMessage(error);
       error.details = body?.details;
       error.sessionFallback = body?.sessionFallback;
       throw error;
@@ -980,7 +979,7 @@ function projectName(repoRoot) {
 function setProjectHeader(repoRoot, summary, status = repoRoot ? 'ready' : 'idle') {
   updateProjectSwitchControl({ displayRoot: repoRoot, returnRoot: state.repoRoot });
   if (!el.stateLine) return;
-  state.summaryBeforeStaleRead = null;
+  state.summaryBeforeReadError = null;
   el.stateLine.textContent = summary || '';
   el.stateLine.title = summary || '';
   el.stateLine.dataset.state = status;
@@ -1229,6 +1228,7 @@ const sourceFailureKeys = {
   OPENCODE_BUDGET_EXCEEDED: 'sourceCaptureLimit',
   REFRESH_SESSIONS_UNVERIFIED: 'refreshSessionsUnverified',
   REFRESH_SOURCE_UNAVAILABLE: 'refreshSourceUnavailable',
+  STALE_REFERENCE: 'historyReferenceStale',
 };
 
 function sourceFailureMessage(code, fallback, values) {
@@ -1996,7 +1996,7 @@ function offerSqliteReindex(job) {
   button.textContent = t('deepseekReindexAnyway');
   button.addEventListener('click', () => {
     if (button.isConnected && !button.disabled && job.retainedIndexRevision === state.indexRevision) {
-      refreshCurrentProject(jobId).catch(handleProjectRefreshError);
+      refreshCurrentProject({ confirmSqliteLossJobId: jobId }).catch(handleProjectRefreshError);
     }
   });
   el.projectRefreshStatus.append(warning, button);
@@ -2172,7 +2172,16 @@ async function pollProjectRefreshJob(jobId, requestId) {
   scheduleProjectRefreshPoll(jobId, requestId);
 }
 
-async function refreshCurrentProject(confirmSqliteLossJobId = '') {
+// A stale warning belongs to the view that showed it. A button left over from
+// another view must not refresh the current project.
+function reindexFromWarning(button) {
+  const view = state.readView;
+  if (!view || button.dataset.snapshot !== view.snapshotId) return;
+  refreshCurrentProject({ view }).catch(handleProjectRefreshError);
+}
+
+// With a view, the server refuses the refresh when another page has replaced it.
+async function refreshCurrentProject({ confirmSqliteLossJobId = '', view = null } = {}) {
   if (state.historyViewer || !state.readView || !state.repoRoot || state.projectRefreshing || state.projectRefreshJobId) return false;
   const requestId = state.projectRefreshRequestId + 1;
   const policyId = state.projectPathPolicyId;
@@ -2186,6 +2195,7 @@ async function refreshCurrentProject(confirmSqliteLossJobId = '') {
     const started = await api('/api/project', {
       method: 'POST',
       body: { repoRoot: state.repoRoot, locale: state.locale,
+        ...(view ? viewParameters(view) : {}),
         ...(confirmSqliteLossJobId ? { confirmSqliteLossJobId } : {}),
         ...(state.projectPath?.status === 'valid' ? { projectPathSemantics: state.projectPath.semantics, projectPathKey: state.projectPath.key } : {}),
         ...(policyId ? { projectPathPolicyId: policyId } : {}) },
@@ -2204,7 +2214,9 @@ async function refreshCurrentProject(confirmSqliteLossJobId = '') {
       return handleProjectRefreshPollError(error, state.projectRefreshJobId, requestId);
     }
   } catch (error) {
-    if (requestId === state.projectRefreshRequestId) handleProjectRefreshError(error);
+    if (requestId !== state.projectRefreshRequestId) return false;
+    if (view && await recoverRetiredIndexRevision(error)) return false;
+    handleProjectRefreshError(error.code === 'PROJECT_JOB_ACTIVE' ? new Error(t('projectJobActive')) : error);
     return false;
   }
 }
@@ -2374,22 +2386,32 @@ function timelineDataContextKey() {
   ]);
 }
 
+// Capture after starting the replacement. Switching away and back can reuse
+// the same key, but the original read no longer owns the Timeline.
+function captureTimelineReplacementGuard() {
+  const generation = state.timelineSearchBatchGeneration;
+  const context = timelineDataContextKey();
+  return () => generation === state.timelineSearchBatchGeneration && context === timelineDataContextKey();
+}
+
 function recordTimelineEventState(desiredContext = state.timelineDataContext) {
   return timelineEventStateApi.profileTimelineEventStateSnapshot(state, desiredContext);
 }
 
 function resetCommittedTimelineEventState() {
-  clearStaleSessionError();
+  clearSessionReadError();
   timelineEventStateApi.resetTimelineEventState(state);
   return recordTimelineEventState('');
 }
 
 function commitTimelineEventReplacement(requestContext, events) {
+  if (state.sessionReadError) clearSessionReadError();
   timelineEventStateApi.commitTimelineEventReplacement(state, requestContext, events);
   return recordTimelineEventState(requestContext);
 }
 
 function commitTimelineEventAppend(events) {
+  if (state.sessionReadError) clearSessionReadError();
   timelineEventStateApi.appendTimelineEvents(state, events);
   return recordTimelineEventState(state.timelineDataContext);
 }
@@ -4328,11 +4350,11 @@ function refreshStaleSessionReads() {
     delete state.detailErrors[key];
     staleDetail = true;
   }
-  if (state.staleSessionLoad) {
+  if (state.sessionReadError?.loadFailed) {
     selectSession(state.selectedSessionId, { preserveReadingHistory: true }).catch(showError);
     return;
   }
-  clearStaleSessionError();
+  clearSessionReadError();
   if (staleDetail) {
     advancePresentationRevision('detailPresentationRevision');
     renderTimeline({ preserveAttemptDisclosures: true });
@@ -4360,11 +4382,24 @@ function isIndexedSourceStaleError(error) {
   return error?.status === 409 && error?.code === 'INDEXED_SOURCE_STALE';
 }
 
-function isDeepSeekStaleRead(error) {
-  return state.sourceKind === 'deepseek-harness' && isIndexedSourceStaleError(error);
+// The recorded evidence changed, or its source cannot be opened now.
+function isSourceReadFailure(error) {
+  return isIndexedSourceStaleError(error) || error?.code === 'INDEXED_SOURCE_UNAVAILABLE';
+}
+
+// The guidance for a failed read. The locale, the viewer and the latest
+// refresh attempt can change it, so choose it when it is shown.
+function readFailureMessage(error) {
+  if (isIndexedSourceStaleError(error)) return t(staleRecoveryKey(error));
+  if (error?.code === 'INDEXED_SOURCE_UNAVAILABLE') {
+    return t(error.reason === 'busy' ? 'indexedSourceBusy' : 'indexedSourceDenied');
+  }
+  return sourceFailureMessage(error?.code, error?.message || String(error || ''));
 }
 
 function staleRecoveryKey(error) {
+  // A fixed viewer cannot replace its index.
+  if (state.historyViewer) return 'historyReferenceStale';
   switch (error.reason) {
     case 'sqlite_pending':
     case 'sqlite_shorter':
@@ -4377,15 +4412,24 @@ function staleRecoveryKey(error) {
   }
 }
 
-function renderDetailFailure(error, actionAttribute, retryAction = 'retry-detail') {
+const readRetryKeys = {
+  'retry-detail': 'retryDetail',
+  'retry-raw': 'retryRaw',
+  'retry-timeline': 'retryTimeline',
+  'retry-image': 'retryImage',
+};
+
+// Changed evidence needs a new index, if this viewer can build one. Every
+// other failed read can be tried again.
+function renderReadFailure(error, actionAttribute, retryAction = 'retry-detail') {
+  const message = `<p>${escapeHtml(readFailureMessage(error))}</p>`;
   if (isIndexedSourceStaleError(error)) {
-    const key = staleRecoveryKey(error);
-    const warning = `<div class="notice warning" data-source-stale><p>${escapeHtml(t(key))}</p></div>`;
-    if (key !== 'indexedSourceStaleRecovery') return warning;
-    return `${warning}<button class="smallBtn" type="button" ${actionAttribute}="reindex-project">${escapeHtml(t('reindexCurrentProject'))}</button>`;
+    const warning = `<div class="notice warning" data-source-stale>${message}</div>`;
+    if (staleRecoveryKey(error) !== 'indexedSourceStaleRecovery') return warning;
+    return `${warning}<button class="smallBtn" type="button" ${actionAttribute}="reindex-project" data-snapshot="${escapeHtml(state.readView?.snapshotId || '')}">${escapeHtml(t('reindexCurrentProject'))}</button>`;
   }
-  return `<div class="notice error"><p>${escapeHtml(error?.message || String(error || ''))}</p></div>
-    <button class="smallBtn" type="button" ${actionAttribute}="${retryAction}">${escapeHtml(t(retryAction === 'retry-raw' ? 'retryRaw' : 'retryDetail'))}</button>`;
+  return `<div class="notice error">${message}</div>
+    <button class="smallBtn" type="button" ${actionAttribute}="${retryAction}">${escapeHtml(t(readRetryKeys[retryAction]))}</button>`;
 }
 
 function renderInspectorDetail(event) {
@@ -4431,7 +4475,7 @@ function renderInspectorDetail(event) {
   if (error) {
     return `<section class="inspectorSection">
       <h3>${escapeHtml(t('details'))}</h3>
-      <div class="inspectorDetailBody">${renderDetailFailure(error, 'data-detail-action')}${trajectoryPresentationActive() ? renderEventSearchSupplement(event) : ''}</div>
+      <div class="inspectorDetailBody">${renderReadFailure(error, 'data-detail-action')}${trajectoryPresentationActive() ? renderEventSearchSupplement(event) : ''}</div>
     </section>`;
   }
   return `<section class="inspectorSection">
@@ -6433,7 +6477,7 @@ async function openPiEntryReference(reference, branchId = '', options = {}) {
     if (state.selectedSessionId !== target.sessionId || state.searchScope !== 'session') {
       // Keep the current search and filters. The referenced event is explicitly
       // revealed by the existing event navigation path even when filtered out.
-      await selectSession(target.sessionId, { piNavigation: true, preserveReadingHistory: true });
+      await openSession(target.sessionId, { piNavigation: true, preserveReadingHistory: true });
       if (!current()) return false;
     }
     const navigated = await navigateToLayerEvent(target.layer, target.eventId, {
@@ -6808,7 +6852,7 @@ async function presentPageEvent(target, { restore = false, operation }) {
   applyPageSearchFields({ layer: target.layer });
   state.mainPresentationId = 'timeline';
   syncMainPresentationUi();
-  await selectSession(target.sessionId, { mobileView: 'events' });
+  await openSession(target.sessionId, { mobileView: 'events' });
   assertPageViewCurrent(operation, target.sessionId);
   const contextEnd = Math.min(target.total - 1, target.index + 2);
   if (state.offset <= contextEnd && !await loadTimelineThroughIndex(contextEnd)) {
@@ -6854,7 +6898,7 @@ async function presentPageSearch(query, { restore = false, operation }) {
   const previous = restore ? null : capturePageView();
   applyPageSearchFields(query);
   state.projectSearchSort = 'latest-match-desc';
-  if (query.sessionId) await selectSession(query.sessionId, { mobileView: 'events' });
+  if (query.sessionId) await openSession(query.sessionId, { mobileView: 'events' });
   else await setSearchScope('project', { force: true, mobileView: false });
   assertPageViewCurrent(operation, query.sessionId);
   if (!query.sessionId && state.projectSearchDataContext !== projectSearchDataContextKey()) {
@@ -7459,33 +7503,44 @@ async function drillDownProjectResult(sessionId) {
       <span class="sessionSource" title="${escapeHtml(session.sourceFile)}">${escapeHtml(session.sourceFile)}</span>
     </div>
     ${renderHeaderProjectReturnAction()}${renderSessionReadingRelations(session)}`;
-  renderSessionHistoryNotice(session);
   loadPiOverview(sessionId).catch(showError);
+  return loadProjectResultMatch(returnContext, readingNavigationId, session);
+}
+
+// A card retry needs the same Timeline prefix and selection as the first read.
+async function loadProjectResultMatch(returnContext, readingNavigationId, session) {
+  const { sessionId, eventId, timelineIndex } = returnContext;
+  const selectionIntent = state.eventSelectionIntentId;
+  clearSessionReadError();
+  renderSessionHistoryNotice(session);
+  const timeline = loadTimelineThroughIndex(timelineIndex);
+  const timelineIsCurrent = captureTimelineReplacementGuard();
+  const isCurrent = () => state.projectReturnContext === returnContext
+    && state.readingNavigationId === readingNavigationId
+    && state.eventSelectionIntentId === selectionIntent
+    && timelineIsCurrent();
   const loaded = await Promise.all([
-    loadAnalysis(sessionId),
-    loadTimelineThroughIndex(latest.timelineIndex),
+    loadAnalysis(sessionId, timelineIsCurrent),
+    timeline,
     refreshFileSuggestions(),
-  ]).catch(error => handleSessionLoadError(error, readingNavigationId, 'events'));
-  if (!loaded || !loaded[1]
-      || state.searchScope !== 'session'
-      || state.selectedSessionId !== sessionId
-      || state.projectReturnContext !== returnContext) return false;
-  const event = canonicalTimelineEvent(latest.id);
+  ]).catch(error => handleSessionLoadError(error, readingNavigationId, 'events', {
+    retry: () => loadProjectResultMatch(returnContext, readingNavigationId, session), isCurrent,
+  }));
+  if (!loaded?.[1] || !isCurrent()) return false;
+  const event = canonicalTimelineEvent(eventId);
   if (!event) return false;
   returnContext.pending = false;
   state.selectedEventId = event.id;
   updateSelectedTimelineEvent();
   if (state.searchQuery) {
     const searchKey = searchTargetPreloadKey();
-    const selectionIntent = state.eventSelectionIntentId;
     const target = await materializeSearchEvent(event, 1, { searchKey });
-    if (!searchOperationIsCurrent(searchKey) || selectionIntent !== state.eventSelectionIntentId) return false;
+    if (!searchOperationIsCurrent(searchKey) || !isCurrent()) return false;
     if (target) await activateSearchTarget(target, { scroll: true, syncDetail: false });
   } else {
     scrollToTimelineEvent(event.id);
   }
-  if (state.projectReturnContext !== returnContext || state.searchScope !== 'session'
-      || state.selectedSessionId !== sessionId) return false;
+  if (!isCurrent()) return false;
   renderTimeline();
   updateSelectedTimelineEvent();
   if (state.selectedEventId === event.id) syncStaticEventLink(event);
@@ -7525,21 +7580,40 @@ function renderSessionHistoryBadge(session) {
     : '';
 }
 
-function clearStaleSessionError() {
-  if (state.staleSessionLoad) el.loadMoreBtn.hidden = false;
-  state.staleSessionLoad = false;
-  if (state.summaryBeforeStaleRead !== null) setProjectHeader(state.repoRoot, state.summaryBeforeStaleRead);
+function clearSessionReadError() {
+  if (state.sessionReadError) {
+    state.sessionReadError = null;
+    el.loadMoreBtn.hidden = false;
+    el.sessionHeader.querySelector('[data-session-read-error]')?.remove();
+  }
+  if (state.summaryBeforeReadError !== null) setProjectHeader(state.repoRoot, state.summaryBeforeReadError);
 }
 
-function handleSessionLoadError(error, readingNavigationId, mobileView) {
-  if (!isDeepSeekStaleRead(error)) throw error;
-  if (state.searchScope !== 'session' || state.readingNavigationId !== readingNavigationId) return false;
-  state.staleSessionLoad = true;
-  showError(error);
-  el.sessionHeader.querySelector('[data-incomplete-history]')?.remove();
+function showSessionReadError(error, { loadFailed = false } = {}) {
+  if (!isSourceReadFailure(error)) return;
+  state.sessionReadError = { error, loadFailed };
+  el.sessionHeader.querySelector('[data-session-read-error]')?.remove();
   el.sessionHeader.insertAdjacentHTML('beforeend',
-    `<p class="notice warning" data-source-stale>${escapeHtml(error.message)}</p>`);
+    `<div data-session-read-error>${renderReadFailure(error, 'data-session-action', 'retry-timeline')}</div>`);
+}
+
+function handleSessionLoadError(error, readingNavigationId, mobileView, { retry, isCurrent } = {}) {
+  if (!isSourceReadFailure(error)) throw error;
+  if (state.searchScope !== 'session' || state.readingNavigationId !== readingNavigationId
+      || (isCurrent && !isCurrent())) return false;
+  // One failed request ends the load. The others must not change this state.
+  for (const owner of ['timeline', 'analysis', 'fileSuggestions']) requestOwners[owner].abort();
+  state.timelineRequestId += 1;
+  state.timelineLoading = false;
+  const sessionId = state.selectedSessionId;
+  setTimelineReplacementRetry(timelineDataContextKey(), sessionId,
+    retry || (() => selectSession(sessionId, { preserveReadingHistory: true, mobileView })), isCurrent);
+  showError(error);
+  showSessionReadError(error, { loadFailed: true });
+  el.sessionHeader.querySelector('[data-incomplete-history]')?.remove();
+  // Any later Timeline read that succeeds also fills this panel again.
   el.analysisPanel.replaceChildren();
+  state.deferredAnalysis = true;
   el.resultSummary.replaceChildren();
   if (!state.currentEvents.length) replaceTimelineRoot('', 'non-main');
   resetTimelineScroll();
@@ -7550,7 +7624,7 @@ function handleSessionLoadError(error, readingNavigationId, mobileView) {
 
 function renderSessionHistoryNotice(session) {
   el.sessionHeader.querySelector('[data-incomplete-history]')?.remove();
-  if (!state.staleSessionLoad && sessionHistoryMayBeIncomplete(session)) {
+  if (!state.sessionReadError?.loadFailed && sessionHistoryMayBeIncomplete(session)) {
     const message = session.sourceFile?.endsWith('.sqlite') ? 'deepseekSqliteHistoryNotice' : 'deepseekHistoryNotice';
     el.sessionHeader.querySelector('.sessionMeta')?.insertAdjacentHTML('afterend',
       `<p class="notice warning" data-incomplete-history>${escapeHtml(t(message))}</p>`);
@@ -7674,7 +7748,7 @@ function renderSessions() {
 
 function renderProjectSearchView() {
   if (state.searchScope !== 'project') return;
-  clearStaleSessionError();
+  clearSessionReadError();
   syncMainPresentationUi();
   const active = hasActiveSearchExpression();
   const noResults = active && !state.projectSearchLoading && state.projectSearchTotal === 0;
@@ -7780,7 +7854,7 @@ async function openInheritedSourceSession(button) {
   syncSearchAssistControls();
   renderSearchAssistChips();
   updateProfileApplicabilityUi();
-  const loading = selectSession(sessionId, { mobileView: 'events' });
+  const loading = openSession(sessionId, { mobileView: 'events' });
   const current = captureSelectionGuard();
   await loading;
   if (!current() || state.selectedSessionId !== sessionId) return;
@@ -7801,6 +7875,15 @@ async function openInheritedSourceSession(button) {
   state.selectedEventId = target.id;
   updateSelectedTimelineEvent();
   scrollToTimelineEvent(target.id, { behavior: 'auto' });
+}
+
+// selectSession shows a failed source read in the Session header and returns
+// false. A caller that continues to something in that Session must stop.
+async function openSession(sessionId, options) {
+  const opened = await selectSession(sessionId, options);
+  const failure = state.sessionReadError;
+  if (opened === false && failure?.loadFailed && state.selectedSessionId === sessionId) throw failure.error;
+  return opened;
 }
 
 async function selectSession(sessionId, options = {}) {
@@ -7865,10 +7948,13 @@ async function selectSession(sessionId, options = {}) {
     updateLoadMoreButton();
     return true;
   }
+  state.deferredAnalysis = false;
   const piOverview = loadPiOverview(sessionId);
+  const timeline = loadTimeline(false);
+  const timelineIsCurrent = captureTimelineReplacementGuard();
   const requests = [
-    loadAnalysis(sessionId),
-    loadTimeline(false),
+    loadAnalysis(sessionId, options.settleRequests ? null : timelineIsCurrent),
+    timeline,
     refreshFileSuggestions({ returnOutcome: true }),
   ];
   // Its disclosures affect the scroll geometry saved by browser history.
@@ -7880,7 +7966,9 @@ async function selectSession(sessionId, options = {}) {
       if (result.status === 'rejected') throw result.reason;
       return result.value;
     })
-    : await Promise.all(requests).catch(error => handleSessionLoadError(error, readingNavigationId, options.mobileView));
+    : await Promise.all(requests).catch(error => handleSessionLoadError(error, readingNavigationId, options.mobileView, {
+      isCurrent: timelineIsCurrent,
+    }));
   if (!loaded) return false;
   if (readingNavigationId === state.readingNavigationId
       && selectionIntentId === state.eventSelectionIntentId && options.mobileView) setMobileView(options.mobileView);
@@ -7931,7 +8019,7 @@ function rememberReadingPosition(position) {
 async function selectReadingSession(sessionId, targetEventId = '') {
   // Every reading entrance must respect edits made while the Session's parallel requests settle.
   // Capture after selectSession synchronously establishes the destination context.
-  const loading = selectSession(sessionId, { preserveReadingHistory: true });
+  const loading = openSession(sessionId, { preserveReadingHistory: true });
   const navigationId = state.readingNavigationId;
   const intent = state.eventSelectionIntentId;
   const scope = readingScopeKey();
@@ -8487,7 +8575,7 @@ function restoreDeferredAnalysis() {
   });
 }
 
-async function loadAnalysis(sessionId) {
+async function loadAnalysis(sessionId, timelineIsCurrent = null) {
   const requestId = state.analysisRequestId + 1;
   const requestLocale = state.locale;
   const requestScope = state.searchScope;
@@ -8495,11 +8583,13 @@ async function loadAnalysis(sessionId) {
   const requestContext = JSON.stringify([sessionId, requestScope, requestLocale]);
   const owner = requestOwners.analysis.start(requestContext);
   let analysis;
+  let superseded = false;
   try {
     analysis = await api(`/api/sessions/${encodeURIComponent(sessionId)}/analysis`, { signal: owner.controller.signal });
   } catch (error) {
     if (isIntentionalAbort(error)) return;
-    throw error;
+    if (!timelineIsCurrent || timelineIsCurrent() || !isSourceReadFailure(error)) throw error;
+    superseded = true;
   } finally {
     requestOwners.analysis.finish(owner);
   }
@@ -8508,6 +8598,13 @@ async function loadAnalysis(sessionId) {
       || requestScope !== state.searchScope
       || state.searchScope !== 'session'
       || requestLocale !== state.locale) return;
+  if (superseded) {
+    // The new Timeline may already be visible. Otherwise its commit resumes analysis.
+    el.analysisPanel.replaceChildren();
+    state.deferredAnalysis = true;
+    if (state.timelineDataContext === timelineDataContextKey()) restoreDeferredAnalysis();
+    return;
+  }
   state.deferredAnalysis = false;
   const planCount = analysis.counts.planEvents ?? analysis.counts.planArtifacts;
   const issueCount = analysis.counts.issueEvents ?? analysis.counts.failedCommands;
@@ -8692,7 +8789,7 @@ async function changeLayer(layerId, options = {}) {
 
 function updateLoadMoreButton() {
   if (!el.loadMoreBtn) return;
-  el.loadMoreBtn.hidden = state.staleSessionLoad;
+  el.loadMoreBtn.hidden = Boolean(state.sessionReadError?.loadFailed);
   const readingPending = state.readingRestoration?.current();
   const replacementRetry = currentTimelineReplacementRetry();
   const hasMore = !historyExcerptActive() && (Boolean(replacementRetry) || state.offset < state.timelineTotal);
@@ -9052,18 +9149,20 @@ async function loadTimeline(append, options = {}) {
     return true;
   } catch (error) {
     if (isIntentionalAbort(error)) return false;
-    if (!append
-        && requestOwners.timeline.isCurrent(owner)
+    if (requestOwners.timeline.isCurrent(owner)
         && requestId === state.timelineRequestId
         && sessionId === state.selectedSessionId
         && requestContext === timelineDataContextKey()) {
-      const retryOptions = {
-        preserveEvidence: options.preserveEvidence,
-        keepScroll: options.keepScroll,
-        viewportPolicy: options.viewportPolicy,
-        allowSearchTargetPreload: options.allowSearchTargetPreload,
-      };
-      setTimelineReplacementRetry(requestContext, sessionId, () => loadTimeline(false, retryOptions));
+      if (!append) {
+        const retryOptions = {
+          preserveEvidence: options.preserveEvidence,
+          keepScroll: options.keepScroll,
+          viewportPolicy: options.viewportPolicy,
+          allowSearchTargetPreload: options.allowSearchTargetPreload,
+        };
+        setTimelineReplacementRetry(requestContext, sessionId, () => loadTimeline(false, retryOptions));
+      }
+      showSessionReadError(error);
     }
     throw error;
   } finally {
@@ -9131,6 +9230,7 @@ async function loadTimelineThroughIndex(timelineIndex) {
         && sessionId === state.selectedSessionId
         && requestContext === timelineDataContextKey()) {
       setTimelineReplacementRetry(requestContext, sessionId, () => loadTimelineThroughIndex(timelineIndex));
+      showSessionReadError(error);
     }
     throw error;
   } finally {
@@ -9205,6 +9305,7 @@ async function refreshTimelineFindState(options = {}) {
         && requestContext === timelineDataContextKey()) {
       const retryOptions = { ...options };
       setTimelineReplacementRetry(requestContext, sessionId, () => refreshTimelineFindState(retryOptions));
+      showSessionReadError(error);
     }
     throw error;
   } finally {
@@ -9294,7 +9395,7 @@ function renderEventBody(event, display) {
     return `<div class="eventBody">${renderTimelineSections(detail.timelineSections, preview)}${renderEventSearchSupplement(event)}</div>`;
   }
   if (error) {
-    return `<div class="eventBody">${renderDetailFailure(error, 'data-action')}${renderEventSearchSupplement(event)}</div>`;
+    return `<div class="eventBody">${renderReadFailure(error, 'data-action')}${renderEventSearchSupplement(event)}</div>`;
   }
   const snippet = event.hasSearchHit && event.snippet
     ? `<div class="eventPreview eventLoadingSnippet">${escapeHtml(i18n.messagePreview(event, event.snippet, state.locale))}</div>`
@@ -11768,14 +11869,14 @@ async function showRaw(event, options = {}) {
   } catch (error) {
     if (isIntentionalAbort(error)) return false;
     owner.controller.abort();
-    if ((isIndexedSourceStaleError(error) || Object.hasOwn(sourceFailureKeys, error?.code))
+    if ((isSourceReadFailure(error) || Object.hasOwn(sourceFailureKeys, error?.code))
         && requestOwners.rawReferences.isCurrent(owner)
         && isCurrentDetailSelection('rawRefs', rawKey, event.id, selectionContext)) {
       renderDetailShell({
         title: t('rawRefs'),
         subtitle: rawRefsSubtitle(event),
         actions: [renderBackToProjectResultsAction(), renderPiEntryActions(event), renderReadFromHereAction(), `<button class="smallBtn" type="button" data-detail-action="inspect">${escapeHtml(t('inspectEvent'))}</button>`].filter(Boolean).join(''),
-        body: `<div class="rawRefsView">${renderDetailFailure(detailErrorState(error), 'data-detail-action', 'retry-raw')}</div>`,
+        body: `<div class="rawRefsView">${renderReadFailure(error, 'data-detail-action', 'retry-raw')}</div>`,
       });
       return true;
     }
@@ -12072,6 +12173,12 @@ el.sessionList.addEventListener('keydown', (event) => {
 });
 
 el.sessionHeader?.addEventListener('click', (event) => {
+  const readAction = event.target.closest('[data-session-action]');
+  if (readAction) {
+    if (readAction.dataset.sessionAction === 'reindex-project') reindexFromWarning(readAction);
+    else retrySessionRead(readAction).catch(showError);
+    return;
+  }
   const related = event.target.closest('[data-reading-session]');
   if (related) { openRelatedReadingSession(related).catch(showError); return; }
   if (event.target.closest('[data-reading-back]')) {
@@ -12087,6 +12194,7 @@ for (const button of el.mobileViewButtons) {
 }
 
 el.timeline.addEventListener('click', (event) => {
+  if (handleImageAction(event)) return;
   if (event.target.closest('.searchSupplement')) return;
   if (event.target.closest('.toolAttempts details')) return;
   if (handleReadingAction(event)) return;
@@ -12130,7 +12238,7 @@ el.timeline.addEventListener('click', (event) => {
   const actionTarget = event.target.closest('[data-action]');
   const action = actionTarget?.dataset.action || 'inspect';
   if (action === 'reindex-project') {
-    refreshCurrentProject().catch(handleProjectRefreshError);
+    reindexFromWarning(actionTarget);
   } else if (action === 'navigate-linked-event') {
     event.preventDefault();
     event.stopPropagation();
@@ -12180,17 +12288,48 @@ function showImagePreviewError(event) {
       || url.searchParams.get('snapshotId') !== origin.snapshotId) return;
   checkViewState(origin).then(payload => {
     const current = payload.currentState || payload;
-    if (origin === state.readView && !sameView(origin, current)) return recoverIndexRevision(current);
+    if (origin !== state.readView) return undefined;
+    return sameView(origin, current) ? explainImageFailure(image, url) : recoverIndexRevision(current);
   }).catch(error => {
     if (origin === state.readView && error.status === 409) requireExplicitReload();
   });
+}
+
+const imageErrorText = () => i18n.t(state.locale, 'renderer', 'imageError');
+
+// An image element does not say why it failed, so read the image again.
+async function explainImageFailure(image, { pathname, search }) {
+  const error = await api(pathname + search).catch(failure => failure);
+  if (!image.isConnected || isIntentionalAbort(error)) return;
+  // Without a status, the server sent an image after all, or did not answer.
+  // A 4xx response rejects the image itself, so reading it again cannot help.
+  const failure = isSourceReadFailure(error) ? error
+    : !(error?.status >= 400 && error.status < 500) && { message: imageErrorText() };
+  if (!failure) return;
+  image.closest('figure').querySelector('.imagePreviewError').innerHTML
+    = renderReadFailure(failure, 'data-image-action', 'retry-image');
+}
+
+function handleImageAction(event) {
+  const button = event.target.closest('[data-image-action]');
+  if (!button) return false;
+  if (button.dataset.imageAction === 'reindex-project') {
+    reindexFromWarning(button);
+    return true;
+  }
+  const figure = button.closest('figure');
+  const image = figure.querySelector('img');
+  figure.classList.remove('failed');
+  figure.querySelector('.imagePreviewError').textContent = imageErrorText();
+  image.src = image.getAttribute('src');
+  return true;
 }
 
 el.timeline.addEventListener('error', showImagePreviewError, true);
 el.detail.addEventListener('error', showImagePreviewError, true);
 
 el.detail.addEventListener('click', (event) => {
-  if (handleReadingAction(event)) return;
+  if (handleImageAction(event) || handleReadingAction(event)) return;
   if (event.target.closest('[data-reading-back]')) {
     backToReadingPosition().catch(showError);
     return;
@@ -12259,7 +12398,7 @@ el.detail.addEventListener('click', (event) => {
     return;
   }
   if (action === 'reindex-project') {
-    refreshCurrentProject().catch(handleProjectRefreshError);
+    reindexFromWarning(actionButton);
     return;
   }
   const key = state.detailSelectionKey.replace(/^raw:/, '');
@@ -12451,15 +12590,26 @@ el.legacyRawNotice?.addEventListener('click', (event) => {
   renderLegacyRawNotice();
 });
 
-el.loadMoreBtn.addEventListener('click', () => {
+async function continueTimeline() {
   if (historyExcerptActive()) return;
   hideSearchAssist();
-  if (currentTimelineReplacementRetry()) {
-    retryTimelineReplacement().catch(showError);
-    return;
+  if (currentTimelineReplacementRetry()) await retryTimelineReplacement();
+  else await loadTimeline(true, { paginationIntent: paginationIntent('explicit-load-more') });
+}
+
+// Excerpts stay on the page until the Timeline that contains them has loaded.
+async function retrySessionRead(button) {
+  const focused = document.activeElement === button;
+  try {
+    await (historyExcerptActive() ? runHistoryAction('continue', continueHistoryReading) : continueTimeline());
+  } finally {
+    // A retry that failed again replaced the button.
+    if (focused && document.activeElement === document.body) {
+      el.sessionHeader.querySelector('[data-session-action="retry-timeline"]')?.focus({ preventScroll: true });
+    }
   }
-  loadTimeline(true, { paginationIntent: paginationIntent('explicit-load-more') }).catch(showError);
-});
+}
+el.loadMoreBtn.addEventListener('click', () => { continueTimeline().catch(showError); });
 el.analysisPanel?.addEventListener('click', (event) => {
   if (event.target.closest('[data-analysis-retry]')) {
     restoreDeferredAnalysis();
@@ -12813,7 +12963,7 @@ function showError(error) {
   if (state.selectingProject) {
     setProjectHeader('', error.message, 'error');
   } else {
-    if (isDeepSeekStaleRead(error)) state.summaryBeforeStaleRead ??= el.stateLine.textContent;
+    if (isSourceReadFailure(error)) state.summaryBeforeReadError ??= el.stateLine.textContent;
     el.stateLine.textContent = error.message;
     el.stateLine.title = error.message;
     el.stateLine.dataset.state = 'error';

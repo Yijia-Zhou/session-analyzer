@@ -37,6 +37,8 @@ For session ID conflicts, preserve all originals. Compare the histories before s
 | `DEEPSEEK_ZSTD_UNAVAILABLE` | Restart with a Node runtime providing built-in Zstandard support; see below. / 使用具备内置 Zstandard 支持的 Node 重启，见下文。 |
 | `DEEPSEEK_FORMAT_VERSION_UNSUPPORTED` | Preserve the artifact and check whether a newer Analyzer supports its format; do not rewrite its version header. / 保留工件，检查新版 Analyzer 是否支持其格式，不要改写版本头。 |
 | `DEEPSEEK_STORAGE_INVALID` | Inspect the message and obtain a valid original/export; report corruption without modifying the transcript. / 查看消息并获取有效原件／导出；报告损坏，不修改转录。 |
+| `INDEXED_SOURCE_UNAVAILABLE` | A read failed because the source file is in use (`busy`) or access is denied (`permission_denied`). Close the program that locks the file or restore your read permission, then retry the same read. You do not need to reindex or restart. / 来源文件被占用（`busy`）或拒绝访问（`permission_denied`），因此读取失败。请关闭锁定文件的程序或恢复读取权限，然后重试同一读取，无需重新索引或重启。 |
+| `INDEXED_SOURCE_STALE`, `STALE_REFERENCE` | The indexed records changed, were replaced or disappeared. In the viewer, reindex the current project. For History, restart the service and search again. New records at the end of a JSONL file do not cause this for most sources; DeepSeek Harness needs a new index. / 已索引的记录发生变化、被替换或已消失。在查看器中请重新索引当前项目；使用 History 时请重启服务并重新搜索。对多数来源，仅在 JSONL 文件末尾新增记录不会触发此错误；DeepSeek Harness 则需要重新索引。 |
 | `DEEPSEEK_SOURCE_BUSY` | Let the writer finish or use a consistent copied snapshot, then retry. / 等待写入完成或使用一致的复制快照，再重试。 |
 
 ## Native pi diagnostics in this checkout / 此 checkout 的原生 pi 诊断
@@ -50,7 +52,6 @@ Use `--source pi` with `--pi-home` pointing to the agent directory containing `s
 | `PI_HEADER_INVALID` | Check that the input is native pi JSONL with a session header, ID and cwd. / 核验输入是包含 session header、ID 和 cwd 的原生 pi JSONL。 |
 | `PI_TORN_TAIL`, `PI_SOURCE_BUSY` | An incomplete final line is excluded, or the source changed during indexing. Wait for the writer and rebuild. / 未完成的末行会排除，或来源在索引时变化；等待 writer 后重建。 |
 | `PI_TREE_INVALID` | Inspect Protocol/Raw fallback; missing or conflicting ancestry is not interpreted as a conversation. / 检查 Protocol／Raw 回退；缺失或冲突的祖先关系不会被解释为对话。 |
-| `INDEXED_SOURCE_STALE` / `STALE_REFERENCE` | Accepted evidence changed or disappeared. Rebuild/restart and search again; a later append alone is outside the old snapshot. / 已接纳依据变化或消失；重建／重启并重新搜索，之后的追加本身不属于旧快照。 |
 
 ## Codex legacy Raw lookup capacity / Codex 旧式 Raw 定位容量
 

@@ -79,7 +79,8 @@ async function buildOpenCodeIndex({ sourceHome = storage.defaultOpenCodeHome(), 
     let rawEventCount = 0;
     for (const meta of captured.sessions) {
       signal?.throwIfAborted();
-      const snapshot = await resource.withReader(() => storage.readOpenCodeSnapshot(captured.snapshotRoot, meta, { signal }));
+      const snapshot = await resource.withReader(() => storage.readOpenCodeSnapshot(captured.snapshotRoot, meta, { signal }))
+        .catch((error) => { throw storage.normalizeError(error); });
       const entries = [{
         role: 'opencode_session_snapshot', pathIdentity: meta.fileName,
         existence: 'present', kind: 'file', policy: 'exact',

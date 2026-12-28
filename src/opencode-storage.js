@@ -12,6 +12,7 @@ const { performance } = require('node:perf_hooks');
 const { isPathInsideOrSame, resolveFsPath } = require('./shared/fs-path');
 const { createProjectPathContext, projectPathFor, projectSelection } = require('./project-path-context');
 const { projectPathContains } = require('./shared/project-path');
+const { accessFailureReason } = require('./source-access');
 const { loadSqlite, sqliteFailureKind } = require('./sqlite-errors');
 
 const INLINE_PROFILE = 'opencode-2.1.4';
@@ -576,8 +577,10 @@ async function readOpenCodeSnapshot(snapshotRoot, metadata, { signal } = {}) {
       || (metadata.messageCount !== undefined && snapshot.messages.length !== metadata.messageCount)) throw stale();
     return snapshot;
   } catch (cause) {
-    if (cause.name === 'AbortError') throw cause;
-    if (cause.code === 'INDEXED_SOURCE_STALE') throw cause;
+    if (cause.name === 'AbortError' || cause.code === 'INDEXED_SOURCE_STALE') throw cause;
+    // A missing or unusable file shows that the snapshot changed. Another I/O
+    // failure does not.
+    if (cause.code && accessFailureReason(cause) !== 'missing') throw cause;
     throw stale();
   } finally { await handle?.close(); }
 }
