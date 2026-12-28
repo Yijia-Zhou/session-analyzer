@@ -39,6 +39,66 @@ test('malformed page pins remain invalid even with no displayed view or selected
   await assert.rejects(page.showSearch({ q: 'sample', snapshotId: 'malformed' }), { status: 400, code: 'INVALID_SNAPSHOT_ID' });
 });
 
+test('initial page reads keep caller pins and cannot move to a replacement view', async () => {
+  const first = captureView({ indexRevision: 1, snapshotId: firstId });
+  const ready = Promise.withResolvers();
+  let view = null;
+  const requests = [];
+  const page = createPageApi({
+    displayedView: () => view,
+    initialView: () => ready.promise,
+    api: async path => { requests.push(path); return { id: 'e' }; },
+  });
+  const options = { sessionId: 's', eventId: 'e', snapshotId: firstId };
+  const read = page.getEvent(options);
+  const wrong = assert.rejects(page.getEvent({ ...options, snapshotId: secondId }),
+    { status: 409, code: 'INDEX_REVISION_RETIRED' });
+  options.snapshotId = secondId;
+  view = first;
+  ready.resolve({ view });
+  assert.equal((await read).id, 'e');
+  await wrong;
+  assert.equal(requests.length, 1);
+  assert.equal(new URL(requests[0], 'https://example.test').searchParams.get('snapshotId'), firstId);
+  view = null;
+  const pending = page.getSnapshot();
+  view = captureView({ indexRevision: 1, snapshotId: secondId });
+  await assert.rejects(pending, { status: 409, code: 'INDEX_REVISION_RETIRED' });
+});
+
+test('a search cancelled before the first view cannot overwrite a newer action', async () => {
+  const ready = Promise.withResolvers();
+  let view = null;
+  let owner = 0;
+  const page = createPageApi({
+    displayedView: () => view,
+    initialView: () => ready.promise,
+    beginNavigation() {
+      const assigned = ++owner;
+      return { current: () => assigned === owner };
+    },
+    presentSearch: () => assert.fail('Cancelled navigation must not update the page'),
+  });
+  const search = page.showSearch({ q: 'old choice' });
+  owner++;
+  view = captureView({ indexRevision: 1, snapshotId: firstId });
+  ready.resolve({ view });
+  await assert.rejects(search, { status: 409, code: 'NAVIGATION_CANCELLED' });
+});
+
+test('startup errors reach waiting readers without hiding malformed pins', async () => {
+  const error = Object.assign(new Error('Cannot establish the first view'), { status: 500 });
+  const page = createPageApi({
+    displayedView: () => null,
+    initialView: async () => ({ error }),
+    api: () => assert.fail('A startup error must not cause a second lookup'),
+  });
+  await assert.rejects(page.getSnapshot(), e => e === error);
+  await assert.rejects(page.listSessions(), e => e === error);
+  await assert.rejects(page.searchEvents({ q: 'test' }), e => e === error);
+  await assert.rejects(page.listSessions({ snapshotId: '' }), { status: 400, code: 'INVALID_SNAPSHOT_ID' });
+});
+
 test('static page pins distinguish malformed inputs from other export versions and numeric revisions', async () => {
   const version = 'a'.repeat(64);
   const state = { projectSelected: true, staticExport: { dataVersion: version }, indexRevision: version };

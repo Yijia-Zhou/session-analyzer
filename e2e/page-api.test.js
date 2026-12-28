@@ -86,7 +86,26 @@ for (const mode of ['server', 'static']) {
     const errors = [];
     page.on('request', (request) => requests.push(new URL(request.url())));
     page.on('pageerror', (error) => errors.push(error.message));
-    await page.goto(url);
+    // The page API is visible before the static transport has loaded. Even
+    // an explicit current read must never fall back to the live server.
+    if (mode === 'static') {
+      const config = Promise.withResolvers();
+      await page.route('**/static-config.json', async route => {
+        await config.promise;
+        await route.continue();
+      }, { times: 1 });
+      await page.goto(url);
+      await page.evaluate(() => {
+        const api = globalThis.sessionAnalyzer;
+        window.earlyReads = Promise.allSettled([api.getSnapshot(), api.listSessions({ current: true })]);
+      });
+      config.resolve();
+      const values = await page.evaluate(async () => (await window.earlyReads).map(({ value, reason }) =>
+        reason ? [reason.status, reason.code] : value.indexRevision));
+      assert.equal(requests.some(request => request.pathname.startsWith('/api/')), false, JSON.stringify(values));
+      assert.match(values[0], /^[\da-f]{64}$/);
+      assert.equal(values[1], values[0]);
+    } else await page.goto(url);
     await page.locator('#timeline article[data-event-id]').first().waitFor({ state: 'attached' });
     assert.equal(await page.evaluate(() => globalThis.sessionAnalyzer.version), 1);
     const pin = await invoke(page, 'getSnapshot', {});
@@ -191,6 +210,18 @@ for (const mode of ['server', 'static']) {
     await inlineDetail.waitFor({ state: 'visible' });
     assert.ok((await inlineDetail.boundingBox()).height <= 0.24 * 850 + 2);
     assert.equal(context.pages().length, 1);
+    if (mode === 'static') {
+      await page.route('**/static-config.json', route => route.fulfill({ status: 500 }));
+      await page.goto(url);
+      const failed = await page.evaluate(async pin => {
+        const api = window.sessionAnalyzer;
+        return (await Promise.allSettled([api.listSessions(pin), api.listSessions({ ...pin, current: true }),
+          api.listSessions({ indexRevision: 'bad' }), api.listSessions({ indexRevision: 'bad', current: true }),
+        ])).map(({ reason }) => [reason?.status, reason?.code]);
+      }, pin);
+      assert.deepEqual(failed, [[500, 'STATIC_EXPORT_INVALID'], [500, 'STATIC_EXPORT_INVALID'],
+        [400, 'INVALID_INDEX_REVISION'], [400, 'INVALID_INDEX_REVISION']]);
+    }
     assert.deepEqual(errors, []);
     const origin = new URL(url).origin;
     assert(requests.every((request) => request.origin === origin));

@@ -84,6 +84,85 @@ async function holdBeforeServer(page, matcher) {
   return { started: started.promise, release: release.resolve };
 }
 
+test('page reads wait for the initial state and use the first displayed snapshot', timeout, async t => {
+  const reader = await startReader(t, 'codex');
+  const { page, requests } = await tabs(t, reader);
+  const { input, record } = await locators(reader.base);
+  const hold = await holdBeforeServer(page, '**/api/state*');
+  await page.goto(reader.base);
+  await hold.started;
+  await page.evaluate(({ input, record }) => {
+    const api = window.sessionAnalyzer;
+    window.earlyReads = Promise.allSettled([
+      api.getSnapshot(), api.searchEvents({ q: 'SNAPSHOT_A' }), api.listSessions(),
+      api.getEvent(input), api.getEventDetail(input), api.readAround({ ...input, includeDetail: true }),
+      api.getRawRecord({ sessionId: input.sessionId, rawId: record.rawId }),
+      api.getRawRecord({ file: record.file, line: record.line }),
+      api.showSearch({ q: 'SNAPSHOT_A', sessionId: input.sessionId }),
+    ]);
+  }, { input, record });
+  const before = requests.filter(url => url.pathname.startsWith('/api/')).map(url => url.pathname);
+  hold.release();
+  const results = await page.evaluate(async () => (await window.earlyReads).map(({ value, reason }) =>
+    reason ? [reason.status, reason.code] : value));
+  assert.deepEqual(before, ['/api/state']);
+  assert.deepEqual(results[0], { indexRevision: reader.initial.indexRevision, snapshotId: reader.initial.snapshotId });
+  assert.equal(results[1].total, 1);
+  assert.equal(results[2].sessions[0].id, input.sessionId);
+  for (const result of results.slice(3, -1)) assert.match(JSON.stringify(result), /SNAPSHOT_A/);
+  assert.equal(results.at(-1).total, 1);
+  assert.equal(new URL(page.url()).hash, results.at(-1).permalink);
+  for (const url of requests.filter(url => /^\/api\/(?:sessions|raw)/.test(url.pathname))) assertPin(url, reader.initial);
+});
+
+test('early page navigation reports an initial Session list failure without changing the UI', timeout, async t => {
+  const reader = await startReader(t, 'codex');
+  const { page } = await tabs(t, reader);
+  const { input } = await locators(reader.base);
+  const hold = await holdBeforeServer(page, '**/api/state*');
+  await page.route(/\/api\/sessions\?/, route => route.fulfill({
+    status: 500, json: { error: 'Synthetic list failure', code: 'INITIAL_LIST_FAILED' },
+  }), { times: 1 });
+  await page.goto(reader.base);
+  await hold.started;
+  await page.evaluate(sessionId => {
+    window.earlySearch = window.sessionAnalyzer.showSearch({ q: 'SNAPSHOT_A', sessionId })
+      .catch(({ status, code }) => [status, code]);
+  }, input.sessionId);
+  hold.release();
+  assert.deepEqual(await page.evaluate(() => window.earlySearch), [500, 'INITIAL_LIST_FAILED']);
+  assert.equal(await page.locator('#searchInput').inputValue(), '');
+  assert.equal(new URL(page.url()).hash, '');
+  const list = await page.evaluate(() => window.sessionAnalyzer.listSessions());
+  assert.equal(list.sessions[0].id, input.sessionId);
+});
+
+test('a fresh project chooser reports an unavailable index without waiting for a selection', timeout, async t => {
+  const reader = await startReader(t, 'pi');
+  const { page, writer, requests } = await tabs(t, reader);
+  const status = await writer.evaluate(async codexHome => (await fetch('/api/source', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source: 'codex', codexHome }),
+  })).status, reader.home);
+  assert.equal(status, 200);
+  const hold = await holdBeforeServer(page, '**/api/state*');
+  await page.goto(reader.base);
+  await hold.started;
+  await page.evaluate(() => {
+    const api = window.sessionAnalyzer;
+    window.checkUnavailable = async () => (await Promise.allSettled([
+      api.getSnapshot(), api.searchEvents({ q: 'test' }), api.listSessions(), api.showSearch({ q: 'test' }),
+    ])).map(({ reason }) => [reason?.status, reason?.code]);
+    window.earlyReads = window.checkUnavailable();
+  });
+  hold.release();
+  const expected = Array(4).fill([409, 'INDEX_UNAVAILABLE']);
+  assert.deepEqual(await page.evaluate(() => window.earlyReads), expected);
+  await page.locator('body[data-project-mode="selecting"]').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.checkUnavailable()), expected);
+  assert.equal(requests.some(url => url.pathname.startsWith('/api/sessions')), false);
+});
+
 test('a delayed Claude preview cannot put a green pixel beside the red snapshot text', timeout, async t => {
   const reader = await startReader(t, 'claude-code');
   const { page, writer, requests, rebuild } = await tabs(t, reader);

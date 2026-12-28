@@ -29,6 +29,7 @@ CI compares the Node 24 Linux and Windows tree hashes for the same fixture. Git 
 | Check / 检查 | Evidence / 依据 |
 | --- | --- |
 | Fixed-route and dynamic-route parity / 固定与动态路由一致性 | Both locales; Main, Protocol, and Raw; literal and structural filters, pagination edges, folded/default Detail, image bytes, both lineage relations and exact Raw lookup. The shared test compares normal responses and shared errors. / 双语、三层、文本与结构条件、分页边界、默认与折叠详情、图片字节、两类 Turn 关系与准确 Raw 回读。对比一般响应及共有错误。 |
+| Page startup / 页面启动 | Hold the first live state request or static configuration request. Check early reads, the empty chooser, cancelled navigation and the absence of live requests from a static page. / 暂停首个在线状态请求或静态配置请求，检查提前读取、未选项目、导航取消以及静态页未发起在线 API 请求。 |
 | Page API / 页面 API | Independent event search oracle, structural offsets, local/portable links, cursor boundaries, normalized byte budget, invalidation, Current Session and Project scopes, highlight states and current-tab history. / 独立检索对照、结构偏移、本地及可移植链接、游标边界、归一字节预算、失效、会话与项目范围、高亮及当前标签页历史。 |
 | Export contract / 导出契约 | Repeat after source relocation; size and path checks; file-vs-manifest checks; no exporter home, and retained destination after rejected replacement. / 来源迁移后复测，大小及路径检查、清单与实际文件一致、导出目录无构建机路径，拒绝替换时保留既有目标。 |
 | Browser / 浏览器 | Pure static server under a subpath, with both viewer modes covering page APIs. Check same origin in both modes and no `/api/` requests in static mode. / 纯静态服务器在子路径托管，两个模式覆盖页面 API。两模式检查同源，静态模式另外检查无 `/api/` 请求。 |

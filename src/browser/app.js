@@ -66,8 +66,13 @@ const { queryPagination } = require('../shared/query-pagination');
 const { loadStaticTransport } = require('./static-transport');
 const { STATIC_EXPORT_MARKER } = require('../shared/static-metadata');
 
+const staticPage = Boolean(document.querySelector(`meta[name="${STATIC_EXPORT_MARKER}"]`));
 let staticTransport = null;
 let staticTransportProbe = null;
+// Settle at the first view decision, without waiting for a user to pick a
+// project or for Timeline and Detail to finish loading.
+let completeInitialView;
+const initialView = new Promise(resolve => { completeInitialView = resolve; });
 
 function isTransportRevision(value) {
   return staticTransport ? value === staticTransport.config.dataVersion : Number.isSafeInteger(value);
@@ -5244,6 +5249,7 @@ function setAnalyzerDisabled(disabled) {
 }
 
 function setProjectMode(selecting) {
+  if (selecting) completeInitialView({});
   state.selectingProject = selecting;
   state.projectSelected = !selecting;
   if (!selecting) {
@@ -5535,6 +5541,7 @@ function applyAppState(appState, draft = null) {
       view = captureView(appState, t('snapshotUpgradeRequired'));
     } catch (error) {
       if (error.code !== 'SNAPSHOT_ID_REQUIRED') throw error;
+      completeInitialView({ error });
       requireExplicitReload(error.message);
       return false;
     }
@@ -5560,6 +5567,7 @@ function applyAppState(appState, draft = null) {
   }
   state.indexRevision = view.indexRevision;
   state.readView = view;
+  completeInitialView({ view });
   updateProjectRefreshControl();
   state.refreshHistoryMayBeIncomplete = appState.refreshFailure?.historyMayBeIncomplete === true;
   state.legacyRawLookup = appState.capabilities?.legacyRawLookup || null;
@@ -6774,13 +6782,17 @@ async function presentPageSearch(query, { restore = false, operation }) {
 
 const pageReaderOptions = {
   displayedView: () => state.readView,
+  initialView: () => state.indexRevision ? null : initialView,
+  staticPage,
   api: (path, options) => api(path, { ...options, preserveLocale: true }),
   presentEvent: presentPageEvent,
   presentSearch: presentPageSearch,
 };
 globalThis.sessionAnalyzer = createPageApi({
   ...pageReaderOptions,
-  beginNavigation: () => pageViewNavigation.start(),
+  // Only public navigation waits for the initial UI. Restoring a fragment
+  // is itself part of initialization and uses its own operation below.
+  beginNavigation: () => ({ ...pageViewNavigation.start(), ready: initialPageLoad }),
 });
 
 // A fragment is an interactive read. The public page API reports retirement
@@ -6913,7 +6925,7 @@ for (const input of ['pointerdown', 'wheel', 'touchstart', 'touchmove', 'keydown
 async function init() {
   const requestedLocale = pageViewFragment()?.get('locale');
   if (requestedLocale) state.locale = i18n.resolveLocale(requestedLocale);
-  if (document.querySelector(`meta[name="${STATIC_EXPORT_MARKER}"]`)) await initializeDataTransport();
+  if (staticPage) await initializeDataTransport();
   setMobileView(state.mobileView, { scroll: false });
   try {
     const appState = await api('/api/state');
@@ -12690,4 +12702,8 @@ function showError(error) {
 }
 
 applyStaticLocale();
-init().catch(showError);
+let initialPageLoad = init().catch(error => {
+  completeInitialView({ error });
+  showError(error);
+  return { error };
+}).finally(() => { initialPageLoad = null; });

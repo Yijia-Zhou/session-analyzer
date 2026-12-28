@@ -112,6 +112,8 @@ function eventPermalink(sessionId, event) {
 function createPageApi({
   api,
   displayedView,
+  initialView,
+  staticPage = false,
   observeState,
   permalink = eventPermalink,
   beginNavigation = () => ({ current: () => true }),
@@ -131,13 +133,25 @@ function createPageApi({
     return pageApiError('STALE_CURSOR', 'Read cursor no longer matches the selected data', 409);
   }
 
+  function unavailable() {
+    return pageApiError('INDEX_UNAVAILABLE', 'A selected, indexed project is required', 409);
+  }
+
+  // Only wait for startup. Once a view has existed, its disappearance must
+  // never let an old call acquire the next project's view.
+  async function firstView(pins = {}, cursor) {
+    const first = await initialView?.();
+    if (first?.view && first.view === displayedView()) return first.view;
+    assertPinSyntax(pins, staticPage);
+    if (first?.error) throw first.error;
+    if (cursor) throw staleCursor();
+    if (!first || first.view || pins.indexRevision !== undefined || pins.snapshotId !== undefined) throw retiredView();
+    throw unavailable();
+  }
+
   async function captureContext(signal, locale, { indexRevision, snapshotId } = {}, { current = false, cursor } = {}) {
-    const origin = current ? undefined : displayedView?.();
     const pins = { indexRevision, snapshotId };
-    if (displayedView && !current && !origin) {
-      assertPinSyntax(pins);
-      throw cursor ? staleCursor() : retiredView();
-    }
+    const origin = current || !displayedView ? undefined : displayedView() || await firstView(pins, cursor);
     const payload = await whileOwned({ origin }, () => api(withQuery('/api/state', { locale }), { signal }))
       .catch(error => {
         // Source selection can clear the index before the next job starts.
@@ -150,7 +164,7 @@ function createPageApi({
       assertPinSyntax(pins);
       if (cursor) throw staleCursor();
       if (origin || indexRevision !== undefined || snapshotId !== undefined) throw retiredView();
-      throw pageApiError('INDEX_UNAVAILABLE', 'A selected, indexed project is required', 409);
+      throw unavailable();
     }
     const view = captureView(state);
     const identity = contextIdentity(state);
@@ -199,18 +213,22 @@ function createPageApi({
   // captures the listener once, independently of the tab's displayed data.
   async function direct(options, path, params) {
     if (options.current !== undefined && typeof options.current !== 'boolean') throw invalid('current must be a boolean');
-    const view = displayedView?.();
-    if (options.current || !displayedView) {
+    // An export has one immutable view. It cannot ask a live listener for
+    // a current index while its configuration is still loading.
+    if (!displayedView || (options.current && !staticPage)) {
       const context = await captureContext(undefined, options.locale, options, { current: true });
       return read(context, path, params);
     }
-    assertViewOptions(options, view);
-    return read({ view, origin: view, locale: options.locale }, path, params);
+    const { indexRevision, snapshotId, locale } = options;
+    const pins = { indexRevision, snapshotId };
+    const view = displayedView() || await firstView(pins);
+    assertViewOptions(pins, view);
+    return read({ view, origin: view, locale }, path, params);
   }
 
   async function getSnapshot() {
-    const view = displayedView ? displayedView() : (await captureContext()).view;
-    if (!view) throw retiredView();
+    const view = displayedView ? displayedView() || await firstView() : (await captureContext()).view;
+    if (displayedView) assertOwner({ origin: view });
     return viewParameters(view);
   }
 
@@ -532,6 +550,14 @@ function createPageApi({
     };
   }
 
+  async function presentWhenReady(context, operation, present) {
+    const startup = operation.ready && await operation.ready;
+    assertOwner(context);
+    if (!operation.current()) throw pageApiError('NAVIGATION_CANCELLED', 'Navigation changed', 409);
+    if (startup?.error) throw startup.error;
+    return whileOwned(context, present);
+  }
+
   async function openEvent(options = {}, navigation) {
     options = { ...options };
     const modes = [options.eventId !== undefined || options.sessionId !== undefined || options.layer !== undefined,
@@ -559,21 +585,25 @@ function createPageApi({
     const rows = readTimeline(context, sessionId, { layer, q });
     const location = await rows.locate((event) => event.id === eventId);
     await assertContext(context);
-    assertOwner(context);
-    if (!operation.current()) throw pageApiError('NAVIGATION_CANCELLED', 'Navigation changed', 409);
-    return whileOwned(context, () => presentEvent({
+    return presentWhenReady(context, operation, () => presentEvent({
       sessionId, eventId, layer, q, ...location, permalink: link(sessionId, location.event),
     }, { ...navigation, operation }));
   }
 
   async function showSearch(options = {}, navigation) {
     const query = normalizeSearchOptions(options);
-    const origin = displayedView?.();
-    if (displayedView) assertViewOptions(options, origin);
+    let origin = displayedView?.();
+    if (origin) assertViewOptions(options, origin);
     if (query.tool) {
       throw pageApiError('UNSUPPORTED_IN_UI', 'The interface does not support the tool filter', 400, { conditions: ['tool'] });
     }
-    return whileOwned({ origin }, () => presentSearch(query, { ...navigation, operation: beginNavigation() }));
+    const operation = beginNavigation();
+    if (displayedView && !origin) {
+      const pins = { indexRevision: options.indexRevision, snapshotId: options.snapshotId };
+      origin = await firstView(pins);
+      assertViewOptions(pins, origin);
+    }
+    return presentWhenReady({ origin }, operation, () => presentSearch(query, { ...navigation, operation }));
   }
 
   return Object.freeze({
