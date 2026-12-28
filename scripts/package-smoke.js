@@ -10,6 +10,7 @@ const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const packageMetadata = require('../package.json');
 const { createOpenCodeFixture } = require('../test/helpers/opencode-fixture');
 
@@ -238,11 +239,11 @@ function isPackageStatePayload(response) {
   const sourceKind = response?.json?.sourceKind;
   const sourcePresentationShape = sourceKind === 'codex'
     ? Array.isArray(response.json.codeModeRequests)
-    : (sourceKind === 'claude-code' || sourceKind === 'deepseek-harness' || sourceKind === 'pi' || sourceKind === 'opencode' || sourceKind === 'workbuddy' || sourceKind === 'qoder')
+    : (sourceKind === 'claude-code' || sourceKind === 'deepseek-harness' || sourceKind === 'pi' || sourceKind === 'opencode' || sourceKind === 'workbuddy' || sourceKind === 'qoder' || sourceKind === 'antigravity')
       && !Object.hasOwn(response.json, 'codeModeRequests');
   return response.statusCode === 200
     && response.json
-    && ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder'].includes(sourceKind)
+    && ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder', 'antigravity'].includes(sourceKind)
     && response.json.totals
     && Array.isArray(response.json.supportedLocales)
     && response.json.eventKinds
@@ -418,6 +419,30 @@ async function main() {
       .run(qoderSessionId, projectDir, 'Packaged Qoder desktop title');
     qoderDb.close();
 
+    const antigravityHome = path.join(smokeRoot, 'antigravity-home');
+    const antigravitySessionId = 'antigravity-package-smoke';
+    const antigravityText = 'Verify the installed native Antigravity adapter.';
+    const antigravityUser = {
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      status: 'DONE',
+      created_at: '2026-12-27T00:00:00.000Z',
+      content: antigravityText,
+    };
+    const antigravityLogDir = path.join(antigravityHome, 'brain', antigravitySessionId, '.system_generated', 'logs');
+    await fsp.mkdir(antigravityLogDir, { recursive: true });
+    await fsp.writeFile(path.join(antigravityLogDir, 'transcript_full.jsonl'), JSON.stringify(antigravityUser) + '\n', 'utf8');
+    const antigravityDb = new DatabaseSync(path.join(antigravityHome, 'conversation_summaries.db'));
+    antigravityDb.exec(`CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, title TEXT, workspace_uris TEXT,
+      status TEXT, source TEXT, project_id TEXT, group_id TEXT, agent_name TEXT, parent_conversation_id TEXT,
+      nesting_depth INTEGER, last_modified_time TEXT);
+      CREATE TABLE conversation_parents(conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL) WITHOUT ROWID;`);
+    antigravityDb.prepare(`INSERT INTO conversation_summaries(conversation_id,title,workspace_uris,status,source,project_id,group_id,agent_name,parent_conversation_id,nesting_depth,last_modified_time)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(antigravitySessionId, 'Packaged Antigravity title', JSON.stringify([pathToFileURL(projectDir).href]), 'DONE', 'cli', '', '', '', '', 0, '2026-12-27T00:00:00.000Z');
+    antigravityDb.close();
+
     const opencodeFixture = createOpenCodeFixture({ dbPath: opencodeDbPath, repoRoot: projectDir,
       sessionId: opencodeSessionId, userText: opencodeText });
     const opencodeUser = JSON.parse(JSON.stringify(opencodeFixture.db.prepare('SELECT * FROM session_message WHERE id = ?').get(opencodeFixture.messageId)));
@@ -581,6 +606,7 @@ async function main() {
     assert.ok(help.stdout.includes('--pi-home <path>'), 'Installed CLI must expose the pi agent directory option');
     assert.ok(help.stdout.includes('--workbuddy-home <path>'), 'Installed CLI must expose WorkBuddy / CodeBuddy config-root selection');
     assert.ok(help.stdout.includes('--qoder-home <path>'), 'Installed CLI must expose Qoder home-directory selection');
+    assert.ok(help.stdout.includes('--antigravity-home <path>'), 'Installed CLI must expose Antigravity home-directory selection');
     assert.ok(help.stdout.includes('--opencode-home <path>'), 'Installed CLI must expose OpenCode directory/database selection');
 
     const packagedServer = path.join(smokeRoot, 'node_modules', 'session-analyzer', 'server.js');
@@ -712,6 +738,19 @@ async function main() {
     });
     await stopChild(child);
     child = null;
+    launched = await launchPackagedServer(packagedServer, smokeRoot, [
+      '--source', 'antigravity', '--repo', projectDir, '--antigravity-home', antigravityHome,
+    ]);
+    child = launched.child;
+    baseUrl = `http://127.0.0.1:${launched.port}`;
+    const antigravityState = await waitForPackageState(baseUrl);
+    assert.equal(JSON.parse((await requestText(baseUrl + '/api/sessions')).body).sessions[0].title, 'Packaged Antigravity title');
+    await verifyPackageReading(baseUrl, antigravityState.json, {
+      sourceKind: 'antigravity', repoRoot: projectDir, sourceHome: antigravityHome,
+      sessions: [{ id: antigravitySessionId, text: antigravityText, record: antigravityUser }],
+    });
+    await stopChild(child);
+    child = null;
     for (const fixture of [
       { source: 'codex', rootOption: '--codex-home', home: codexHome, text: codexText, count: codexSessions.length },
       { source: 'claude-code', rootOption: '--claude-home', home: claudeHome, text: claudeRecords[1].message.content, count: 1 },
@@ -720,6 +759,7 @@ async function main() {
       { source: 'opencode', rootOption: '--opencode-home', home: opencodeHome, text: opencodeText, count: 1 },
       { source: 'workbuddy', rootOption: '--workbuddy-home', home: workbuddyHome, text: workbuddyText, count: 1 },
       { source: 'qoder', rootOption: '--qoder-home', home: qoderHome, text: qoderText, count: 1, extraArgs: ['--qoder-desktop-db', qoderDesktopDb] },
+      { source: 'antigravity', rootOption: '--antigravity-home', home: antigravityHome, text: antigravityText, count: 1 },
     ]) {
       launched = await launchPackagedServer(packagedServer, smokeRoot, [
         'history', 'serve', '--source', fixture.source, '--repo', projectDir, fixture.rootOption, fixture.home, ...(fixture.extraArgs || []),
@@ -833,7 +873,7 @@ async function main() {
       child = null;
       console.log(fixture.source + ': packaged history status -> search -> context -> read -> raw -> open passed.');
     }
-    console.log('Codex, Claude Code, DeepSeek Harness, pi, OpenCode, WorkBuddy / CodeBuddy, and Qoder UI and history package smoke passed.');
+    console.log('Codex, Claude Code, DeepSeek Harness, pi, OpenCode, WorkBuddy / CodeBuddy, Qoder, and Antigravity UI and history package smoke passed.');
   } finally {
     await stopChild(child);
     if (tarballPath) {

@@ -94,6 +94,10 @@ function parseArgs(argv) {
       qoderpath: '--qoder-home',
       qoderdir: '--qoder-home',
       qoderdirectory: '--qoder-home',
+      antigravityhome: '--antigravity-home',
+      antigravitypath: '--antigravity-home',
+      antigravitydir: '--antigravity-home',
+      antigravitydirectory: '--antigravity-home',
       claudedir: '--claude-home',
       claudedirectory: '--claude-home',
       port: '--port',
@@ -205,6 +209,14 @@ function parseArgs(argv) {
       }
       opts.qoderDesktopDb = next;
       i += 1;
+    } else if (option === '--antigravity-home') {
+      if (isMissingOptionValue(next) || isBlankOptionValue(next)) {
+        opts.errors.push('Missing value for --antigravity-home. Expected an Antigravity home directory.');
+        if (isBlankOptionValue(next)) i += 1;
+        continue;
+      }
+      opts.antigravityHome = next;
+      i += 1;
     } else if (option === '--path-config') {
       if (isMissingOptionValue(next) || isBlankOptionValue(next)) {
         opts.errors.push('Missing value for --path-config. Expected a JSON configuration file.');
@@ -263,11 +275,11 @@ function formatHelp() {
     'Session Analyzer',
     '',
     'Usage:',
-    '  session-analyzer [--repo <repo-path>] [--source <source>] [--codex-home <path>] [--claude-home <path>] [--dsh-home <path>] [--pi-home <path>] [--opencode-home <path>] [--workbuddy-home <path>] [--qoder-home <path>] [--port <port>] [--host <host>] [--log-dir <path>]',
+    '  session-analyzer [--repo <repo-path>] [--source <source>] [--codex-home <path>] [--claude-home <path>] [--dsh-home <path>] [--pi-home <path>] [--opencode-home <path>] [--workbuddy-home <path>] [--qoder-home <path>] [--antigravity-home <path>] [--port <port>] [--host <host>] [--log-dir <path>]',
     '',
     'Options:',
     '  --repo <repo-path>     Repository to analyze. If omitted, select a project in the browser.',
-    '  --source <source>       Transcript source: codex, claude-code, deepseek-harness, pi, opencode, workbuddy, or qoder. Defaults to codex.',
+    '  --source <source>       Transcript source: codex, claude-code, deepseek-harness, pi, opencode, workbuddy, qoder, or antigravity. Defaults to codex.',
     '  --codex-home <path>    Codex home directory. Defaults to ~/.codex.',
     '  --claude-home <path>   Claude home directory. Used only with --source claude-code. Defaults to ~/.claude.',
     '  --dsh-home <path>      DeepSeek Harness sessions persistence root. Used only with --source deepseek-harness. Defaults to ~/.dsh/sessions.',
@@ -278,6 +290,7 @@ function formatHelp() {
     '  --qoder-home <path>    Qoder home directory containing projects/. Used only with --source qoder. Defaults to ~/.qoder-cn.',
     '  --qoder-desktop-db <file> Override the desktop title database inferred for a standard Qoder CN Windows or WSL home.',
     '                           Set qoder.desktopDb to "" in --path-config to disable desktop titles.',
+    '  --antigravity-home <path> Antigravity home directory containing brain/. Used only with --source antigravity. Defaults to ~/.gemini/antigravity-cli.',
     '  --path-config <file>   Analyzer sourceConfigs JSON with home and scoped projectPathRules. Configured homes take precedence over home flags; relative homes use the file directory.',
     '  --project-path-semantics <windows|posix> Explicit interpretation of --repo only; historical cwd interpretation uses scoped path rules.',
     '  --port <port>          Local server port. Must be an integer from 1 to 65535. Defaults to 17890.',
@@ -294,6 +307,7 @@ function formatHelp() {
     '  session-analyzer --source opencode --repo /path/to/project --opencode-home /path/to/opencode.db',
     '  session-analyzer --source workbuddy --repo /path/to/project --workbuddy-home /path/to/config-root',
     '  session-analyzer --source qoder --repo /path/to/project --qoder-home /path/to/qoder-home',
+    '  session-analyzer --source antigravity --repo /path/to/project --antigravity-home /path/to/antigravity-home',
     '',
     'Privacy:',
     '  The default host is 127.0.0.1. Binding to another host can expose transcript content',

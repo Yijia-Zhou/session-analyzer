@@ -155,6 +155,16 @@ npm run dev -- --source opencode --repo /path/to/project --opencode-home /path/t
 
 `--opencode-home` 接受数据库文件或其数据目录。可在项目选择器选择 **OpenCode** 配置此来源。读取历史不依赖 OpenCode CLI、`export`、模型服务或 API key。每个已索引 revision 捕获不可变来源数据，因此即使 OpenCode 后续更新内容，搜索、Detail 与 Raw 仍读取同一份内容。刷新捕获替换版本；刷新失败时保留仍有效的旧 revision 并报告失败。详见 [OpenCode 支持范围、运行时要求与限制](docs/design-docs/opencode-native-sessions.md)。
 
+## 此 checkout 的原生 Antigravity 会话支持
+
+完成[源码配置](docs/development.md)后，在项目选择器选择 **Antigravity**，或运行：
+
+```sh
+npm run dev -- --source antigravity --repo /path/to/project --antigravity-home /path/to/.gemini/antigravity-cli
+```
+
+根目录包含 `brain/` 与 `conversation_summaries.db`（默认 `~/.gemini/antigravity-cli`）。适配器读取明文 `transcript_full.jsonl`（缺失时回退紧凑版 `transcript.jsonl`），从私有只读 SQLite 快照采集工作区、标题与子代理元数据（不读取 `conversations_fts` 或 Protobuf BLOB），并在数据库标题为空时按需回退到 `annotations/<id>.pbtxt` 标题。消息、推理、工具、并行批处理 `event_refs` 及已确认子代理跳转复用既有视图。此能力属于源码 checkout；详见 [Antigravity 覆盖范围与待实证缺口](docs/design-docs/antigravity-native-sessions.md)。
+
 ## 开发与贡献
 
 源码 checkout 新增面向 agent 的只读 `history` 接口：在独立固定项目／来源实例中进行有界事件搜索、上下文窗口及可核验证据读取。`history open --ref <返回的引用>` 将选中事件交给绑定同一快照的查看页；加 `--no-browser` 可返回核对链接。这是开发中新增能力，不表示已发布 `0.2.1` 命令已支持。参见[历史检索指南](docs/usage/history-retrieval.md)和[随包检索 skill](skills/history-retrieval/SKILL.md)。

@@ -1,7 +1,7 @@
 {
   "name": "session-analyzer",
   "version": "0.2.1",
-  "description": "Local session history viewer for Codex, Claude Code, DeepSeek Harness, pi, OpenCode, WorkBuddy / CodeBuddy, and Qoder. Review agent work, inspect tool calls and results, and search sessions by project.",
+  "description": "Local session history viewer for Codex, Claude Code, DeepSeek Harness, pi, OpenCode, WorkBuddy / CodeBuddy, Qoder, and Antigravity. Review agent work, inspect tool calls and results, and search sessions by project.",
   "keywords": [
     "codex",
     "claude-code",
@@ -11,6 +11,7 @@
     "workbuddy",
     "codebuddy",
     "qoder",
+    "antigravity",
     "transcript",
     "viewer",
     "session",
@@ -125,6 +126,11 @@
     "src/qoder-logical.js",
     "src/qoder-detail.js",
     "src/qoder-images.js",
+    "src/antigravity.js",
+    "src/antigravity-storage.js",
+    "src/antigravity-metadata.js",
+    "src/antigravity-logical.js",
+    "src/antigravity-detail.js",
     "src/index-resources.js",
     "src/pi.js",
     "src/pi-navigation.js",

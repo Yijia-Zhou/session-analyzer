@@ -258,7 +258,7 @@ test('default logical labels localize empty Main labels and preserve source labe
     { kind: 'other_tool_call', label: 'User message', expected: ['User message', '用户消息'] },
     { layer: 'protocol', kind: 'protocol', subtype: 'warning', label: '', expected: ['Warning', '警告'] },
   ];
-  for (const sourceKind of ['qoder', 'pi', 'workbuddy']) {
+  for (const sourceKind of ['qoder', 'pi', 'workbuddy', 'antigravity']) {
     const query = getSourceAdapter(sourceKind).query;
     const events = cases.map((entry, i) => ({
       ...logicalEvent(`label-${i}`, { ...entry, preview: `LABEL_MARKER_${i}`, status: 'success' }),

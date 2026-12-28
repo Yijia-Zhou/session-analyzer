@@ -1281,7 +1281,8 @@ test('browser treats backslashes as literal characters in POSIX home paths', asy
   const posixDshHome = '/home/me/.dsh/sessions';
   const posixHomes = { codex: posixCodexHome, 'claude-code': '/home/me/.claude',
     'deepseek-harness': posixDshHome, pi: '/home/me/.pi/agent',
-    opencode: '/home/me/.local/share/opencode', workbuddy: '/home/me/.codebuddy', qoder: '/home/me/.qoder-cn' };
+    opencode: '/home/me/.local/share/opencode', workbuddy: '/home/me/.codebuddy', qoder: '/home/me/.qoder-cn',
+    antigravity: '/home/me/.gemini/antigravity-cli' };
   const { page } = await openSourceSwitchChooser(t, {
     server: { claudeHome: fixture.claudeHome },
     localStorage: { 'sessionAnalyzer.repoRoot.codex': repoRoot },
@@ -1299,6 +1300,7 @@ test('browser treats backslashes as literal characters in POSIX home paths', asy
           opencodeHome: posixHomes.opencode,
           workbuddyHome: posixHomes.workbuddy,
           qoderHome: posixHomes.qoder,
+          antigravityHome: posixHomes.antigravity,
           sourceConfigs: Object.fromEntries(Object.keys(data.sourceConfigs).map((kind) => {
             assert.ok(posixHomes[kind], `synthetic POSIX home for ${kind}`);
             return [kind, { home: posixHomes[kind] }];
@@ -1505,7 +1507,7 @@ test('browser onboarding selects DeepSeek directly from an empty Codex source', 
     },
   });
   await page.waitForFunction(() => document.querySelector('#projectList')?.textContent.includes('No transcript projects'));
-  assert.deepEqual(await page.locator('[data-source-choice]').allTextContents(), ['Codex', 'Claude Code', 'DeepSeek Harness', 'pi', 'OpenCode', 'WorkBuddy / CodeBuddy', 'Qoder']);
+  assert.deepEqual(await page.locator('[data-source-choice]').allTextContents(), ['Codex', 'Claude Code', 'DeepSeek Harness', 'pi', 'OpenCode', 'WorkBuddy / CodeBuddy', 'Qoder', 'Antigravity']);
   await page.locator('[data-source-choice="deepseek-harness"]').click();
   await page.waitForFunction(() => document.querySelector('#projectSourceSwitch')?.dataset.source === 'deepseek-harness' && !document.querySelector('[data-source-choice]')?.disabled);
   assert.deepEqual(posts, ['deepseek-harness']);

@@ -15,6 +15,8 @@ const {
 const { strictClaudeIndexFromComplete } = require('./strict-claude-fixture');
 const { defaultOpenCodeHome } = require('../src/opencode-storage');
 const { interpretProjectPath } = require('../src/shared/project-path');
+const { DatabaseSync } = require('node:sqlite');
+const { pathToFileURL } = require('node:url');
 
 const codexFixtureHome = path.join(__dirname, 'fixtures', 'codex-home');
 const codexFixtureRepo = 'G:\\vibe\\term-agent';
@@ -134,6 +136,8 @@ test('POST /api/source validates source, homes, body shape, and payload size', a
     JSON.stringify({ source: 'workbuddy', sourceConfigs: { workbuddy: { home: '' } } }),
     JSON.stringify({ source: 'qoder', qoderHome: '   ' }),
     JSON.stringify({ source: 'qoder', sourceConfigs: { qoder: { home: '' } } }),
+    JSON.stringify({ source: 'antigravity', antigravityHome: '   ' }),
+    JSON.stringify({ source: 'antigravity', sourceConfigs: { antigravity: { home: '' } } }),
     JSON.stringify({ source: 'opencode', sourceConfigs: { opencode: { home: '' } } }),
     JSON.stringify({ source: 'pi', sourceConfigs: { pi: { home: '' } } }),
     JSON.stringify({ source: 'codex', sourceConfigs: { codex: '/not-an-object' } }),
@@ -169,6 +173,7 @@ test('POST /api/source validates source, homes, body shape, and payload size', a
     opencode: { home: path.resolve(defaultOpenCodeHome()) },
     workbuddy: { home: path.resolve(process.env.CODEBUDDY_CONFIG_DIR || path.join(os.homedir(), '.codebuddy')) },
     qoder: { home: path.join(os.homedir(), '.qoder-cn') },
+    antigravity: { home: path.join(os.homedir(), '.gemini', 'antigravity-cli') },
   });
   assert.deepEqual(state.json.details.sourceOptions, [
     { kind: 'codex', label: 'Codex', homeOption: 'codexHome', homeLabel: 'Codex home' },
@@ -178,8 +183,9 @@ test('POST /api/source validates source, homes, body shape, and payload size', a
     { kind: 'opencode', label: 'OpenCode', homeOption: 'opencodeHome', homeLabel: 'OpenCode data directory or SQLite database' },
     { kind: 'workbuddy', label: 'WorkBuddy / CodeBuddy', homeOption: 'workbuddyHome', homeLabel: 'WorkBuddy / CodeBuddy config root' },
     { kind: 'qoder', label: 'Qoder', homeOption: 'qoderHome', homeLabel: 'Qoder home' },
+    { kind: 'antigravity', label: 'Antigravity', homeOption: 'antigravityHome', homeLabel: 'Antigravity home' },
   ]);
-  assert.deepEqual(state.json.details.supportedSources, ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder']);
+  assert.deepEqual(state.json.details.supportedSources, ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder', 'antigravity']);
 });
 
 test('POST /api/source switches source and exposes unified configuration payloads', async (t) => {
@@ -197,7 +203,7 @@ test('POST /api/source switches source and exposes unified configuration payload
   assert.equal(initialProjects.json.claudeHome, path.resolve(fixture.claudeHome, 'unused'));
   assert.equal(initialProjects.json.sourceConfigs.codex.home, path.resolve(codexFixtureHome));
   assert.equal(initialProjects.json.sourceConfigs['claude-code'].home, path.resolve(fixture.claudeHome, 'unused'));
-  assert.deepEqual(initialProjects.json.supportedSources, ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder']);
+  assert.deepEqual(initialProjects.json.supportedSources, ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder', 'antigravity']);
   assert.ok(initialProjects.json.projects.some((project) => project.repoRoot === codexFixtureRepo));
 
   const switched = await requestJson(
@@ -212,7 +218,7 @@ test('POST /api/source switches source and exposes unified configuration payload
   assert.equal(switched.json.claudeHome, path.resolve(fixture.claudeHome));
   assert.equal(switched.json.sourceConfigs.codex.home, path.resolve(codexFixtureHome));
   assert.equal(switched.json.sourceConfigs['claude-code'].home, path.resolve(fixture.claudeHome));
-  assert.deepEqual(switched.json.supportedSources, ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder']);
+  assert.deepEqual(switched.json.supportedSources, ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder', 'antigravity']);
   assert.equal(switched.json.projectSelected, false);
 
   const state = await requestJson(base, '/api/state');
@@ -223,7 +229,7 @@ test('POST /api/source switches source and exposes unified configuration payload
   assert.equal(state.json.details.claudeHome, path.resolve(fixture.claudeHome));
   assert.equal(state.json.details.sourceConfigs.codex.home, path.resolve(codexFixtureHome));
   assert.equal(state.json.details.sourceConfigs['claude-code'].home, path.resolve(fixture.claudeHome));
-  assert.deepEqual(state.json.details.supportedSources, ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder']);
+  assert.deepEqual(state.json.details.supportedSources, ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder', 'antigravity']);
 
   const projects = await requestJson(base, '/api/projects');
   assert.equal(projects.status, 200);
@@ -706,7 +712,7 @@ test('source switch cancels the active job and never commits a stale index', asy
   assert.equal(runningState.json.sourceKind, 'codex');
   assert.equal(runningState.json.projectSelected, false);
   assert.equal(runningState.json.job.status, 'running');
-  assert.deepEqual(runningState.json.supportedSources, ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder']);
+  assert.deepEqual(runningState.json.supportedSources, ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder', 'antigravity']);
 
   const switched = await requestJson(
     base,
@@ -1194,5 +1200,68 @@ test('Qoder configuration selection, project discovery, and lazy reads preserve 
   const raw = await requestJson(base, `${prefix}/raw/${encodeURIComponent(event.rawRefs[0].rawId)}`);
   assert.equal(raw.status, 200);
   assert.equal(raw.json.sourceKind, 'qoder');
+  assert.deepEqual(JSON.parse(raw.json.raw), record);
+});
+
+test('Antigravity configuration selection, project discovery, and lazy reads preserve native source ownership', async (t) => {
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-analyzer-antigravity-switch-'));
+  t.after(() => fsp.rm(home, { recursive: true, force: true }));
+  const repoRoot = path.join(home, 'repo');
+  const sessionId = 'switch-antigravity';
+  const logDir = path.join(home, 'brain', sessionId, '.system_generated', 'logs');
+  const record = {
+    step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE',
+    created_at: '2026-12-27T00:00:00.000Z', content: 'Antigravity switch route sentinel',
+  };
+  await fsp.mkdir(repoRoot, { recursive: true });
+  await fsp.mkdir(logDir, { recursive: true });
+  await fsp.writeFile(path.join(logDir, 'transcript_full.jsonl'), JSON.stringify(record) + '\n');
+  const db = new DatabaseSync(path.join(home, 'conversation_summaries.db'));
+  db.exec(`CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, title TEXT, workspace_uris TEXT,
+    status TEXT, source TEXT, project_id TEXT, group_id TEXT, agent_name TEXT, parent_conversation_id TEXT,
+    nesting_depth INTEGER, last_modified_time TEXT);
+    CREATE TABLE conversation_parents(conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL) WITHOUT ROWID;`);
+  db.prepare(`INSERT INTO conversation_summaries(conversation_id,title,workspace_uris,status,source,project_id,group_id,agent_name,parent_conversation_id,nesting_depth,last_modified_time)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(sessionId, 'Switch Antigravity session', JSON.stringify([pathToFileURL(repoRoot).href]), 'DONE', 'cli', '', '', '', '', 0, '2026-12-27T00:00:00.000Z');
+  db.close();
+  const base = await startServer(t, { source: 'codex', codexHome: codexFixtureHome,
+    antigravityHome: path.join(home, 'unused') });
+  const switched = await requestJson(base, '/api/source', jsonRequestOptions({
+    source: 'antigravity', sourceConfigs: { antigravity: { home } },
+  }));
+  assert.equal(switched.status, 200);
+  assert.equal(switched.json.sourceHome, home);
+  assert.equal(switched.json.sourceConfigs.antigravity.home, home);
+  assert.ok(switched.json.sourceOptions.some((option) => option.kind === 'antigravity'
+    && option.label === 'Antigravity' && option.homeOption === 'antigravityHome'));
+  const projects = await requestJson(base, '/api/projects');
+  assert.equal(projects.status, 200);
+  assert.ok(projects.json.projects.some((project) => project.repoRoot === repoRoot));
+  const started = await requestJson(base, '/api/project', jsonRequestOptions({ repoRoot }));
+  assert.equal(started.status, 202);
+  assert.equal((await waitForJob(base, started.json.job.id)).status, 'succeeded');
+  const state = await requestJson(base, '/api/state');
+  assert.equal(state.status, 200);
+  assert.equal(state.json.sourceKind, 'antigravity');
+  assert.equal(state.json.totals.sessionCount, 1);
+  const sessions = await requestJson(base, '/api/sessions?q=Antigravity%20switch');
+  assert.equal(sessions.status, 200);
+  assert.equal(sessions.json.total, 1);
+  const session = sessions.json.sessions[0];
+  assert.equal(session.sourceKind, 'antigravity');
+  assert.equal(session.sourceSessionId, sessionId);
+  const prefix = `/api/sessions/${encodeURIComponent(session.id)}`;
+  const timeline = await requestJson(base, prefix + '/timeline?layer=main&limit=20');
+  assert.equal(timeline.status, 200);
+  const event = timeline.json.events.find((item) => item.kind === 'user_message');
+  assert.ok(event);
+  const detail = await requestJson(base, `${prefix}/events/${encodeURIComponent(event.id)}/detail?layer=main`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.json.sourceKind, 'antigravity');
+  assert.deepEqual(detail.json.rawRefs, event.rawRefs);
+  const raw = await requestJson(base, `${prefix}/raw/${encodeURIComponent(event.rawRefs[0].rawId)}`);
+  assert.equal(raw.status, 200);
+  assert.equal(raw.json.sourceKind, 'antigravity');
   assert.deepEqual(JSON.parse(raw.json.raw), record);
 });

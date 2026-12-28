@@ -4,6 +4,8 @@
 
 ### English
 
+- Add native Antigravity history (`--source antigravity`, `--antigravity-home`) using plaintext `transcript_full.jsonl` with `transcript.jsonl` compact fallback, a read-only `conversation_summaries.db` snapshot, optional `annotations/<id>.pbtxt` title fallback, conservative single-call pairing with `event_refs` for parallel batches, empty-reasoning Protocol isolation, multi-root lexical `file://` workspaces, and confirmed subagent navigation.
+
 - DeepSeek Harness now keeps reasoning and tool previews out of assistant reply bodies, including interrupted streams. Search again to refresh stale references to affected sessions.
 
 - Keep empty and whitespace-only reasoning out of Main, its counts and History message bodies. Expanding an empty Claude Code block no longer shows the adjacent answer or skill name. Search again to refresh older OpenCode references or stale references to sessions whose event layers changed.
@@ -47,6 +49,8 @@
 - Skip browser CI for narrowly classified documentation-only pull requests while retaining Node and package checks; execute publish-workflow release checks once through the guarded directory dry-run.
 
 ### 中文
+
+- 新增原生 Antigravity 历史支持（`--source antigravity`、`--antigravity-home`）：优先读取明文 `transcript_full.jsonl`（缺失时回退紧凑版 `transcript.jsonl`），结合只读 `conversation_summaries.db` 快照与可选 `annotations/<id>.pbtxt` 标题回退，提供单调用保守配对与并行批处理 `event_refs` 关联、空推理 Protocol 隔离、多根词法 `file://` 工作区及已确认子代理导航。
 
 - DeepSeek Harness 的助手回复正文不再混入推理和工具预览，中断流也按此规则处理。受影响会话的旧引用若失效，请重新搜索。
 

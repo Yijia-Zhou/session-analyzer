@@ -25,10 +25,10 @@ test('CLI defaults and server compatibility export', () => {
 test('canonical options preserve values and repeated options use the last value', () => {
   assert.deepEqual(parse(
     '--repo', 'old', '--repo', ' project ', '--source', 'claude-code',
-    '--codex-home', 'codex', '--claude-home', 'claude', '--dsh-home', 'dsh', '--pi-home', 'pi', '--opencode-home', 'open code.db', '--workbuddy-home', 'buddy config', '--qoder-home', 'qoder config',
+    '--codex-home', 'codex', '--claude-home', 'claude', '--dsh-home', 'dsh', '--pi-home', 'pi', '--opencode-home', 'open code.db', '--workbuddy-home', 'buddy config', '--qoder-home', 'qoder config', '--antigravity-home', 'antigravity config',
     '--port', '9000', '--host', '0.0.0.0', '--log-dir', 'logs',
   ), { repo: ' project ', source: 'claude-code', codexHome: 'codex',
-    claudeHome: 'claude', dshHome: 'dsh', piHome: 'pi', opencodeHome: 'open code.db', workbuddyHome: 'buddy config', qoderHome: 'qoder config', port: 9000, host: '0.0.0.0', logDir: 'logs', errors: [] });
+    claudeHome: 'claude', dshHome: 'dsh', piHome: 'pi', opencodeHome: 'open code.db', workbuddyHome: 'buddy config', qoderHome: 'qoder config', antigravityHome: 'antigravity config', port: 9000, host: '0.0.0.0', logDir: 'logs', errors: [] });
 });
 
 test('aliases normalize long-option case, hyphens and underscores', () => {
@@ -42,6 +42,7 @@ test('aliases normalize long-option case, hyphens and underscores', () => {
     ['opencodeHome', ['opencodehome', 'opencodepath', 'opencodedir', 'opencodedatabase']],
     ['workbuddyHome', ['workbuddyhome', 'workbuddypath', 'workbuddydir', 'workbuddydirectory']],
     ['qoderHome', ['qoderhome', 'qoderpath', 'qoderdir', 'qoderdirectory']],
+    ['antigravityHome', ['antigravityhome', 'antigravitypath', 'antigravitydir', 'antigravitydirectory']],
     ['port', ['port']], ['host', ['host', 'hostname']], ['logDir', ['logdir']],
   ];
   for (const [field, aliases] of groups) {
@@ -62,7 +63,7 @@ test('aliases normalize long-option case, hyphens and underscores', () => {
 test('missing and blank values retain exact errors and following options', () => {
   const expected = [
     ['--repo', 'a repository path'],
-    ['--source', 'one of: codex, claude-code, deepseek-harness, pi, opencode, workbuddy, qoder'],
+    ['--source', 'one of: codex, claude-code, deepseek-harness, pi, opencode, workbuddy, qoder, antigravity'],
     ['--codex-home', 'a Codex home path'],
     ['--claude-home', 'a Claude home path'],
     ['--dsh-home', 'a DeepSeek Harness sessions root'],
@@ -70,6 +71,7 @@ test('missing and blank values retain exact errors and following options', () =>
     ['--opencode-home', 'an OpenCode data directory or database path'],
     ['--workbuddy-home', 'a WorkBuddy / CodeBuddy config root'],
     ['--qoder-home', 'a Qoder home directory'],
+    ['--antigravity-home', 'an Antigravity home directory'],
     ['--port', 'an integer between 1 and 65535'],
     ['--host', 'a non-empty host name or IP address'],
     ['--log-dir', 'a directory path'],
@@ -104,11 +106,14 @@ test('unknown options consume only the following non-option and errors stay orde
 });
 
 test('source normalization and invalid sources preserve parsed value and errors', () => {
-  for (const source of ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder']) {
+  for (const source of ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder', 'antigravity']) {
     assert.deepEqual(parse('--source', ` ${source.toUpperCase()} `), { ...defaults(), source });
   }
+  for (const [alias, expected] of [['agy', 'antigravity'], ['antigravity-cli', 'antigravity'], ['antigravity_cli', 'antigravity']]) {
+    assert.deepEqual(parse('--source', ` ${alias.toUpperCase()} `), { ...defaults(), source: expected });
+  }
   assert.deepEqual(parse('--source', 'UNKNOWN', '--source', 'codex'), {
-    ...defaults(), errors: ['Invalid value for --source: "UNKNOWN". Expected one of: codex, claude-code, deepseek-harness, pi, opencode, workbuddy, qoder.'],
+    ...defaults(), errors: ['Invalid value for --source: "UNKNOWN". Expected one of: codex, claude-code, deepseek-harness, pi, opencode, workbuddy, qoder, antigravity.'],
   });
   assert.equal(parse('--source', 'UNKNOWN').source, 'unknown');
 });
@@ -154,11 +159,11 @@ test('formatHelp returns the exact public help without terminal output or traili
     "Session Analyzer",
     "",
     "Usage:",
-    "  session-analyzer [--repo <repo-path>] [--source <source>] [--codex-home <path>] [--claude-home <path>] [--dsh-home <path>] [--pi-home <path>] [--opencode-home <path>] [--workbuddy-home <path>] [--qoder-home <path>] [--port <port>] [--host <host>] [--log-dir <path>]",
+    "  session-analyzer [--repo <repo-path>] [--source <source>] [--codex-home <path>] [--claude-home <path>] [--dsh-home <path>] [--pi-home <path>] [--opencode-home <path>] [--workbuddy-home <path>] [--qoder-home <path>] [--antigravity-home <path>] [--port <port>] [--host <host>] [--log-dir <path>]",
     "",
     "Options:",
     "  --repo <repo-path>     Repository to analyze. If omitted, select a project in the browser.",
-    "  --source <source>       Transcript source: codex, claude-code, deepseek-harness, pi, opencode, workbuddy, or qoder. Defaults to codex.",
+    "  --source <source>       Transcript source: codex, claude-code, deepseek-harness, pi, opencode, workbuddy, qoder, or antigravity. Defaults to codex.",
     "  --codex-home <path>    Codex home directory. Defaults to ~/.codex.",
     "  --claude-home <path>   Claude home directory. Used only with --source claude-code. Defaults to ~/.claude.",
     "  --dsh-home <path>      DeepSeek Harness sessions persistence root. Used only with --source deepseek-harness. Defaults to ~/.dsh/sessions.",
@@ -169,6 +174,7 @@ test('formatHelp returns the exact public help without terminal output or traili
     "  --qoder-home <path>    Qoder home directory containing projects/. Used only with --source qoder. Defaults to ~/.qoder-cn.",
     "  --qoder-desktop-db <file> Override the desktop title database inferred for a standard Qoder CN Windows or WSL home.",
     '                           Set qoder.desktopDb to "" in --path-config to disable desktop titles.',
+    "  --antigravity-home <path> Antigravity home directory containing brain/. Used only with --source antigravity. Defaults to ~/.gemini/antigravity-cli.",
     "  --path-config <file>   Analyzer sourceConfigs JSON with home and scoped projectPathRules. Configured homes take precedence over home flags; relative homes use the file directory.",
     "  --project-path-semantics <windows|posix> Explicit interpretation of --repo only; historical cwd interpretation uses scoped path rules.",
     "  --port <port>          Local server port. Must be an integer from 1 to 65535. Defaults to 17890.",
@@ -185,6 +191,7 @@ test('formatHelp returns the exact public help without terminal output or traili
     "  session-analyzer --source opencode --repo /path/to/project --opencode-home /path/to/opencode.db",
     "  session-analyzer --source workbuddy --repo /path/to/project --workbuddy-home /path/to/config-root",
     "  session-analyzer --source qoder --repo /path/to/project --qoder-home /path/to/qoder-home",
+    "  session-analyzer --source antigravity --repo /path/to/project --antigravity-home /path/to/antigravity-home",
     "",
     "Privacy:",
     "  The default host is 127.0.0.1. Binding to another host can expose transcript content",
@@ -230,6 +237,25 @@ test('Qoder home directories pass through both CLIs and leave defaults to the ad
   assert.match(formatHistoryHelp(), /--qoder-home <path>/);
   for (const value of ['', '   ']) {
     assert.throws(() => parseHistoryArgs(['serve', '--repo', '/project', '--source', 'qoder', '--qoder-home', value]),
+      (error) => error.code === 'INVALID_OPTION');
+  }
+});
+
+test('Antigravity home directories pass through both CLIs and leave defaults to the adapter', () => {
+  const { parseHistoryArgs, formatHistoryHelp } = require('../src/history-cli');
+  assert.equal(Object.hasOwn(parse('--source', 'antigravity'), 'antigravityHome'), false);
+  const sourceHome = '/data/antigravity native home';
+  const options = parse('--source', 'antigravity', '--antigravity-home', 'old', '--antigravity-home', sourceHome);
+  assert.equal(options.source, 'antigravity');
+  assert.equal(options.antigravityHome, sourceHome);
+  assert.deepEqual(options.errors, []);
+  const history = parseHistoryArgs(['serve', '--repo', '/project', '--source', 'antigravity', '--antigravity-home', sourceHome]);
+  assert.equal(history.source, 'antigravity');
+  assert.equal(history.antigravityHome, sourceHome);
+  assert.match(formatHistoryHelp(), /qoder\|antigravity/);
+  assert.match(formatHistoryHelp(), /--antigravity-home <path>/);
+  for (const value of ['', '   ']) {
+    assert.throws(() => parseHistoryArgs(['serve', '--repo', '/project', '--source', 'antigravity', '--antigravity-home', value]),
       (error) => error.code === 'INVALID_OPTION');
   }
 });

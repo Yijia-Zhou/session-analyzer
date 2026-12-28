@@ -53,6 +53,7 @@ const { withQueryStoreBuildScope } = require('./src/project-query-disk');
 const { withIndexResourceBuildScope } = require('./src/index-resources');
 const { readPiNavigation, createPiEntryReference, resolvePiEntryReference } = require('./src/pi-navigation');
 const { SNAPSHOT_CLEANUP_FAILED: QODER_TITLE_SNAPSHOT_CLEANUP_FAILED } = require('./src/qoder-desktop-titles');
+const { SNAPSHOT_CLEANUP_FAILED: ANTIGRAVITY_METADATA_SNAPSHOT_CLEANUP_FAILED } = require('./src/antigravity-metadata');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -72,6 +73,8 @@ const PUBLIC_SOURCE_ERROR_CODES = new Set([
   'OPENCODE_DATABASE_NOT_FOUND', 'OPENCODE_SOURCE_UNREADABLE', 'OPENCODE_SOURCE_UNSUPPORTED',
   'OPENCODE_SQLITE_UNAVAILABLE', 'OPENCODE_SCHEMA_UNSUPPORTED', 'OPENCODE_DATA_INVALID',
   'OPENCODE_READONLY_VIOLATION', 'OPENCODE_INVALID_LIMIT', 'OPENCODE_PROJECT_INVALID',
+  'ANTIGRAVITY_METADATA_BUSY', 'ANTIGRAVITY_METADATA_UNAVAILABLE', 'ANTIGRAVITY_SQLITE_UNAVAILABLE',
+  'ANTIGRAVITY_DISK_FULL', 'ANTIGRAVITY_PERMISSION_DENIED',
 ]);
 const PUBLIC_RUNTIME_ERROR_CODES = new Set([
   'MATERIALIZATION_BUSY',
@@ -961,7 +964,8 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
     ...(confirmedSqliteLosses ? { confirmedSqliteLosses } : {}),
     signal: controller.signal,
     onDiagnostic: (entry) => {
-      if (entry.code !== QODER_TITLE_SNAPSHOT_CLEANUP_FAILED) return;
+      if (entry.code !== QODER_TITLE_SNAPSHOT_CLEANUP_FAILED
+        && entry.code !== ANTIGRAVITY_METADATA_SNAPSHOT_CLEANUP_FAILED) return;
       // A cancelled build has no committed diagnostic samples to inspect.
       try { state.warn(`${entry.code}: ${entry.path}: ${entry.message}`); } catch { /* Preserve the build outcome. */ }
     },
@@ -1769,6 +1773,7 @@ async function main() {
     workbuddyHome: opts.workbuddyHome,
     qoderHome: opts.qoderHome,
     qoderDesktopDb: opts.qoderDesktopDb,
+    antigravityHome: opts.antigravityHome,
     repo: opts.repo,
     projectPathSemantics: opts.projectPathSemantics,
     ...(sourceConfigs ? { sourceConfigs } : {}),
@@ -1784,7 +1789,8 @@ async function main() {
         }
         if (!count) console.log(warnings ? 'No readable matching sessions; inspect source diagnostics in the browser.' : 'No matching sessions found; check the selected source and target repository.');
         for (const diagnostic of job.sourceDiagnostics?.samples || []) {
-          if (diagnostic.code === QODER_TITLE_SNAPSHOT_CLEANUP_FAILED) continue;
+          if (diagnostic.code === QODER_TITLE_SNAPSHOT_CLEANUP_FAILED
+            || diagnostic.code === ANTIGRAVITY_METADATA_SNAPSHOT_CLEANUP_FAILED) continue;
           console.warn(diagnostic.code + ': ' + diagnostic.path + ': ' + diagnostic.message);
         }
       } else {

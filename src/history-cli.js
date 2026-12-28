@@ -5,8 +5,9 @@ const { OPERATIONS, MAX_BODY_BYTES, MAX_RESPONSE_BYTES, historyError, errorEnvel
 const { supportedSourceKinds } = require('./source-adapters');
 const { openViewerBrowser, validateViewerUrl } = require('./history-browser-open');
 const { SNAPSHOT_CLEANUP_FAILED: QODER_TITLE_SNAPSHOT_CLEANUP_FAILED } = require('./qoder-desktop-titles');
+const { SNAPSHOT_CLEANUP_FAILED: ANTIGRAVITY_METADATA_SNAPSHOT_CLEANUP_FAILED } = require('./antigravity-metadata');
 
-const SERVE_OPTIONS = { '--repo': 'repo', '--source': 'source', '--codex-home': 'codexHome', '--claude-home': 'claudeHome', '--dsh-home': 'dshHome', '--pi-home': 'piHome', '--opencode-home': 'opencodeHome', '--workbuddy-home': 'workbuddyHome', '--qoder-home': 'qoderHome', '--qoder-desktop-db': 'qoderDesktopDb', '--path-config': 'pathConfig', '--project-path-semantics': 'projectPathSemantics', '--port': 'port' };
+const SERVE_OPTIONS = { '--repo': 'repo', '--source': 'source', '--codex-home': 'codexHome', '--claude-home': 'claudeHome', '--dsh-home': 'dshHome', '--pi-home': 'piHome', '--opencode-home': 'opencodeHome', '--workbuddy-home': 'workbuddyHome', '--qoder-home': 'qoderHome', '--qoder-desktop-db': 'qoderDesktopDb', '--antigravity-home': 'antigravityHome', '--path-config': 'pathConfig', '--project-path-semantics': 'projectPathSemantics', '--port': 'port' };
 const INPUT_OPTIONS = { '--context': 'contextRef', '--cursor': 'cursor', '--order': 'order', '--session': 'session', '--caller-session': 'callerSessionId', '--max-files': 'maxFiles', '--layer': 'layer', '--kind': 'kind', '--status': 'status', '--tool': 'tool', '--file': 'file', '--retrieval-artifacts': 'retrievalArtifacts', '--presentation': 'presentation', '--view': 'view', '--text-format': 'textFormat', '--mode': 'mode', '--from': 'from', '--to': 'to', '--limit': 'limit', '--max-bytes': 'maxBytes', '--offset': 'offset', '--end-offset': 'endOffset', '--raw-offset': 'rawOffset', '--length': 'length', '--around-hit-before': 'aroundHit.before', '--around-hit-after': 'aroundHit.after', '--parts': 'parts', '--query': 'queries', '--exclude': 'exclude', '--ref': 'refs' };
 const REPEATED = new Set(['queries', 'exclude', 'refs']);
 const LITERAL_VALUES = new Set(['queries', 'exclude', 'file', 'tool', 'kind', 'status', 'session', 'callerSessionId']);
@@ -15,8 +16,8 @@ const NUMERIC = new Set(['port', 'limit', 'maxBytes', 'maxFiles', 'offset', 'end
 function formatHistoryHelp() {
   return [
     'Session Analyzer history (read-only, JSON protocol v1)', '',
-    '  session-analyzer history serve --repo <path> --source <codex|claude-code|deepseek-harness|pi|opencode|workbuddy|qoder> [--port 17891]',
-    '    [--codex-home <path>] [--claude-home <path>] [--dsh-home <path>] [--pi-home <path>] [--opencode-home <path>] [--workbuddy-home <path>] [--qoder-home <path>]',
+    '  session-analyzer history serve --repo <path> --source <codex|claude-code|deepseek-harness|pi|opencode|workbuddy|qoder|antigravity> [--port 17891]',
+    '    [--codex-home <path>] [--claude-home <path>] [--dsh-home <path>] [--pi-home <path>] [--opencode-home <path>] [--workbuddy-home <path>] [--qoder-home <path>] [--antigravity-home <path>]',
     '  session-analyzer history status|search|context|read [--endpoint http://127.0.0.1:17891] [options]', '',
     '  session-analyzer history observe [--caller-session <sessionId>] [--max-files <count>]',
     '    [--endpoint http://127.0.0.1:17891] [--limit <count>] [--max-bytes <bytes>]',
@@ -225,7 +226,8 @@ async function runHistoryCli(args, io = {}) {
       let cleanupWarning;
       try {
         const running = await startHistoryServer({ ...options, onDiagnostic(entry) {
-          if (entry.code === QODER_TITLE_SNAPSHOT_CLEANUP_FAILED) cleanupWarning = entry;
+          if (entry.code === QODER_TITLE_SNAPSHOT_CLEANUP_FAILED
+            || entry.code === ANTIGRAVITY_METADATA_SNAPSHOT_CLEANUP_FAILED) cleanupWarning = entry;
         } }, io.createService);
         err.write(`${JSON.stringify({ producer: 'session-analyzer', operation: 'history.serve', schemaVersion: 1, endpoint: running.endpoint })}\n`);
         const stop = () => { running.close().catch(() => { process.exitCode = 1; }); };

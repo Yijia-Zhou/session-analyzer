@@ -70,7 +70,7 @@ test('package metadata exposes the session-analyzer CLI', () => {
     assert.match(keyword, /^[a-z0-9]+(?:-[a-z0-9]+)*$/u);
   }
   assert.equal(new Set(pkg.keywords).size, pkg.keywords.length);
-  for (const source of ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder']) {
+  for (const source of ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder', 'antigravity']) {
     assert.ok(pkg.keywords.includes(source), `keywords should include ${source}`);
   }
   assert.equal(lock.name, pkg.name);
@@ -315,7 +315,7 @@ test('CLI parse errors print ordered stderr and help without starting the server
   assert.equal(result.stdout, `${require('../src/cli').formatHelp()}\n`);
   assert.equal(result.stderr, [
     'Error: Invalid value for --port: "0". Expected an integer between 1 and 65535.',
-    'Error: Invalid value for --source: "invalid-value". Expected one of: codex, claude-code, deepseek-harness, pi, opencode, workbuddy, qoder.',
+    'Error: Invalid value for --source: "invalid-value". Expected one of: codex, claude-code, deepseek-harness, pi, opencode, workbuddy, qoder, antigravity.',
     '',
   ].join('\n'));
 });
@@ -455,6 +455,11 @@ test('npm pack manifest contains only approved runtime and documentation files',
     'src/qoder-detail.js',
     'src/qoder-images.js',
     'src/qoder-desktop-titles.js',
+    'src/antigravity.js',
+    'src/antigravity-storage.js',
+    'src/antigravity-metadata.js',
+    'src/antigravity-logical.js',
+    'src/antigravity-detail.js',
     'src/sqlite-metadata-snapshot.js',
     'src/index-resources.js',
     'src/project-path-context.js',
@@ -581,6 +586,10 @@ test('npm pack manifest contains only approved runtime and documentation files',
 });
 
 test('package smoke state predicate requires final app state payload', () => {
+  assert.equal(isPackageStatePayload({ statusCode: 200, json: { sourceKind: 'antigravity',
+    totals: {}, supportedLocales: ['en', 'zh-CN'], eventKinds: {}, projectSelected: true }, body: '{}' }), true);
+  assert.equal(isPackageStatePayload({ statusCode: 200, json: { sourceKind: 'antigravity',
+    totals: {}, supportedLocales: ['en', 'zh-CN'], eventKinds: {}, codeModeRequests: [], projectSelected: true }, body: '{}' }), false);
   assert.equal(isPackageStatePayload({ statusCode: 200, json: { sourceKind: 'qoder',
     totals: {}, supportedLocales: ['en', 'zh-CN'], eventKinds: {}, projectSelected: true }, body: '{}' }), true);
   assert.equal(isPackageStatePayload({ statusCode: 200, json: { sourceKind: 'qoder',

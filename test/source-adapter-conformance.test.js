@@ -21,6 +21,8 @@ const {
 const { CANONICAL_SCHEMA_VERSION } = require('../src/shared/canonical-schema');
 const { disposeIndexResources } = require('../src/index-resources');
 const { createOpenCodeFixture, messageRow, TIME } = require('./helpers/opencode-fixture');
+const { DatabaseSync } = require('node:sqlite');
+const { pathToFileURL } = require('node:url');
 
 const { checkUnchanged, materializeCheckingReadOnlyCallbacks, validateIndexCheckingReadOnlyCallbacks } = require('./helpers/materialization-read-only');
 
@@ -130,6 +132,48 @@ async function buildQoderFixtureIndex(t) {
   ];
   await fsp.writeFile(path.join(directory, 'qoder-conformance.jsonl'), records.map((record) => JSON.stringify(record)).join('\n') + '\n');
   return getSourceAdapter('qoder').buildIndex({ repoRoot, sourceHome: home });
+}
+
+async function buildAntigravityFixtureIndex(t) {
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-analyzer-conformance-antigravity-'));
+  t.after(() => fsp.rm(home, { recursive: true, force: true }));
+  const repoRoot = path.join(home, 'repo');
+  const sessionId = 'antigravity-conformance';
+  const logDir = path.join(home, 'brain', sessionId, '.system_generated', 'logs');
+  await fsp.mkdir(repoRoot, { recursive: true });
+  await fsp.mkdir(logDir, { recursive: true });
+  const ts = (i) => new Date(Date.UTC(2026, 11, 27, 0, 0, i)).toISOString();
+  const records = [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: ts(0),
+      content: 'ANTIGRAVITY_USER_PRIMARY_SENTINEL' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: ts(1),
+      tool_calls: [{ name: 'run_command', args: { CommandLine: 'printf antigravity-conformance', WaitMsBeforeAsync: 5000, toolSummary: 'Conformance command' } }] },
+    { step_index: 2, source: 'SYSTEM', type: 'GENERIC', status: 'DONE', created_at: ts(2),
+      exit_code: 0, content: 'antigravity-conformance' },
+    { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: ts(3),
+      tool_calls: [{ name: 'edit_file', args: { Path: path.join(repoRoot, 'synthetic.txt'), Target: 'OLD', Replacement: 'NEW' } }] },
+    { step_index: 4, source: 'SYSTEM', type: 'GENERIC', status: 'DONE', created_at: ts(4),
+      exit_code: 0, content: 'edited synthetic.txt' },
+    { step_index: 5, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: ts(5),
+      tool_calls: [{ name: 'update_steps', args: { steps: [{ title: 'Inspect', status: 'completed' }, { title: 'Verify', status: 'pending' }] } }] },
+    { step_index: 6, source: 'SYSTEM', type: 'GENERIC', status: 'DONE', created_at: ts(6),
+      exit_code: 0, content: 'updated steps' },
+    { step_index: 7, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: ts(7),
+      content: 'ANTIGRAVITY_ASSISTANT_PRIMARY_SENTINEL' },
+    { step_index: 8, source: 'SYSTEM', type: 'FUTURE_EVENT', status: 'DONE', created_at: ts(8),
+      extra_metadata: { note: 'fallback-check' } },
+  ];
+  await fsp.writeFile(path.join(logDir, 'transcript_full.jsonl'), records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+  const db = new DatabaseSync(path.join(home, 'conversation_summaries.db'));
+  db.exec(`CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, title TEXT, workspace_uris TEXT,
+    status TEXT, source TEXT, project_id TEXT, group_id TEXT, agent_name TEXT, parent_conversation_id TEXT,
+    nesting_depth INTEGER, last_modified_time TEXT);
+    CREATE TABLE conversation_parents(conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL) WITHOUT ROWID;`);
+  db.prepare(`INSERT INTO conversation_summaries(conversation_id,title,workspace_uris,status,source,project_id,group_id,agent_name,parent_conversation_id,nesting_depth,last_modified_time)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(sessionId, 'Antigravity conformance', JSON.stringify([pathToFileURL(repoRoot).href]), 'DONE', 'cli', '', '', '', '', 0, ts(7));
+  db.close();
+  return getSourceAdapter('antigravity').buildIndex({ repoRoot, sourceHome: home });
 }
 
 async function buildOpenCodeFixtureIndex(t) {
@@ -531,8 +575,31 @@ async function assertResponsibilityFixture(fixture) {
 }
 
 test('all registered adapters satisfy one source-neutral detail and Raw readback suite', async (t) => {
-  assert.deepEqual(supportedSourceKinds(), ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder']);
+  assert.deepEqual(supportedSourceKinds(), ['codex', 'claude-code', 'deepseek-harness', 'pi', 'opencode', 'workbuddy', 'qoder', 'antigravity']);
   const fixtures = [
+    {
+      kind: 'antigravity',
+      index: await buildAntigravityFixtureIndex(t),
+      expectedPurposes: ['content', 'request', 'result', 'context', 'fallback'],
+      expectedArchetypes: {
+        'readable-user-message': {
+          matchOwner: ({ event }) => event.preview === 'ANTIGRAVITY_USER_PRIMARY_SENTINEL',
+        },
+        'readable-assistant-message': {
+          matchOwner: ({ event }) => event.preview === 'ANTIGRAVITY_ASSISTANT_PRIMARY_SENTINEL',
+        },
+        'completed-command': {
+          matchOwner: ({ event }) => event.kind === 'command' && event.preview === 'printf antigravity-conformance',
+          fullRequestEvidence: (section) => section?.value?.WaitMsBeforeAsync === 5000,
+        },
+        'modeled-file-change': {
+          matchOwner: ({ event }) => event.kind === 'patch' && event.toolName === 'edit_file',
+        },
+        'readable-plan-update': {
+          matchOwner: ({ event }) => event.kind === 'plan_update' && event.preview === '2 steps · 1 completed · 1 pending',
+        },
+      },
+    },
     {
       kind: 'qoder',
       index: await buildQoderFixtureIndex(t),
