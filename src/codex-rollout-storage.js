@@ -294,7 +294,8 @@ async function collectCodexRolloutFiles(root, options = {}) {
       entries = await fsp.readdir(dir, { withFileTypes: true });
     } catch (error) {
       throwIfAborted(signal);
-      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO'].includes(error?.code)) throw error;
+      if (!isAccessFailure(error)) throw error;
+      options.onAccessFailure?.(error, dir, { directory: true });
       // A fresh Codex home need not contain a sessions directory yet. Preserve
       // the existing empty-source onboarding contract for absent directories.
       if (error.code === 'ENOENT' && (dir === resolvedRoot || !options.verifyCwdCoverage)) return;
@@ -343,7 +344,7 @@ async function collectCodexRolloutFiles(root, options = {}) {
 
 function mapDecoderError(error, descriptor) {
   if (!error || error.name === 'AbortError' || error.code === 'ABORT_ERR') return error;
-  if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', CODEX_ROLLOUT_SOURCE_BUSY].includes(error.code)) return error;
+  if (isAccessFailure(error)) return error;
   if (descriptor.compression !== 'zstd') return error;
   if (error.code === CODEX_ROLLOUT_ZSTD_UNAVAILABLE || error.code === CODEX_ROLLOUT_STORAGE_INVALID) return error;
   return storageError(
@@ -895,13 +896,16 @@ function logicalRelativePath(sessionsRoot, descriptorOrPath) {
   return path.relative(path.resolve(sessionsRoot), descriptor.logicalPath);
 }
 
+// The file could not be opened or read, so its contents remain unknown.
+function isAccessFailure(error) {
+  return error?.privateCopy === true || [CODEX_ROLLOUT_SOURCE_BUSY, 'EBUSY', 'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO'].includes(error?.code);
+}
+
 function isStorageFailure(error) {
-  return [
+  return isAccessFailure(error) || [
     CODEX_ROLLOUT_STORAGE_INVALID,
     CODEX_ROLLOUT_ZSTD_UNAVAILABLE,
-    CODEX_ROLLOUT_SOURCE_BUSY,
     CODEX_ROLLOUT_RECORD_TOO_LARGE,
-    'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO',
   ].includes(error?.code);
 }
 
@@ -922,6 +926,7 @@ module.exports = {
   descriptorForRelativePath,
   hasBuiltInZstd,
   hashLogicalPrefix,
+  isAccessFailure,
   isCodexRolloutArtifactName,
   isStorageFailure,
   isHistoryRelativePath,

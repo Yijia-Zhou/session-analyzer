@@ -13,6 +13,7 @@ const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { createSessionQuery } = require('./session-query');
 const { createProjectQueryStoreBuilder } = require('./project-query-store');
 const { createSourceDiagnostics } = require('./source-diagnostics');
+const { accessFailureReason, createAccessFailureReporter, transcriptNameId } = require('./source-access');
 const storage = require('./pi-storage');
 const logical = require('./pi-logical');
 const { buildPiEventDetail } = require('./pi-detail');
@@ -45,12 +46,15 @@ function rootFor(sourceHome) {
   const sessionDir = process.env.PI_CODING_AGENT_SESSION_DIR;
   return sessionDir ? path.resolve(normalizePiPath(sessionDir)) : path.resolve(sourceHome, 'sessions');
 }
-function report(error, filePath, callback, signal) {
+function report(error, filePath, callback, signal, onAccessFailure) {
   storage.abort(signal);
   if (error.name === 'AbortError') throw error;
-  if (!/^PI_/.test(error.code || '') && !['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ELOOP', 'INDEXED_SOURCE_STALE'].includes(error.code)) throw error;
+  if (!/^PI_/.test(error.code || '') && !accessFailureReason(error)) throw error;
+  onAccessFailure?.(error, filePath);
   callback?.({ code: error.code || 'SOURCE_ARTIFACT_UNREADABLE', path: filePath, message: error.message });
 }
+// Pi names a transcript <timestamp>_<session id>.jsonl.
+function claimedSessionId(file, directory) { return transcriptNameId(file, directory).split('_').at(-1); }
 function projectCarried(session) {
   const { rawEvents, logicalEvents, analysis, presentationIndexes, ...carried } = session;
   return structuredClone(carried);
@@ -83,7 +87,8 @@ async function discoverPiProjects(options) {
   const context = createProjectPathContext({ ...options, sourceKind: SOURCE_KIND });
   const sourceHome = context.sourceHome;
   const sessionsRoot = rootFor(sourceHome);
-  const files = await storage.collectPiFiles(sessionsRoot, signal, onDiagnostic);
+  const onAccessFailure = createAccessFailureReporter(options.onAccessFailure, { root: sessionsRoot, claimedId: claimedSessionId });
+  const files = await storage.collectPiFiles(sessionsRoot, signal, onDiagnostic, onAccessFailure);
   const projects = new Map();
   for (const file of files) {
     storage.abort(signal);
@@ -103,7 +108,7 @@ async function discoverPiProjects(options) {
       const updatedAt = logical.lastRecordedTimestamp(document.entries, document.header.timestamp);
       if (updatedAt > project.updatedAt) project.updatedAt = updatedAt;
       projects.set(projectPath.key, project);
-    } catch (error) { report(error, file, onDiagnostic, signal); }
+    } catch (error) { report(error, file, onDiagnostic, signal, onAccessFailure); }
   }
   for (const project of projects.values()) {
     try { project.exists = (await fsp.stat(project.repoRoot)).isDirectory(); } catch { project.exists = false; }
@@ -125,7 +130,8 @@ async function buildPiIndex(options) {
   const diagnostics = createSourceDiagnostics();
   const addDiagnostic = diagnostics.add;
   diagnostics.add = (value) => { addDiagnostic(value); onDiagnostic?.(value); };
-  const files = await storage.collectPiFiles(sessionsRoot, signal, diagnostics.add);
+  const onAccessFailure = createAccessFailureReporter(options.onAccessFailure, { root: sessionsRoot, claimedId: claimedSessionId });
+  const files = await storage.collectPiFiles(sessionsRoot, signal, diagnostics.add, onAccessFailure);
   const candidates = [];
   let skippedFileCount = 0; let unknownFileCount = 0; let candidateBytes = 0;
   for (const file of files) {
@@ -145,7 +151,7 @@ async function buildPiIndex(options) {
         // Normalize only host separators: a POSIX backslash is part of the
         // physical filename and must survive every later snapshot read.
         sourceFile: path.relative(sessionsRoot, file).split(path.sep).join('/') });
-    } catch (error) { report(error, file, diagnostics.add, signal); skippedFileCount++; }
+    } catch (error) { report(error, file, diagnostics.add, signal, onAccessFailure); skippedFileCount++; }
   }
   // Duplicate physical session identity is ambiguous. Exclude both copies rather
   // than silently overwrite a Session or route an old link to another artifact.
@@ -170,7 +176,7 @@ async function buildPiIndex(options) {
     try {
       document = storage.parsePiDocument(await storage.readPiSnapshot(path.resolve(sessionsRoot, sourceFile),
         { sessionsRoot, acceptedSnapshot, signal }));
-    } catch (error) { report(error, sourceFile, diagnostics.add, signal); skippedFileCount++; continue; }
+    } catch (error) { report(error, sourceFile, diagnostics.add, signal, onAccessFailure); skippedFileCount++; continue; }
     // Project one branch at a time. Keeping every full branch Session alive here
     // multiplies shared-prefix payloads before the bounded query shards own them.
     const branchSessions = logical.iteratePiSessions(document, sourceFile);

@@ -4,6 +4,8 @@
 
 ### English
 
+- Keep readable sessions available when another JSONL file is in use, denied or unreadable. This covers Codex, Claude Code, DeepSeek Harness JSONL, pi, Qoder and WorkBuddy. A reindex names the sessions it could not read and keeps the warning until they return or are confirmed as removed. If the open session is affected, the viewer waits for your choice. The previous index stays in use when nothing can be read or a missing session cannot be explained.
+
 - DeepSeek Harness now keeps reasoning and tool previews out of assistant reply bodies, including interrupted streams. Search again to refresh stale references to affected sessions.
 
 - Keep empty and whitespace-only reasoning out of Main, its counts and History message bodies. Expanding an empty Claude Code block no longer shows the adjacent answer or skill name. Search again to refresh older OpenCode references or stale references to sessions whose event layers changed.
@@ -47,6 +49,8 @@
 - Skip browser CI for narrowly classified documentation-only pull requests while retaining Node and package checks; execute publish-workflow release checks once through the guarded directory dry-run.
 
 ### 中文
+
+- 某个 JSONL 文件被占用、拒绝访问或无法读取时，其他可读会话仍可使用。适用于 Codex、Claude Code、DeepSeek Harness JSONL、pi、Qoder 和 WorkBuddy。重新索引会列出无法读取的会话，并保留警告，直到会话恢复可读或确认已删除。当前打开的会话受影响时，查看器等待你选择。若没有任何会话可读，或无法确定会话为何缺失，则继续使用原索引。
 
 - DeepSeek Harness 的助手回复正文不再混入推理和工具预览，中断流也按此规则处理。受影响会话的旧引用若失效，请重新搜索。
 

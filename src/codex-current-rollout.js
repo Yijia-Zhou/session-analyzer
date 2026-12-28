@@ -4,6 +4,8 @@ const crypto = require('node:crypto');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { setImmediate: yieldImmediate } = require('node:timers/promises');
+const { accessFailureReason } = require('./source-access');
+const { sqliteFailureKind } = require('./sqlite-errors');
 
 // Pinned rust-v0.162.1 state/src/sqlite.rs and thread-store/src/local/revert_thread.rs.
 // Only the current artifact pointer is read. SQLite history projections are not
@@ -28,26 +30,51 @@ async function containedPath(root, canonicalRoot, value) {
   try {
     absolute = await fsp.realpath(value);
   } catch (error) {
-    if (error?.code !== 'ENOENT') return null;
+    if (error?.code !== 'ENOENT') throw error;
     // The pointer may name the logical plain sibling of a compressed file.
     // Resolve its parent, retaining the basename for artifact discovery to check.
-    try { absolute = path.join(await fsp.realpath(path.dirname(value)), path.basename(value)); }
-    catch { return null; }
+    absolute = path.join(await fsp.realpath(path.dirname(value)), path.basename(value));
   }
   const relative = path.relative(canonicalRoot, absolute);
   if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
   return path.join(root, relative);
 }
 
+async function pointerEntry(root, canonicalRoot, sessionId, rows, accessFailures) {
+  let rolloutPath = null;
+  let status = rows.length ? 'invalid' : 'absent';
+  if (rows.length === 1) {
+    const value = rows[0].rollout_path;
+    try {
+      rolloutPath = await containedPath(root, canonicalRoot, value);
+      if (rolloutPath) status = 'valid';
+    } catch (error) {
+      if (error?.name === 'AbortError') throw error;
+      // An inaccessible alias cannot establish containment. Keep the failed
+      // path out of pointer evidence and scope it to this row.
+      const reason = accessFailureReason(error);
+      if (reason && reason !== 'missing') {
+        accessFailures.set(sessionId, error.path || value);
+        status = 'unavailable';
+      }
+    }
+  }
+  return Object.freeze({ sessionId, rolloutPath, status });
+}
+
 async function readCurrentRolloutPaths({ codexHome, sessionsRoot, sessionIds = [], signal } = {}) {
   abortIfNeeded(signal);
   const currentPaths = new Map();
   const diagnostics = [];
+  const diagnose = (code, message) => {
+    if (!diagnostics.some((item) => item.code === code)) diagnostics.push({ code, path: STATE_FILE, message });
+  };
   const ids = [...new Set(sessionIds.filter((id) => typeof id === 'string' && UUID_RE.test(id)).map((id) => id.toLowerCase()))].sort();
   const sourceFile = path.join(path.resolve(codexHome), STATE_FILE);
   const root = path.resolve(sessionsRoot || path.join(codexHome, 'sessions'));
   const entries = [];
   let status = ids.length ? 'available' : 'not-needed';
+  const accessFailures = new Map();
   let db;
   try {
     if (ids.length) {
@@ -66,13 +93,13 @@ async function readCurrentRolloutPaths({ codexHome, sessionsRoot, sessionIds = [
       for (let i = 0; i < ids.length; i += 1) {
         abortIfNeeded(signal);
         const id = ids[i];
-        const rows = query.all(id);
-        const pointer = rows.length === 1 ? await containedPath(root, canonicalRoot, rows[0].rollout_path) : null;
-        entries.push(Object.freeze({ sessionId: id, rolloutPath: pointer,
-          status: pointer ? 'valid' : rows.length ? 'invalid' : 'absent' }));
-        if (pointer) currentPaths.set(id, pointer);
-        else if (rows.length && !diagnostics.length) diagnostics.push({ code: 'CODEX_CURRENT_ROLLOUT_INVALID', path: STATE_FILE,
-          message: 'The current rollout pointer is ambiguous, invalid, or outside the selected source root.' });
+        const entry = await pointerEntry(root, canonicalRoot, id, query.all(id), accessFailures);
+        entries.push(entry);
+        if (entry.rolloutPath) currentPaths.set(id, entry.rolloutPath);
+        else if (entry.status === 'unavailable') diagnose('CODEX_CURRENT_ROLLOUT_UNAVAILABLE',
+          'A current rollout pointer path could not be verified.');
+        else if (entry.status === 'invalid') diagnose('CODEX_CURRENT_ROLLOUT_INVALID',
+          'The current rollout pointer is ambiguous, invalid, or outside the selected source root.');
         if ((i + 1) % 128 === 0) await yieldImmediate();
       }
       db.exec('ROLLBACK');
@@ -85,17 +112,20 @@ async function readCurrentRolloutPaths({ codexHome, sessionsRoot, sessionIds = [
     currentPaths.clear();
     entries.length = 0;
     status = error?.code === 'ENOENT' ? 'missing' : 'unavailable';
+    accessFailures.clear();
+    if (['busy', 'permission', 'io'].includes(sqliteFailureKind(error))) {
+      for (const id of ids) accessFailures.set(id, error.path === root ? root : sourceFile);
+    }
     diagnostics.length = 0;
-    diagnostics.push({ code: 'CODEX_CURRENT_ROLLOUT_UNAVAILABLE', path: STATE_FILE,
-      message: status === 'missing' ? 'The current rollout pointer database is absent.'
-        : 'The current rollout pointer database could not be read with the supported schema.' });
+    diagnose('CODEX_CURRENT_ROLLOUT_UNAVAILABLE', status === 'missing' ? 'The current rollout pointer database is absent.'
+      : 'The current rollout pointer database could not be read with the supported schema.');
   } finally {
     if (db) db.close();
   }
   abortIfNeeded(signal);
   const facts = { kind: 'codex-current-rollout-v1', status, sourceFile, entries: Object.freeze(entries) };
   const digest = crypto.createHash('sha256').update(JSON.stringify(facts)).digest('hex');
-  return { currentPaths, diagnostics, evidence: Object.freeze({ ...facts, digest }) };
+  return { currentPaths, diagnostics, accessFailures, evidence: Object.freeze({ ...facts, digest }) };
 }
 
 module.exports = { readCurrentRolloutPaths };

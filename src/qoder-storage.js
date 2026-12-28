@@ -7,10 +7,13 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { isPathInsideOrSame } = require('./shared/fs-path');
+const { accessFailureReason } = require('./source-access');
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 function failure(code, message) { return Object.assign(new Error(message), { code }); }
-function stale() { return failure('INDEXED_SOURCE_STALE', 'The indexed Qoder transcript changed; reindex this project.'); }
+function stale(cause) {
+  return Object.assign(failure('INDEXED_SOURCE_STALE', 'The indexed Qoder transcript changed; reindex this project.'), cause && { cause });
+}
 function abort(signal) { signal?.throwIfAborted(); }
 function identity(stat) { return { device: String(stat.dev), inode: String(stat.ino) }; }
 
@@ -56,7 +59,7 @@ async function readQoderSnapshot(filePath, { sessionsRoot, acceptedSnapshot, sig
     return { lines, acceptedBytes: committedBytes, digest, torn, fileIdentity: identity(before) };
   } catch (error) {
     abort(signal);
-    if (acceptedSnapshot && ['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM'].includes(error.code)) throw stale();
+    if (acceptedSnapshot && ['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM'].includes(error.code)) throw stale(error);
     throw error;
   } finally { await handle?.close(); }
 }
@@ -92,14 +95,15 @@ function parseQoderDocument(snapshot, sourceFile) {
   return { ...snapshot, rows, id, cwd, parentToolUseId };
 }
 
-async function collectQoderFiles(root, signal, onDiagnostic) {
+async function collectQoderFiles(root, signal, onDiagnostic, onAccessFailure) {
   const files = [];
   async function readDirectory(directory) {
     abort(signal);
     try { return (await fsp.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name)); }
     catch (error) {
       abort(signal);
-      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ELOOP'].includes(error.code)) throw error;
+      if (!accessFailureReason(error)) throw error;
+      onAccessFailure?.(error, directory, { directory: true });
       onDiagnostic?.({ code: directory === root ? (error.code === 'ENOENT' ? 'SOURCE_ROOT_NOT_FOUND'
         : error.code === 'ENOTDIR' ? 'SOURCE_ROOT_NOT_DIRECTORY' : 'SOURCE_ROOT_UNREADABLE')
         : 'SOURCE_ARTIFACT_UNREADABLE', path: directory, message: error.message });

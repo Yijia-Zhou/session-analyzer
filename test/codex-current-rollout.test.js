@@ -96,6 +96,32 @@ test('pointer reads honor cancellation before opening the database', async (t) =
   await assert.rejects(readCurrentRolloutPaths({ ...options, signal: controller.signal }), { name: 'AbortError' });
 });
 
+test('transient failures resolving a pointer or its compressed sibling stay separate from invalid rows', async (t) => {
+  const { file, options } = await fixture(t);
+  const folder = path.join(options.sessionsRoot, '2026');
+  const pointer = path.join(folder, 'head.jsonl');
+  await fsp.mkdir(folder);
+  await fsp.writeFile(pointer + '.zst', '');
+  const writer = new DatabaseSync(file);
+  writer.prepare('INSERT INTO threads VALUES (?, ?), (?, ?)').run(A, pointer, B, '../outside.jsonl');
+  writer.close();
+  const realpath = fsp.realpath;
+  for (const target of [pointer, folder]) {
+    const blocked = t.mock.method(fsp, 'realpath', async (value, ...args) => {
+      if (value === target) throw Object.assign(new Error('I/O failure'), { code: 'EIO', path: value });
+      return realpath(value, ...args);
+    });
+    const read = await readCurrentRolloutPaths(options);
+    blocked.mock.restore();
+    assert.deepEqual([...read.accessFailures], [[A, target]]);
+    assert.equal(read.currentPaths.size, 0);
+    assert.deepEqual(read.evidence.entries.map(({ status, rolloutPath }) => [status, rolloutPath]),
+      [['unavailable', null], ['invalid', null]]);
+    assert.deepEqual(read.diagnostics.map(({ code }) => code), ['CODEX_CURRENT_ROLLOUT_UNAVAILABLE', 'CODEX_CURRENT_ROLLOUT_INVALID']);
+  }
+  assert.equal((await readCurrentRolloutPaths(options)).currentPaths.get(A), pointer);
+});
+
 test('directory aliases and Windows namespace paths resolve to the selected root; escaped links do not', async (t) => {
   const { root, file, options } = await fixture(t);
   const alias = path.join(root, 'sessions-alias');

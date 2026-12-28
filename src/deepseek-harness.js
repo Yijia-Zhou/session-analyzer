@@ -3,6 +3,7 @@
 const { deepSeekShellResult } = require('./deepseek-shell-result');
 
 const { createSourceDiagnostics } = require('./source-diagnostics');
+const { accessFailureReason, createAccessFailureReporter } = require('./source-access');
 
 const path = require('node:path');
 const fsp = require('node:fs/promises');
@@ -3827,7 +3828,14 @@ async function discoverConfiguredProjects() {
   return [];
 }
 
-function reportArtifactFailure(error, filePath, onDiagnostic, signal) {
+// Generations share a folder, which often carries the Session ID. Keep the
+// physical file path too, so a moved artifact can be recognized by identity.
+function sessionAccessReporter(root, onAccessFailure) {
+  return createAccessFailureReporter(onAccessFailure, { root,
+    claimedId: (target, directory) => path.basename(directory ? target : path.dirname(target)) });
+}
+
+function reportArtifactFailure(error, filePath, onDiagnostic, signal, onAccessFailure) {
   throwIfAborted(signal);
   if (error?.name === 'AbortError' || error?.sharedDatabase) throw error;
   const expected = new Set(['DEEPSEEK_STORAGE_INVALID', 'DEEPSEEK_FORMAT_VERSION_UNSUPPORTED',
@@ -3836,6 +3844,7 @@ function reportArtifactFailure(error, filePath, onDiagnostic, signal) {
     'DEEPSEEK_SOURCE_UNREADABLE', 'DEEPSEEK_PERMISSION_DENIED',
     'ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'EACCES', 'EPERM', 'EIO', 'EBUSY']);
   if (!expected.has(error?.code)) throw error;
+  onAccessFailure?.(error, filePath, { siblings: true });
   onDiagnostic?.({ code: error.code.startsWith('DEEPSEEK_') ? error.code : 'SOURCE_ARTIFACT_UNREADABLE',
     path: filePath, message: error.message });
 }
@@ -3844,7 +3853,8 @@ async function discoverDeepSeekProjects({ sourceHome, signal, onDiagnostic, ...o
   const context = createProjectPathContext({ ...options, sourceKind: SOURCE_KIND, sourceHome });
   const sessionsRoot = path.resolve(sourceHome);
   return sqlite.withCatalog(sessionsRoot, signal, onDiagnostic, async catalog => {
-    const { records } = await collectSessionHeaders(sessionsRoot, signal, onDiagnostic, catalog);
+    const { records } = await collectSessionHeaders(sessionsRoot, signal, onDiagnostic, catalog, undefined,
+      sessionAccessReporter(sessionsRoot, options.onAccessFailure));
     return projectsFromHeaders(records, context, signal, onDiagnostic);
   });
 }
@@ -3890,7 +3900,7 @@ async function projectsFromHeaders(records, context, signal, onDiagnostic) {
   ));
 }
 
-async function collectArtifactFiles(root, signal, onDiagnostic) {
+async function collectArtifactFiles(root, signal, onDiagnostic, onAccessFailure) {
   const out = [];
   let fileCount = 0;
   let excludedFileCount = 0;
@@ -3901,7 +3911,8 @@ async function collectArtifactFiles(root, signal, onDiagnostic) {
       entries = await fsp.readdir(dir, { withFileTypes: true });
     } catch (error) {
       throwIfAborted(signal);
-      if (!['ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'EACCES', 'EPERM', 'EIO'].includes(error?.code)) throw error;
+      if (!accessFailureReason(error)) throw error;
+      onAccessFailure?.(error, dir, { directory: true });
       const code = dir === root
         ? (error.code === 'ENOENT' ? 'SOURCE_ROOT_NOT_FOUND'
           : error.code === 'ENOTDIR' ? 'SOURCE_ROOT_NOT_DIRECTORY' : 'SOURCE_ROOT_UNREADABLE')
@@ -4075,8 +4086,13 @@ function buildMaterializationState(session, dependencySet, descriptorPayload) {
 // Discovery and indexing share exactly the same routing and header selection.
 // One SQLite Session is one candidate. Never charge every Session for the
 // entire database or inflate discovery by decoding event bodies.
-async function collectSessionHeaders(root, signal, onDiagnostic, catalog, previous) {
-  const { files, fileCount, excludedFileCount } = await collectArtifactFiles(root, signal, onDiagnostic);
+async function collectSessionHeaders(root, signal, onDiagnostic, catalog, previous, onAccessFailure) {
+  // SQLite supplies these Sessions, so a leftover JSONL copy decides nothing.
+  const reportAccess = onAccessFailure && ((error, target, scope) => {
+    const directory = scope.directory ? target : path.dirname(target);
+    if (!catalog.owns(path.basename(directory))) onAccessFailure(error, target, scope);
+  });
+  const { files, fileCount, excludedFileCount } = await collectArtifactFiles(root, signal, onDiagnostic, reportAccess);
   const records = [...catalog.sessions];
   for (const record of records) {
     if (!catalog.moved(record.header.id)) continue;
@@ -4117,7 +4133,7 @@ async function collectSessionHeaders(root, signal, onDiagnostic, catalog, previo
         identity: storage.fileIdentity(stat), sessionsRoot: root, routingDigest: catalog.routingDigest,
       });
     } catch (error) {
-      reportArtifactFailure(error, filePath, onDiagnostic, signal);
+      reportArtifactFailure(error, filePath, onDiagnostic, signal, reportAccess);
       skipped++;
     }
   }
@@ -4160,10 +4176,12 @@ async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, on
   const prior = options.previousIndex;
   const previous = prior?.sourceKind === SOURCE_KIND && prior.sessionsRoot === sessionsRoot
     && projectSelection(prior.repoRoot).key === selectedProject.key ? prior : null;
+  const onAccessFailure = sessionAccessReporter(sessionsRoot, options.onAccessFailure);
   const { index, issue, unverified, losses } = await sqlite.withCatalog(sessionsRoot, signal, diagnostics.add, async catalog => {
-    const headers = await collectSessionHeaders(sessionsRoot, signal, diagnostics.add, catalog, previous);
+    const headers = await collectSessionHeaders(sessionsRoot, signal, diagnostics.add, catalog, previous, onAccessFailure);
     const index = await indexSessionHeaders(headers, {
       resolvedRepo, sessionsRoot, startedAt, diagnostics, signal, onProgress, context, sqliteCatalog: catalog,
+      onAccessFailure,
     });
     try {
       const losses = previous && await collectSqliteLosses(previous, index, catalog, signal);
@@ -4195,7 +4213,7 @@ async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, on
   });
 }
 
-async function indexSessionHeaders({ records, fileCount, skipped }, { resolvedRepo, sessionsRoot, startedAt, diagnostics, signal, onProgress, context, sqliteCatalog }) {
+async function indexSessionHeaders({ records, fileCount, skipped }, { resolvedRepo, sessionsRoot, startedAt, diagnostics, signal, onProgress, context, sqliteCatalog, onAccessFailure }) {
   const candidates = [];
   let skippedFileCount = skipped;
   let unknownFileCount = 0;
@@ -4249,7 +4267,8 @@ async function indexSessionHeaders({ records, fileCount, skipped }, { resolvedRe
       );
     } catch (error) {
       if (candidate.snapshot && error.databaseDamage) sqliteCatalog.issue ||= error;
-      reportArtifactFailure(error, candidate.filePath, diagnostics.add, signal);
+      // SQLite Sessions share one database; collectSqliteLosses accounts for them.
+      reportArtifactFailure(error, candidate.filePath, diagnostics.add, signal, candidate.snapshot ? undefined : onAccessFailure);
       skippedFileCount += 1;
       continue;
     }

@@ -224,6 +224,11 @@ const state = {
   pendingSourceAction: null,
   pendingSourceTarget: '',
   sourceDiagnostics: null,
+  sourceAccess: null,
+  // Sessions that the current index lacks because their sources were unreadable.
+  unavailableSessions: null,
+  // One of them was open during the refresh. Wait for the user to choose.
+  unavailableSession: null,
   legacyRawLookup: null,
   legacyRawNoticeKey: '',
   legacyRawNoticeDismissedKey: '',
@@ -440,6 +445,7 @@ const el = {
   projectSourceHome: document.getElementById('projectSourceHome'),
   projectSourceAction: document.getElementById('projectSourceAction'),
   projectSourceChoices: document.getElementById('projectSourceChoices'),
+  unavailableSessions: document.getElementById('unavailableSessions'),
   sourceDiagnostics: document.getElementById('sourceDiagnostics'),
   legacyRawNotice: document.getElementById('legacyRawNotice'),
   projectFailure: document.getElementById('projectFailure'),
@@ -1221,14 +1227,71 @@ const sourceFailureKeys = {
   OPENCODE_DATABASE_BUSY: 'sourceDatabaseBusy',
   OPENCODE_CAPTURE_LIMIT: 'sourceCaptureLimit',
   OPENCODE_BUDGET_EXCEEDED: 'sourceCaptureLimit',
+  REFRESH_SESSIONS_UNVERIFIED: 'refreshSessionsUnverified',
+  REFRESH_SOURCE_UNAVAILABLE: 'refreshSourceUnavailable',
 };
 
-function sourceFailureMessage(code, fallback) {
-  return Object.hasOwn(sourceFailureKeys, code) ? t(sourceFailureKeys[code]) : fallback;
+function sourceFailureMessage(code, fallback, values) {
+  return Object.hasOwn(sourceFailureKeys, code) ? t(sourceFailureKeys[code], values) : fallback;
 }
 
 function projectFailureMessage(job) {
-  return sourceFailureMessage(job.errorCode, job.error || t('indexingFailed'));
+  return sourceFailureMessage(job.errorCode, job.error || t('indexingFailed'), { count: job.unavailableSessions?.totalCount });
+}
+
+const unavailableReasonKeys = {
+  busy: 'unavailableReasonBusy',
+  permission_denied: 'unavailableReasonDenied',
+  unreadable: 'unavailableReasonUnreadable',
+  dependency_unverified: 'unavailableReasonDependency',
+  ownership_unverified: 'unavailableReasonOwnership',
+};
+
+function unavailableReason(reason) {
+  return t(unavailableReasonKeys[reason] || 'unavailableReasonUnreadable');
+}
+
+function unavailableSessionItems(sessions) {
+  return sessions.map(({ id, reason }) => `<li><code>${escapeHtml(id)}</code> · ${escapeHtml(unavailableReason(reason))}</li>`).join('');
+}
+
+function renderUnavailableSessions() {
+  if (!el.unavailableSessions) return;
+  const unavailable = state.unavailableSessions;
+  const open = el.unavailableSessions.querySelector('details')?.open;
+  el.unavailableSessions.hidden = !unavailable;
+  if (!unavailable) {
+    el.unavailableSessions.replaceChildren();
+    return;
+  }
+  const reasons = Object.entries(unavailable.counts)
+    .map(([reason, count]) => `<li>${escapeHtml(unavailableReason(reason))} (${escapeHtml(count)})</li>`).join('');
+  const sessions = unavailableSessionItems(unavailable.sessions);
+  const rest = unavailable.totalCount - unavailable.sessions.length;
+  el.unavailableSessions.innerHTML = `<details${open ? ' open' : ''}><summary><strong>${escapeHtml(t('unavailableSessionsTitle', { count: unavailable.totalCount }))}</strong> · ${escapeHtml(t('unavailableSessionsCompact'))}</summary><p>${escapeHtml(t('unavailableSessionsHelp'))}</p><ul>${reasons}</ul><h4>${escapeHtml(t('unavailableSessionsList'))}</h4><ul>${sessions}</ul>${rest > 0 ? `<button type="button" class="smallBtn" data-more-unavailable-sessions>${escapeHtml(t('unavailableSessionsMore', { count: rest }))}</button>` : ''}</details>`;
+}
+
+async function showMoreUnavailableSessions() {
+  const unavailable = state.unavailableSessions;
+  const page = await api(`/api/unavailable-sessions?offset=${unavailable.sessions.length}&limit=100`);
+  if (unavailable !== state.unavailableSessions) return;
+  unavailable.sessions.push(...page.items);
+  renderUnavailableSessions();
+  (el.unavailableSessions.querySelector('[data-more-unavailable-sessions]')
+    || el.unavailableSessions.querySelector('summary')).focus();
+}
+
+// Explain why the new list lacks the Session that was open.
+async function unavailableSelection(sessions) {
+  const { selectedSessionId: sessionId, unavailableSessions } = state;
+  if (!sessionId || !unavailableSessions || sessions.some(({ id }) => id === sessionId)) return null;
+  return unavailableSessions.sessions.find(({ id }) => id === sessionId)
+    || (await api(`/api/unavailable-sessions?sessionId=${encodeURIComponent(sessionId)}`)).items[0] || null;
+}
+
+// The Session that was open when a refresh could no longer read its source.
+function heldSession() {
+  return state.selectedSessionId ? null : state.unavailableSession;
 }
 
 function renderSourceDiagnostics() {
@@ -1241,6 +1304,9 @@ function renderSourceDiagnostics() {
   }
   const explanations = {
     ...sourceFailureKeys,
+    EBUSY: 'sourceBusy',
+    EACCES: 'sourceFileDenied',
+    EPERM: 'sourceFileDenied',
     SOURCE_ROOT_NOT_FOUND: 'sourceRootNotFound',
     SOURCE_ROOT_NOT_DIRECTORY: 'sourceRootNotDirectory',
     CODEX_CURRENT_ROLLOUT_UNAVAILABLE: 'codexRolloutDatabaseUnavailable',
@@ -1904,6 +1970,16 @@ function setProjectRefreshStatus(message = '', kind = '') {
   el.projectRefreshStatus.classList.toggle('success', kind === 'success');
 }
 
+// Name the Sessions that kept a refresh from replacing the current index.
+function listUnverifiedSessions(job) {
+  const unavailable = job?.unavailableSessions;
+  if (!unavailable) return;
+  const details = document.createElement('details');
+  details.innerHTML = `<summary>${escapeHtml(t('unavailableSessionsList'))}</summary><ul>${unavailableSessionItems(unavailable.samples)}${
+    unavailable.truncatedCount ? `<li>${escapeHtml(t('unavailableSessionsRest', { count: unavailable.truncatedCount }))}</li>` : ''}</ul>`;
+  el.projectRefreshStatus.append(details);
+}
+
 function offerSqliteReindex(job) {
   const count = job?.sqliteLossCount;
   const jobId = job?.jobId || job?.id;
@@ -1956,8 +2032,12 @@ function scheduleProjectRefreshPoll(jobId, requestId, delayMs = 400) {
 }
 
 function captureReplacementContext() {
+  const held = heldSession();
+  const sessionId = state.selectedSessionId || held?.id || '';
   return {
-    sessionId: state.selectedSessionId,
+    sessionId,
+    sessionTitle: held?.title || state.sessions.find((session) => session.id === sessionId)?.title || '',
+    held: Boolean(held),
     restoreResults: state.projectReturnContext?.pending,
   };
 }
@@ -1970,10 +2050,12 @@ async function resumeProjectView(appState, context) {
     setMobileView('sessions');
   } else {
     state.selectedSessionId = context.sessionId;
+    // Waiting for this Session had moved the view to the project scope.
+    if (context.held && !hasActiveSearchExpression()) state.searchScope = 'session';
   }
   if (!applyAppState(appState, unsavedProfileDraft())) return false;
   setAnalyzerDisabled(false);
-  return loadSessions();
+  return loadSessions({ sessionTitle: context.sessionTitle });
 }
 
 async function finishProjectRefresh(appState, requestId) {
@@ -1990,7 +2072,9 @@ async function finishProjectRefresh(appState, requestId) {
   state.projectRefreshJobId = '';
   state.projectRefreshRetryCount = 0;
   clearProjectRefreshPollTimer();
-  setProjectRefreshStatus(t('projectRefreshComplete'), 'success');
+  const unavailableCount = appState.unavailableSessions?.totalCount;
+  if (unavailableCount) setProjectRefreshStatus(t('projectRefreshPartial', { count: unavailableCount }));
+  else setProjectRefreshStatus(t('projectRefreshComplete'), 'success');
   updateProjectChrome();
   clearProjectRefreshNoticeTimer();
   state.projectRefreshNoticeTimer = setTimeout(() => {
@@ -2010,6 +2094,7 @@ function handleProjectRefreshError(error) {
   });
   setProjectRefreshStatus(state.sourceKind === 'opencode' || error?.dataMayBeStale
     ? `${failure} ${t('projectRefreshSnapshotStale')}` : failure, 'error');
+  listUnverifiedSessions(error?.refreshJob);
   offerSqliteReindex(error?.refreshJob);
   updateProjectChrome();
 }
@@ -5288,6 +5373,10 @@ function resetProjectViewState() {
   clearContextReveal({ render: false });
   clearNavigationEventReveal();
   state.sessions = [];
+  state.sourceAccess = null;
+  state.unavailableSessions = null;
+  state.unavailableSession = null;
+  renderUnavailableSessions();
   state.refreshHistoryMayBeIncomplete = false;
   state.incompleteHistoryIds = new Set();
   clearProjectRefreshNoticeTimer();
@@ -5570,6 +5659,10 @@ function applyAppState(appState, draft = null) {
   completeInitialView({ view });
   updateProjectRefreshControl();
   state.refreshHistoryMayBeIncomplete = appState.refreshFailure?.historyMayBeIncomplete === true;
+  state.sourceAccess = appState.sourceAccess || null;
+  state.unavailableSessions = appState.unavailableSessions
+    ? { ...appState.unavailableSessions, sessions: [...appState.unavailableSessions.samples] } : null;
+  renderUnavailableSessions();
   state.legacyRawLookup = appState.capabilities?.legacyRawLookup || null;
   state.legacyRawNoticeKey = JSON.stringify([
     state.sourceKind, state.repoRoot, state.indexRevision, appState.generatedAt || '',
@@ -6993,11 +7086,13 @@ async function loadSessions(options = {}) {
   state.sessionsRequestId = requestId;
   const owner = requestOwners.sessions.start(requestContext);
   let data;
+  let unavailable;
   try {
     data = await api(`/api/sessions${currentQuery(
       { sort: el.sortSelect.value },
       { includeExpression: false, includeLayer: false },
     )}`, { signal: owner.controller.signal });
+    unavailable = await unavailableSelection(data.sessions);
   } catch (error) {
     if (isIntentionalAbort(error)) return false;
     if (await recoverRetiredIndexRevision(error)) return false;
@@ -7012,6 +7107,15 @@ async function loadSessions(options = {}) {
   state.sessionTotal = data.total;
   if (options.skipSelection) { renderSessions(); return true; }
   const previousSessionId = state.selectedSessionId;
+  if (previousSessionId) state.unavailableSession = null;
+  // Do not open another Session in place of one whose source is only blocked.
+  // A confirmed removal keeps the usual fallback.
+  if (unavailable && unavailable.id === previousSessionId) {
+    state.unavailableSession = { ...unavailable, title: options.sessionTitle || '' };
+    state.selectedSessionId = '';
+    state.searchScope = 'project';
+    if (state.mobileView === 'detail') setMobileView('events');
+  }
   const sameReadingScope = requestReadingScope === readingScopeKey()
     && state.readingHistory.every((position) => position.scope === requestReadingScope);
   let delegatedSessionId = '';
@@ -7031,7 +7135,9 @@ async function loadSessions(options = {}) {
     syncSearchScopeUi();
     renderProjectSearchView();
   } else {
-    if (!state.selectedSessionId || !data.sessions.some((session) => session.id === state.selectedSessionId)) {
+    if (heldSession()) {
+      // Wait for the user to choose a Session.
+    } else if (!state.selectedSessionId || !data.sessions.some((session) => session.id === state.selectedSessionId)) {
       state.selectedSessionId = firstVisibleSession(data.sessions)?.id || '';
     } else {
       expandSessionAncestors(state.selectedSessionId);
@@ -7473,7 +7579,8 @@ function renderSessions() {
   if (!visibleSessions.length && !state.selectingProject && !state.projectSearchLoading
       && state.sessionsDataContext === sessionsDataContextKey()) {
     const key = state.sessionGrandTotal ? 'filteredSessionsEmpty'
-      : state.sourceDiagnostics?.totalCount ? 'noReadableSessions' : 'noRepositorySessions';
+      : state.sourceAccess?.complete === false ? 'unverifiedRepositorySessions'
+        : state.sourceDiagnostics?.totalCount ? 'noReadableSessions' : 'noRepositorySessions';
     el.sessionList.innerHTML = `<p class="notice warning" data-session-empty>${escapeHtml(t(key))}</p>`;
     state.searchSurfaceContexts.sessions = '';
     return;
@@ -7574,7 +7681,11 @@ function renderProjectSearchView() {
   const message = !active
     ? t('projectSearchPrompt')
     : (state.projectSearchLoading ? projectSearchLoadingLabel() : (noResults ? t('projectNoResults') : t(state.sourceKind === 'pi' ? 'piProjectResultsGuidance' : 'projectResultsGuidance')));
-  el.sessionHeader.innerHTML = `<h2>${escapeHtml(t('projectSearchTitle'))}</h2>`;
+  const held = heldSession();
+  el.sessionHeader.innerHTML = `<h2>${escapeHtml(t('projectSearchTitle'))}</h2>${held
+    ? `<p class="notice warning" role="status" data-session-unavailable>${escapeHtml(t('selectedSessionUnavailable', {
+      title: shortSessionTitle(held.title) || held.id, reason: unavailableReason(held.reason),
+    }))}</p>` : ''}`;
   el.analysisPanel.innerHTML = '';
   const progressAttributes = state.projectSearchLoading ? ' data-project-search-progress' : '';
   const returnBtn = !active && state.selectedSessionId
@@ -12324,6 +12435,16 @@ el.resetFoldsBtn.addEventListener('click', () => {
   updateResetFoldsButton();
   renderTimeline();
 });
+el.unavailableSessions?.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-more-unavailable-sessions]');
+  if (!button) return;
+  button.disabled = true;
+  showMoreUnavailableSessions().catch((error) => {
+    renderUnavailableSessions();
+    showError(error);
+  });
+});
+
 el.legacyRawNotice?.addEventListener('click', (event) => {
   if (!event.target.closest('[data-dismiss-legacy-raw]')) return;
   state.legacyRawNoticeDismissedKey = state.legacyRawNoticeKey;

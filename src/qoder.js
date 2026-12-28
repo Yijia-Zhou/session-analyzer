@@ -11,6 +11,7 @@ const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { createSessionQuery } = require('./session-query');
 const { createProjectQueryStoreBuilder } = require('./project-query-store');
 const { createSourceDiagnostics } = require('./source-diagnostics');
+const { accessFailureReason, createAccessFailureReporter, transcriptNameId } = require('./source-access');
 const storage = require('./qoder-storage');
 const logical = require('./qoder-logical');
 const { readDesktopTitles, validTitle, titleDependency } = require('./qoder-desktop-titles');
@@ -20,10 +21,11 @@ const { readQoderImagePreview } = require('./qoder-images');
 const SOURCE_KIND = 'qoder';
 function defaultQoderHome() { return path.join(os.homedir(), '.qoder-cn'); }
 function rootFor(sourceHome) { return path.resolve(sourceHome, 'projects'); }
-function report(error, filePath, callback, signal) {
+function report(error, filePath, callback, signal, onAccessFailure) {
   storage.abort(signal);
   if (error.name === 'AbortError') throw error;
-  if (!/^QODER_/.test(error.code || '') && !['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ELOOP', 'INDEXED_SOURCE_STALE'].includes(error.code)) throw error;
+  if (!/^QODER_/.test(error.code || '') && !accessFailureReason(error)) throw error;
+  onAccessFailure?.(error, filePath);
   callback?.({ code: error.code || 'SOURCE_ARTIFACT_UNREADABLE', path: filePath, message: error.message });
 }
 function projectCarried(session) {
@@ -94,7 +96,8 @@ async function discoverQoderProjects(options) {
   const context = createProjectPathContext({ ...options, sourceKind: SOURCE_KIND });
   const sourceHome = context.sourceHome;
   const sessionsRoot = rootFor(sourceHome);
-  const files = await storage.collectQoderFiles(sessionsRoot, signal, onDiagnostic);
+  const onAccessFailure = createAccessFailureReporter(options.onAccessFailure, { root: sessionsRoot, claimedId: transcriptNameId });
+  const files = await storage.collectQoderFiles(sessionsRoot, signal, onDiagnostic, onAccessFailure);
   const projects = new Map();
   const parents = new Map();
   const childrenByParent = new Map();
@@ -132,7 +135,7 @@ async function discoverQoderProjects(options) {
       }
     } catch (error) {
       if (parentFile) incompleteParents.add(parentFile);
-      report(error, file, onDiagnostic, signal);
+      report(error, file, onDiagnostic, signal, onAccessFailure);
     }
   }
   annotateQoderProjectParents(projects, parents, childrenByParent, incompleteParents);
@@ -158,7 +161,8 @@ async function buildQoderIndex(options) {
   const diagnostics = createSourceDiagnostics();
   const addDiagnostic = diagnostics.add;
   diagnostics.add = (value) => { addDiagnostic(value); onDiagnostic?.(value); };
-  const files = await storage.collectQoderFiles(sessionsRoot, signal, diagnostics.add);
+  const onAccessFailure = createAccessFailureReporter(options.onAccessFailure, { root: sessionsRoot, claimedId: transcriptNameId });
+  const files = await storage.collectQoderFiles(sessionsRoot, signal, diagnostics.add, onAccessFailure);
   const scanComplete = diagnostics.summary.totalCount === 0;
   const physicalIdentities = new Map();
   for (const file of files) {
@@ -188,7 +192,7 @@ async function buildQoderIndex(options) {
         // Normalize only host separators: a POSIX backslash is part of the
         // physical filename and must survive every later snapshot read.
         sourceFile });
-    } catch (error) { report(error, file, diagnostics.add, signal); skippedFileCount++; }
+    } catch (error) { report(error, file, diagnostics.add, signal, onAccessFailure); skippedFileCount++; }
   }
   const configured = options.sourceConfigs?.qoder;
   const metadataHomeMatches = !configured?.desktopDb || (typeof configured.home === 'string'
@@ -222,7 +226,7 @@ async function buildQoderIndex(options) {
       try {
         document = storage.parseQoderDocument(await storage.readQoderSnapshot(path.resolve(sessionsRoot, sourceFile),
           { sessionsRoot, acceptedSnapshot, signal }), sourceFile);
-      } catch (error) { report(error, sourceFile, diagnostics.add, signal); skippedFileCount++; continue; }
+      } catch (error) { report(error, sourceFile, diagnostics.add, signal, onAccessFailure); skippedFileCount++; continue; }
       const desktopTitle = desktopTitles.get(sourceFile);
       const nativeSessions = [logical.makeQoderSession(document, sourceFile, desktopTitle)];
       const entries = [{ role: 'primary_transcript', pathIdentity: sourceFile, existence: 'present', kind: 'file',

@@ -12,6 +12,7 @@ const i18n = require('./shared/i18n');
 const { createSessionQuery } = require('./session-query');
 const { createProjectQueryStoreBuilder } = require('./project-query-store');
 const { createSourceDiagnostics } = require('./source-diagnostics');
+const { accessFailureReason, createAccessFailureReporter, transcriptNameId } = require('./source-access');
 const storage = require('./workbuddy-storage');
 const logical = require('./workbuddy-logical');
 const { readDesktopOrigins, validOrigin, originDependency } = require('./workbuddy-desktop-origin');
@@ -26,10 +27,11 @@ function defaultWorkbuddyHome() {
   return value;
 }
 function rootFor(sourceHome) { return path.resolve(sourceHome, 'projects'); }
-function report(error, filePath, callback, signal) {
+function report(error, filePath, callback, signal, onAccessFailure) {
   storage.abort(signal);
   if (error.name === 'AbortError') throw error;
-  if (!/^WORKBUDDY_/.test(error.code || '') && !['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ELOOP', 'INDEXED_SOURCE_STALE'].includes(error.code)) throw error;
+  if (!/^WORKBUDDY_/.test(error.code || '') && !accessFailureReason(error)) throw error;
+  onAccessFailure?.(error, filePath);
   callback?.({ code: error.code || 'SOURCE_ARTIFACT_UNREADABLE', path: filePath, message: error.message });
 }
 function projectCarried(session) {
@@ -62,7 +64,8 @@ async function discoverWorkbuddyProjects(options) {
   const context = createProjectPathContext({ ...options, sourceKind: SOURCE_KIND });
   const sourceHome = context.sourceHome;
   const sessionsRoot = rootFor(sourceHome);
-  const files = await storage.collectWorkbuddyFiles(sessionsRoot, signal, onDiagnostic);
+  const onAccessFailure = createAccessFailureReporter(options.onAccessFailure, { root: sessionsRoot, claimedId: transcriptNameId });
+  const files = await storage.collectWorkbuddyFiles(sessionsRoot, signal, onDiagnostic, { onAccessFailure });
   const projects = new Map();
   for (const file of files) {
     storage.abort(signal);
@@ -82,7 +85,7 @@ async function discoverWorkbuddyProjects(options) {
       const updatedAt = document.rows.map((row) => logical.iso(row.parsed?.timestamp)).filter(Boolean).at(-1) || '';
       if (updatedAt > project.updatedAt) project.updatedAt = updatedAt;
       projects.set(projectPath.key, project);
-    } catch (error) { report(error, file, onDiagnostic, signal); }
+    } catch (error) { report(error, file, onDiagnostic, signal, onAccessFailure); }
   }
   for (const project of projects.values()) {
     try { project.exists = (await fsp.stat(project.repoRoot)).isDirectory(); } catch { project.exists = false; }
@@ -104,10 +107,11 @@ async function buildWorkbuddyIndex(options) {
   const diagnostics = createSourceDiagnostics();
   const addDiagnostic = diagnostics.add;
   diagnostics.add = (value) => { addDiagnostic(value); onDiagnostic?.(value); };
+  const onAccessFailure = createAccessFailureReporter(options.onAccessFailure, { root: sessionsRoot, claimedId: transcriptNameId });
   let mainScanComplete = true; const mainDirectoryStates = new Map();
   const files = await storage.collectWorkbuddyFiles(sessionsRoot, signal, diagnostics.add,
     { onMainScanIncomplete: () => { mainScanComplete = false; },
-      onMainDirectoryState: (directory, state) => mainDirectoryStates.set(directory, state) });
+      onMainDirectoryState: (directory, state) => mainDirectoryStates.set(directory, state), onAccessFailure });
   const candidates = []; const physicalIdentities = new Map();
   let skippedFileCount = 0; let unknownFileCount = 0; let candidateBytes = 0;
   for (const file of files) {
@@ -132,7 +136,7 @@ async function buildWorkbuddyIndex(options) {
         // Normalize only host separators: a POSIX backslash is part of the
         // physical filename and must survive every later snapshot read.
         sourceFile });
-    } catch (error) { report(error, file, diagnostics.add, signal); skippedFileCount++; }
+    } catch (error) { report(error, file, diagnostics.add, signal, onAccessFailure); skippedFileCount++; }
   }
   const desktopOrigins = await readDesktopOrigins(sourceHome, candidates, signal, diagnostics.add, physicalIdentities, mainScanComplete);
   if (desktopOrigins.size) {
@@ -143,7 +147,7 @@ async function buildWorkbuddyIndex(options) {
         if (await storage.readWorkbuddyDirectoryState(directory) !== state) { stable = false; break; }
       } catch (error) {
         storage.abort(signal);
-        if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ELOOP'].includes(error.code)) throw error;
+        if (!accessFailureReason(error)) throw error;
         diagnostics.add({ code: 'SOURCE_ARTIFACT_UNREADABLE', path: directory, message: error.message });
         stable = false; break;
       }
@@ -167,7 +171,7 @@ async function buildWorkbuddyIndex(options) {
       try {
         document = storage.parseWorkbuddyDocument(await storage.readWorkbuddySnapshot(path.resolve(sessionsRoot, sourceFile),
           { sessionsRoot, acceptedSnapshot, signal }), sourceFile);
-      } catch (error) { report(error, sourceFile, diagnostics.add, signal); skippedFileCount++; continue; }
+      } catch (error) { report(error, sourceFile, diagnostics.add, signal, onAccessFailure); skippedFileCount++; continue; }
       const desktopOrigin = desktopOrigins.get(sourceFile);
       const nativeSessions = [logical.makeWorkbuddySession(document, sourceFile, desktopOrigin)];
       const entries = [{ role: 'primary_transcript', pathIdentity: sourceFile, existence: 'present', kind: 'file',
