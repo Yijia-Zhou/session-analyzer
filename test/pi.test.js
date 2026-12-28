@@ -226,6 +226,8 @@ test('pi search omits resource blobs while preserving metadata, ordinary blob pr
       const expected = hidden.includes(query) ? 0 : 1;
       const projects = await piAdapter.query.filterSessions(index, { layer, q: query });
       assert.equal(projects.matchingEventTotal, expected, `${layer} project search for ${query}`);
+      const timeline = await piAdapter.query.getTimelineAsync(index, session, { layer, q: query });
+      assert.equal(timeline.searchEventCount, expected, `${layer} Timeline search for ${query}`);
       const found = await service.execute('search', { layer, query });
       assert.equal(found.scan.matchedEvents, expected, `${layer} History search for ${query}`);
       for (const bytes of hidden) assert.ok(found.items.every((item) => !item.excerpt.text.includes(bytes)));
