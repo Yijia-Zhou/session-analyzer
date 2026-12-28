@@ -4,6 +4,8 @@
 
 ### English
 
+- Read fresh and upgraded OpenCode 2.6.5–2.6.7 databases with the new `session_v2.doorbell` column. Earlier sessions remain searchable after OpenCode migrates the database.
+
 - DeepSeek Harness now keeps reasoning and tool previews out of assistant reply bodies, including interrupted streams. Search again to refresh stale references to affected sessions.
 
 - Keep empty and whitespace-only reasoning out of Main, its counts and History message bodies. Expanding an empty Claude Code block no longer shows the adjacent answer or skill name. Search again to refresh older OpenCode references or stale references to sessions whose event layers changed.
@@ -47,6 +49,8 @@
 - Skip browser CI for narrowly classified documentation-only pull requests while retaining Node and package checks; execute publish-workflow release checks once through the guarded directory dry-run.
 
 ### 中文
+
+- 支持读取带有 `session_v2.doorbell` 列的 OpenCode 2.6.5–2.6.7 新建库和升级库。OpenCode 迁移数据库后，仍可搜索早期会话。
 
 - DeepSeek Harness 的助手回复正文不再混入推理和工具预览，中断流也按此规则处理。受影响会话的旧引用若失效，请重新搜索。
 

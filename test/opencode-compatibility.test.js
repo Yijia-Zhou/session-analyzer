@@ -70,11 +70,13 @@ test('upgrade replay binds inline and split answer text to the original assistan
   const sql = { rows: [row], parts: [{ ...split, message_id: 'another' }] };
   checkReplyStorage(sql, reply);
   assert.throws(() => checkReplyStorage(sql, { ...reply, writer: '2.4.6' }));
+  assert.throws(() => checkReplyStorage(sql, { ...reply, writer: '2.6.7' }), /expected session_part text/);
   sql.parts.push(split);
   assert.throws(() => checkReplyStorage(sql, reply));
   row.data = '{}';
   assert.throws(() => checkReplyStorage(sql, reply));
   checkReplyStorage(sql, { ...reply, writer: '2.5.1' });
+  checkReplyStorage(sql, { ...reply, writer: '2.6.7' });
   sql.parts.pop();
   assert.throws(() => checkReplyStorage(sql, { ...reply, writer: '2.5.1' }));
 });

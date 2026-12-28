@@ -11,7 +11,7 @@ const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const evidence = require('./lib/opencode-compatibility');
-const { buildOpenCodeIndex, opencodeAdapter } = require('../src/opencode');
+const { buildOpenCodeIndex, discoverOpenCodeProjects, opencodeAdapter } = require('../src/opencode');
 const { materializeSessionForIndex, readIndexedRawRecord, buildEventDetailForSession } = require('../src/source-adapters');
 const { disposeIndexResources } = require('../src/index-resources');
 
@@ -228,7 +228,12 @@ async function run(options) {
       await indexed(childSession.id, childRows);
       const fork = (await request(`/api/session/${main.id}/fork`, 'POST', {})).data;
       const forkRows = evidence.inspectDatabase(dbPath, fork.id); assert.equal(forkRows.session.fork_session_id, main.id);
-      assert.ok(forkRows.rows.length > 0); await indexed(fork.id, forkRows);
+      assert.ok(forkRows.rows.length > 0);
+      const { index } = await indexed(fork.id, forkRows);
+      const projects = await discoverOpenCodeProjects({ sourceHome: dbPath });
+      assert.deepEqual(index.sessions.map(s => s.sourceSessionId).sort(),
+        [main.id, 'ses_compat_import', childSession.id, fork.id].sort());
+      assert.deepEqual(projects.map(p => [p.repoRoot, p.sessionCount]), [[index.repoRoot, index.sessions.length]]);
     });
     await check('delete-and-held-snapshot', async () => {
       await request(`/api/session/${main.id}`, 'DELETE');
