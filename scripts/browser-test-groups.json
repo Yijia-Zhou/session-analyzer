@@ -31,6 +31,7 @@
     "history-evidence.test.js",
     "page-api.test.js",
     "snapshot-reads.test.js",
+    "project-job-observation.test.js",
     "source-read-failures.test.js",
     "recorded-configuration.test.js",
     "turn-lineage.test.js",

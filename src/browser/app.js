@@ -42,8 +42,8 @@ const eventChipsApi = window.sessionEventChips;
 const detailPresentationApi = window.sessionDetailPresentation;
 const codeModePresentationContract = window.sessionCodeModePresentationContract;
 const transitionSafety = require('./transition-safety');
+const { JOB_POLL_INTERVAL_MS, isActiveJob, isRetriableJobError, jobMatchesOwner, nextJobRetryDelay } = require('./job-observation');
 const isIntentionalAbort = transitionSafety.isIntentionalAbort;
-const isRetriableTransportError = transitionSafety.isRetriableTransportError;
 const timelineEventStateApi = require('./timeline-event-state');
 const timelineCardLifecycleApi = require('./timeline-card-lifecycle');
 const timelineSearchBatchApi = require('./timeline-search-batch');
@@ -116,7 +116,6 @@ const SEARCH_TARGET_PRELOAD_MIN = 5;
 const SEARCH_TARGET_PRELOAD_MAX_PAGES = 3;
 const FILE_SUGGESTION_LIMIT = 12;
 const SEARCH_HIGHLIGHT_INPUT_DELAY_MS = 300;
-const PROJECT_REFRESH_RETRY_DELAYS_MS = [400, 800, 1600];
 const DETAIL_VIEW_ORIGIN_SEARCH = 'searchTransient';
 const DETAIL_VIEW_ORIGIN_USER = 'userConfirmed';
 const LEGACY_REPO_STORAGE_KEY = 'sessionAnalyzer.repoRoot';
@@ -268,7 +267,7 @@ const state = {
   projectRefreshJobId: '',
   projectRefreshPollTimer: 0,
   projectRefreshRequestId: 0,
-  projectRefreshRetryCount: 0,
+  projectRefreshObservation: null,
   projectRefreshNoticeTimer: 0,
   projectRefreshing: false,
   refreshHistoryMayBeIncomplete: false,
@@ -885,7 +884,8 @@ function api(path, options = {}) {
     try {
       body = await res.json();
     } catch (error) {
-      if (!res.ok) error.status = res.status;
+      // A truncated success body still failed at the HTTP read boundary.
+      error.status = res.status;
       throw error;
     }
     guard();
@@ -2041,13 +2041,81 @@ function renderProjectRefreshJob(job) {
   updateProjectRefreshControl();
 }
 
-function scheduleProjectRefreshPoll(jobId, requestId, delayMs = 400) {
+function beginRefreshObservation(jobId) {
   clearProjectRefreshPollTimer();
-  state.projectRefreshPollTimer = setTimeout(() => {
-    pollProjectRefreshJob(jobId, requestId).catch((error) => {
-      handleProjectRefreshPollError(error, jobId, requestId);
-    });
-  }, delayMs);
+  const owner = { jobId, requestId: state.projectRefreshRequestId, sourceKind: state.sourceKind, scope: state.readView.scope,
+    sourceHome: state.sourceHome, projectPathPolicyId: state.projectPathPolicyId,
+    projectPath: projectDescriptor(state), failures: 0, pending: false, paused: false, error: null };
+  state.projectRefreshJobId = jobId;
+  state.projectRefreshObservation = owner;
+  return owner;
+}
+
+function refreshObservationCurrent(owner) {
+  return Boolean(owner) && state.projectRefreshObservation === owner
+    && state.projectRefreshRequestId === owner.requestId
+    && state.sourceKind === owner.sourceKind && state.sourceHome === owner.sourceHome
+    && state.projectPathPolicyId === owner.projectPathPolicyId;
+}
+
+function scheduleProjectRefreshPoll(owner, delayMs = JOB_POLL_INTERVAL_MS) {
+  if (!refreshObservationCurrent(owner)) return;
+  clearProjectRefreshPollTimer();
+  state.projectRefreshPollTimer = setTimeout(() => { pollProjectRefreshJob(owner); }, delayMs);
+}
+
+// A page that cannot read the job's status cannot tell whether indexing failed.
+// Keep the message key, because the language can change while this is shown.
+function observationProblem(owner, error, { loadingResult = false } = {}) {
+  const missingJob = !loadingResult && error.status === 404;
+  owner.error = { key: missingJob ? 'projectJobMissing' : error.messageKey, message: error.message || String(error) };
+}
+
+function observationProblemLines({ error: { key, message }, paused, finished }) {
+  const text = key ? t(key) : message;
+  if (key === 'projectJobMissing') return [text];
+  if (finished) return [t('projectResultNotLoaded'), text];
+  return [t(paused ? 'projectStatusCheckPaused' : 'projectStatusCheckRetrying'), text];
+}
+
+function observationError(messageKey) {
+  return Object.assign(new Error(t(messageKey)), { messageKey });
+}
+
+// Only the paused state hands control back: its button asks about the same job.
+function renderRefreshObservationProblem(owner) {
+  setProjectRefreshStatus(observationProblemLines(owner).join(' '), owner.paused ? 'error' : '');
+  if (!owner.paused) return;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'continueRefreshCheckBtn';
+  button.className = 'smallBtn';
+  button.textContent = t('continueProjectStatusCheck');
+  button.addEventListener('click', () => {
+    if (!button.isConnected || !owner.paused || !refreshObservationCurrent(owner) || sourceConfigBusy()) return;
+    owner.failures = 0;
+    owner.paused = false;
+    state.projectRefreshing = true;
+    state.projectRefreshJobId = owner.jobId;
+    setProjectRefreshStatus(t('refreshingCurrentProject'));
+    updateProjectChrome();
+    pollProjectRefreshJob(owner);
+  });
+  el.projectRefreshStatus.append(button);
+}
+
+function handleRefreshObservationError(owner, error, options) {
+  if (!refreshObservationCurrent(owner)) return;
+  observationProblem(owner, error, options);
+  const delay = nextJobRetryDelay(owner, error);
+  if (delay === null) {
+    owner.paused = true;
+    clearProjectRefreshPollTimer();
+    state.projectRefreshing = false;
+    state.projectRefreshJobId = '';
+    updateProjectChrome();
+  } else scheduleProjectRefreshPoll(owner, delay);
+  renderRefreshObservationProblem(owner);
 }
 
 function captureReplacementContext() {
@@ -2087,10 +2155,7 @@ async function finishProjectRefresh(appState, requestId) {
   resetProjectViewState();
   await resumeProjectView(appState, context);
   if (requestId !== state.projectRefreshRequestId) return;
-  state.projectRefreshing = false;
-  state.projectRefreshJobId = '';
-  state.projectRefreshRetryCount = 0;
-  clearProjectRefreshPollTimer();
+  endRefreshObservation();
   const unavailableCount = appState.unavailableSessions?.totalCount;
   if (unavailableCount) setProjectRefreshStatus(t('projectRefreshPartial', { count: unavailableCount }));
   else setProjectRefreshStatus(t('projectRefreshComplete'), 'success');
@@ -2102,11 +2167,15 @@ async function finishProjectRefresh(appState, requestId) {
   }, 4000);
 }
 
-function handleProjectRefreshError(error) {
+function endRefreshObservation() {
   state.projectRefreshing = false;
   state.projectRefreshJobId = '';
-  state.projectRefreshRetryCount = 0;
+  state.projectRefreshObservation = null;
   clearProjectRefreshPollTimer();
+}
+
+function handleProjectRefreshError(error) {
+  endRefreshObservation();
   clearProjectRefreshNoticeTimer();
   const failure = t('projectRefreshFailed', {
     message: error?.message || t('indexingFailed'),
@@ -2116,18 +2185,6 @@ function handleProjectRefreshError(error) {
   listUnverifiedSessions(error?.refreshJob);
   offerSqliteReindex(error?.refreshJob);
   updateProjectChrome();
-}
-
-function handleProjectRefreshPollError(error, jobId, requestId) {
-  if (requestId !== state.projectRefreshRequestId || jobId !== state.projectRefreshJobId) return false;
-  const retryDelay = PROJECT_REFRESH_RETRY_DELAYS_MS[state.projectRefreshRetryCount];
-  if (isRetriableTransportError(error) && retryDelay != null) {
-    state.projectRefreshRetryCount += 1;
-    scheduleProjectRefreshPoll(jobId, requestId, retryDelay);
-    return true;
-  }
-  handleProjectRefreshError(error);
-  return false;
 }
 
 function renderRetainedHistoryWarnings() {
@@ -2158,37 +2215,65 @@ async function syncRetainedHistoryWarnings(job, requestId) {
   if (ids.size !== previousSize) renderRetainedHistoryWarnings();
 }
 
-async function pollProjectRefreshJob(jobId, requestId) {
+async function pollProjectRefreshJob(owner) {
+  if (!refreshObservationCurrent(owner) || owner.pending) return;
   clearProjectRefreshPollTimer();
-  const data = await api(`/api/project/status?jobId=${encodeURIComponent(jobId)}`);
-  if (requestId !== state.projectRefreshRequestId || jobId !== state.projectRefreshJobId) return;
-  const job = data.job || {};
-  if (!projectPolicyMatches(job)) throw new Error(t('projectStatusInvalid'));
-  renderProjectRefreshJob(job);
-  if (job.status === 'succeeded') {
-    let appState = data.state;
-    if (!appState) {
+  owner.pending = true;
+  let data;
+  let appState;
+  try {
+    data = await api(`/api/project/status?jobId=${encodeURIComponent(owner.jobId)}`);
+    if (!refreshObservationCurrent(owner)) return;
+    assertJobResponse(data, owner);
+    appState = data.state;
+    if (data.job.status === 'succeeded' && !appState) {
       const current = await api('/api/state');
+      if (!refreshObservationCurrent(owner)) return;
       appState = current.currentState || (!current.job ? current : null);
+      if (!appState?.projectSelected) throw observationError('projectIndexUnavailable');
     }
-    if (!appState) throw new Error(t('projectIndexUnavailable'));
-    await finishProjectRefresh(appState, requestId);
+  } catch (error) {
+    handleRefreshObservationError(owner, error, { loadingResult: Boolean(data) });
+    return;
+  } finally {
+    owner.pending = false;
+  }
+  if (!refreshObservationCurrent(owner)) return;
+  // Showing the result is separate from observing the job.
+  try {
+    await showRefreshJob(data.job, appState, owner);
+  } catch (error) {
+    if (!refreshObservationCurrent(owner)) return;
+    // A failed HTTP read cannot undo a committed job. Only temporary failures
+    // qualify for an automatic retry, and a missing list does not mean a missing job.
+    if (owner.finished && (Number.isInteger(error.status) || isRetriableJobError(error))) {
+      handleRefreshObservationError(owner, error, { loadingResult: true });
+    } else handleProjectRefreshError(error);
+  }
+}
+
+async function showRefreshJob(job, appState, owner) {
+  renderProjectRefreshJob(job);
+  if (isActiveJob(job)) {
+    owner.failures = 0;
+    scheduleProjectRefreshPoll(owner);
     return;
   }
-  if (job.status === 'failed' || job.status === 'cancelled') {
-    const incomplete = job.historyMayBeIncomplete === true;
-    if (state.refreshHistoryMayBeIncomplete !== incomplete) {
-      state.refreshHistoryMayBeIncomplete = incomplete;
-      renderRetainedHistoryWarnings();
-    }
-    if (job.status === 'cancelled') throw new Error(t('indexingCancelled'));
-    if (state.sourceKind === 'deepseek-harness') {
-      syncRetainedHistoryWarnings(job, requestId);
-      refreshStaleSessionReads();
-    }
-    throw Object.assign(new Error(projectFailureMessage(job)), { dataMayBeStale: job.dataMayBeStale, refreshJob: job });
+  if (job.status === 'succeeded') {
+    await finishProjectRefresh(appState, owner.requestId);
+    return;
   }
-  scheduleProjectRefreshPoll(jobId, requestId);
+  const incomplete = job.historyMayBeIncomplete === true;
+  if (state.refreshHistoryMayBeIncomplete !== incomplete) {
+    state.refreshHistoryMayBeIncomplete = incomplete;
+    renderRetainedHistoryWarnings();
+  }
+  if (job.status === 'cancelled') throw new Error(t('indexingCancelled'));
+  if (state.sourceKind === 'deepseek-harness') {
+    syncRetainedHistoryWarnings(job, owner.requestId);
+    refreshStaleSessionReads();
+  }
+  throw Object.assign(new Error(projectFailureMessage(job)), { dataMayBeStale: job.dataMayBeStale, refreshJob: job });
 }
 
 // A stale warning belongs to the view that showed it. A button left over from
@@ -2201,12 +2286,12 @@ function reindexFromWarning(button) {
 
 // With a view, the server refuses the refresh when another page has replaced it.
 async function refreshCurrentProject({ confirmSqliteLossJobId = '', view = null } = {}) {
-  if (state.historyViewer || !state.readView || !state.repoRoot || state.projectRefreshing || state.projectRefreshJobId) return false;
+  if (state.historyViewer || !state.readView || !state.repoRoot || state.projectRefreshing || state.projectRefreshJobId) return;
   const requestId = state.projectRefreshRequestId + 1;
   const policyId = state.projectPathPolicyId;
   state.projectRefreshRequestId = requestId;
   state.projectRefreshing = true;
-  state.projectRefreshRetryCount = 0;
+  state.projectRefreshObservation = null;
   clearProjectRefreshNoticeTimer();
   setProjectRefreshStatus(t('refreshingCurrentProject'));
   updateProjectChrome();
@@ -2221,22 +2306,16 @@ async function refreshCurrentProject({ confirmSqliteLossJobId = '', view = null 
     });
     if (requestId !== state.projectRefreshRequestId || policyId !== state.projectPathPolicyId) {
       await cancelProjectJob(started.job?.id || '');
-      return false;
+      return;
     }
-    state.projectRefreshJobId = started.job?.id || '';
-    if (!state.projectRefreshJobId) throw new Error(t('projectIndexUnavailable'));
+    if (!started.job?.id) throw new Error(t('projectIndexUnavailable'));
+    const owner = beginRefreshObservation(started.job.id);
     renderProjectRefreshJob(started.job);
-    try {
-      await pollProjectRefreshJob(state.projectRefreshJobId, requestId);
-      return true;
-    } catch (error) {
-      return handleProjectRefreshPollError(error, state.projectRefreshJobId, requestId);
-    }
+    await pollProjectRefreshJob(owner);
   } catch (error) {
-    if (requestId !== state.projectRefreshRequestId) return false;
-    if (view && await recoverRetiredIndexRevision(error)) return false;
+    if (requestId !== state.projectRefreshRequestId) return;
+    if (view && await recoverRetiredIndexRevision(error)) return;
     handleProjectRefreshError(error.code === 'PROJECT_JOB_ACTIVE' ? new Error(t('projectJobActive')) : error);
-    return false;
   }
 }
 
@@ -4074,10 +4153,7 @@ function applySourceConfig(payload) {
     resetReturnableProject();
     state.projectPath = null;
     state.projectJobId = '';
-    state.projectRefreshRequestId += 1;
-    state.projectRefreshing = false;
-    state.projectRefreshJobId = '';
-    clearProjectRefreshPollTimer();
+    stopObservingRefresh();
     state.projectLoadingRoot = '';
     setProjectChoices();
     state.projectPathRestorePaused = Boolean(readLastSelectedRepo(state.sourceKind));
@@ -5675,7 +5751,7 @@ async function exitProjectChooser() {
     const appState = await api('/api/state');
     const currentState = appState.currentState || (!appState.job ? appState : null);
     if (!currentState?.projectSelected) throw new Error(t('projectUnavailable'));
-    await finishProjectSelection(currentState, { restore: true });
+    await finishProjectSelection(currentState, { restore: true, activeJob: appState.job });
   } catch (error) {
     state.projectReturning = false;
     updateProjectChrome({ displayRoot: state.repoRoot, returnRoot: state.repoRoot });
@@ -5783,6 +5859,15 @@ async function finishProjectSelection(appState, options = {}) {
   resetProjectViewState();
   if (!applyAppState(appState)) return;
   setProjectMode(false);
+  // Closing the chooser can reveal the same running refresh. A completed
+  // refresh already supplied its result in /api/state, so load it normally.
+  const refresh = state.projectRefreshObservation;
+  if (refresh?.paused) {
+    if (refreshObservationCurrent(refresh) && state.readView.scope === refresh.scope
+        && isActiveJob(options.activeJob) && matchesObservedJob(options.activeJob, refresh)) {
+      renderRefreshObservationProblem(refresh);
+    } else stopObservingRefresh();
+  }
   await loadSessions();
   await hydratePiEntryUrl();
   if (!options.restore && el.projectStatus) el.projectStatus.textContent = '';
@@ -5831,6 +5916,8 @@ async function changeLocale(locale) {
     renderProjects();
   }
   renderHistoryEvidence();
+  const refresh = state.projectRefreshObservation;
+  if (refresh?.paused && !state.selectingProject && refreshObservationCurrent(refresh)) renderRefreshObservationProblem(refresh);
 }
 
 function resetProjectObservation() {
@@ -5849,10 +5936,10 @@ function projectObservationCurrent(owner) {
 
 function beginProjectObservation(jobId, options = {}) {
   resetProjectObservation();
-  const owner = { jobId, options, requestId: state.projectChooserRequestId,
+  const owner = { jobId, options, projectPath: options.projectPath, requestId: state.projectChooserRequestId,
     sourceKind: state.sourceKind, sourceHome: state.sourceHome,
     projectPathPolicyId: state.projectPathPolicyId,
-    failures: 0, pending: false, paused: false, error: '' };
+    failures: 0, pending: false, paused: false, error: null };
   state.projectObservation = owner;
   return owner;
 }
@@ -5862,31 +5949,28 @@ function renderProjectPollRecovery() {
   const owner = state.projectObservation;
   el.projectPollRecovery.hidden = !owner?.error;
   el.projectPollRecovery.innerHTML = owner?.error
-    ? `<p>${escapeHtml(t(owner.paused ? 'projectStatusCheckPaused' : 'projectStatusCheckRetrying'))}</p><p>${escapeHtml(owner.error)}</p>${owner.paused ? `<button type="button" class="ghostBtn" data-project-continue${owner.pending ? ' disabled' : ''}>${escapeHtml(t('continueProjectStatusCheck'))}</button>` : ''}`
+    ? `${observationProblemLines(owner).map((line) => `<p>${escapeHtml(line)}</p>`).join('')}${owner.paused ? `<button type="button" class="ghostBtn" data-project-continue${owner.pending ? ' disabled' : ''}>${escapeHtml(t('continueProjectStatusCheck'))}</button>` : ''}`
     : '';
 }
 
-function handleProjectJobError(owner, error) {
+function handleProjectJobError(owner, error, options) {
   if (!projectObservationCurrent(owner)) return;
-  owner.error = error.message || String(error);
-  const retryable = error instanceof TypeError || error.status === 408 || error.status === 429
-    || (error.status >= 500 && error.status <= 599);
-  const delays = [500, 1000, 2000];
-  if (retryable && owner.failures < delays.length) {
-    scheduleProjectJobPoll(owner, delays[owner.failures++]);
-  } else {
-    owner.paused = true;
-  }
+  observationProblem(owner, error, options);
+  const delay = nextJobRetryDelay(owner, error);
+  if (delay === null) owner.paused = true;
+  else scheduleProjectJobPoll(owner, delay);
   renderProjectPollRecovery();
 }
 
-function validateProjectJobResponse(data, owner) {
-  if (!data?.job || data.job.id !== owner.jobId
-      || !['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(data.job.status)
-      || !projectPolicyMatches(data.job, owner.projectPathPolicyId)
-      || (owner.options.projectPath?.key && !sameProjectRoot(projectDescriptor(data.job), owner.options.projectPath))) {
-    throw new Error(t('projectStatusInvalid'));
+function matchesObservedJob(job, owner) {
+  return jobMatchesOwner(job, owner, (value, projectPath) => sameProjectRoot(projectDescriptor(value), projectPath));
+}
+
+function assertJobResponse(data, owner) {
+  if (!matchesObservedJob(data?.job, owner)) {
+    throw observationError('projectStatusInvalid');
   }
+  owner.finished = data.job.status === 'succeeded';
 }
 
 async function handleProjectJobResponse(data, owner) {
@@ -5928,7 +6012,7 @@ async function pollProjectJob(jobId, options = {}, observation = null) {
   try {
     data = await api(`/api/project/status?jobId=${encodeURIComponent(jobId)}`);
     if (!projectObservationCurrent(owner)) return;
-    validateProjectJobResponse(data, owner);
+    assertJobResponse(data, owner);
     if (data.job.status === 'succeeded' && !data.state) {
       const current = await api('/api/state');
       if (!projectObservationCurrent(owner)) return;
@@ -5937,10 +6021,10 @@ async function pollProjectJob(jobId, options = {}, observation = null) {
     if (data.job.status === 'succeeded' && (!data.state?.projectSelected
         || !projectPolicyMatches(data.state, owner.projectPathPolicyId)
         || !samePayloadProject(data.state, data.job))) {
-      throw new Error(t('projectIndexUnavailable'));
+      throw observationError('projectIndexUnavailable');
     }
   } catch (error) {
-    handleProjectJobError(owner, error);
+    handleProjectJobError(owner, error, { loadingResult: Boolean(data) });
     return;
   } finally {
     owner.pending = false;
@@ -5948,14 +6032,14 @@ async function pollProjectJob(jobId, options = {}, observation = null) {
   }
   if (!projectObservationCurrent(owner)) return;
   owner.failures = 0;
-  owner.error = '';
+  owner.error = null;
   owner.paused = false;
   renderProjectPollRecovery();
   // UI failures are separate from status transport failures.
   try { await handleProjectJobResponse(data, owner); } catch (error) { showError(error); }
 }
 
-function scheduleProjectJobPoll(owner, delay = 400) {
+function scheduleProjectJobPoll(owner, delay = JOB_POLL_INTERVAL_MS) {
   if (!projectObservationCurrent(owner)) return;
   clearProjectPollTimer();
   state.projectPollTimer = setTimeout(() => {
@@ -7096,15 +7180,14 @@ async function init() {
       if (currentState?.projectSelected && projectPolicyMatches(currentState) && samePayloadProject(currentState, job)) {
         state.projectRefreshRequestId += 1;
         state.projectRefreshing = true;
-        state.projectRefreshJobId = job.id || '';
         if (!applyAppState(currentState)) return;
+        const owner = job.id ? beginRefreshObservation(job.id) : null;
+        state.projectRefreshing = Boolean(owner);
         setProjectMode(false);
         renderProjectRefreshJob(job);
         await loadSessions();
         await hydratePiEntryUrl();
-        if (state.projectRefreshJobId) {
-          scheduleProjectRefreshPoll(state.projectRefreshJobId, state.projectRefreshRequestId);
-        }
+        scheduleProjectRefreshPoll(owner);
         return;
       }
       setProjectMode(true);
@@ -7322,9 +7405,7 @@ async function loadProjectResults() {
 
 function stopObservingRefresh() {
   state.projectRefreshRequestId += 1;
-  state.projectRefreshing = false;
-  state.projectRefreshJobId = '';
-  clearProjectRefreshPollTimer();
+  endRefreshObservation();
 }
 
 function requireExplicitReload(message = t('snapshotScopeChanged')) {
@@ -12091,14 +12172,14 @@ el.projectCancelBtn?.addEventListener('click', async () => {
   try {
     data = await api(`/api/project/status?jobId=${encodeURIComponent(jobId)}`, { method: 'DELETE' });
     if (!projectObservationCurrent(owner)) return;
-    validateProjectJobResponse(data, owner);
+    assertJobResponse(data, owner);
   } catch (error) {
     if (!projectObservationCurrent(owner)) return;
     if (error.status === 404) {
       data = { job: { id: jobId, status: 'cancelled' } };
     } else {
       owner.pending = false;
-      owner.error = error.message || String(error);
+      observationProblem(owner, error);
       renderProjectPollRecovery();
       // The DELETE outcome is uncertain. Observe it without repeating DELETE.
       await pollProjectJob(jobId, owner.options, owner);
