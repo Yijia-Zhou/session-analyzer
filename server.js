@@ -316,10 +316,34 @@ function scheduleRevisionPrewarm(state, lease) {
   }
 }
 
+const COMMITTED_COUNTS = Object.freeze(['candidateFileCount', 'indexedFileCount', 'skippedFileCount', 'unknownFileCount',
+  'candidateBytes', 'indexedBytes', 'sessionCount', 'eventCount', 'rawEventCount']);
+
+// Adapters finish before the index is validated and committed, and either step
+// can still reject it. Only a committed job reports the `complete` phase.
+function runningJobProgress(progress, reported) {
+  const next = { ...progress, ...reported };
+  return next.phase === 'complete' ? { ...next, phase: 'validating' } : next;
+}
+
+function committedJobProgress(progress, totals = {}) {
+  const filesTotal = progress.filesTotal || totals.fileCount || 0;
+  const counts = Object.fromEntries(COMMITTED_COUNTS.filter((key) => Number.isFinite(totals[key]))
+    .map((key) => [key, totals[key]]));
+  return { ...progress, ...counts, filesTotal, filesScanned: filesTotal, phase: 'complete' };
+}
+
+// Discovery reads just enough to list projects. What indexing admits can differ.
+function discoveredProject(project, units) {
+  return { ...project, sessionCountUnit: units.session,
+    sessionCountKind: Number.isFinite(project.sessionCount) ? 'estimate' : 'unknown' };
+}
+
 function projectJobPayload(job) {
   if (!job) return null;
   return {
     id: job.id,
+    sourceKind: job.sourceKind,
     repoRoot: job.repoRoot,
     projectPath: job.projectPath,
     projectPathPolicyId: job.projectPathPolicyId,
@@ -648,6 +672,7 @@ async function discoverProjectsForSource(state, mode, { signal } = {}) {
       sourceConfigs,
       projectPathContext: activeProjectPathContext(state, sourceConfigs).serialized,
     };
+    const { countUnits } = requireSourceAdapter(state.sourceKind);
     const readConfigProjects = await adapter.discoverConfiguredProjects(context);
     if (revision !== scopeRevision()) return { stale: true };
     controller.signal.throwIfAborted();
@@ -740,7 +765,8 @@ async function discoverProjectsForSource(state, mode, { signal } = {}) {
         stale: false,
         payload: {
           ...projectDiscoverySourcePayload(state),
-          ...chooserLists,
+          ...Object.fromEntries(Object.entries(chooserLists).map(([key, projects]) => [
+            key, projects.map((project) => discoveredProject(project, countUnits))])),
           ...(summary ? { summary: true, cached: Boolean(cache) } : {}),
           ...(sourceAccess ? { sourceAccess } : {}),
           sourceDiagnostics: diagnostics.summary,
@@ -941,6 +967,8 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
     error: '',
     progress: {
       phase: 'queued',
+      inputUnit: jobAdapter.countUnits.input,
+      sessionCountUnit: jobAdapter.countUnits.session,
       repoRoot,
       filesTotal: 0,
       filesScanned: 0,
@@ -983,9 +1011,11 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
     },
     onAccessFailure: (failure) => { accessFailures.push(failure); },
     onProgress: (progress) => {
-      job.progress = { ...job.progress, ...progress };
-      job.diagnostics?.progress(job.progress);
-      job.capacityWarning.observe(job.progress);
+      if (job.status !== 'running') return;
+      const reported = { ...job.progress, ...progress };
+      job.progress = runningJobProgress(job.progress, progress);
+      job.diagnostics?.progress(reported);
+      job.capacityWarning.observe(reported);
     },
   })).then(async (index) => {
     if (controller.signal.aborted) {
@@ -996,6 +1026,7 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
       job.diagnostics?.finish('cancelled', { buildMs: job.buildMs });
       return;
     }
+    job.progress = { ...job.progress, phase: 'validating', filesScanned: job.progress.filesTotal };
     const claimedIndexSourceKind = requireExplicitSourceKind(index?.sourceKind, 'index');
     if (claimedIndexSourceKind !== jobSourceKind) {
       const error = new Error(`Source ownership mismatch: job ${jobSourceKind}, index ${claimedIndexSourceKind}`);
@@ -1027,6 +1058,7 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
       return;
     }
     job.status = 'succeeded';
+    job.progress = committedJobProgress(job.progress, index.totals);
     job.resultSummary = {
       totals: index.totals,
       sourceDiagnostics: index.sourceDiagnostics || createSourceDiagnostics().summary,
@@ -1827,7 +1859,7 @@ async function main() {
       if (job.status === 'succeeded') {
         const count = job.totals?.sessionCount || 0;
         const warnings = job.sourceDiagnostics?.totalCount || 0;
-        console.log('Repo: indexing succeeded for ' + job.repoRoot + ' (' + count + ' sessions, ' + warnings + ' source diagnostics)');
+        console.log('Repo: indexing succeeded for ' + job.repoRoot + ' (' + count + (job.progress?.sessionCountUnit === 'branch' ? ' branches, ' : ' sessions, ') + warnings + ' source diagnostics)');
         if (job.capabilities?.legacyRawLookup?.status === 'unavailable') {
           const diagnostic = job.indexDiagnostics?.legacyRawLookup;
           console.warn(`LEGACY_RAW_LOOKUP_CAPACITY_EXCEEDED: legacy file/line lookup is unavailable for this index (${diagnostic?.limitName || 'capacity'}).`);

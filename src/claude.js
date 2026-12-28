@@ -2672,6 +2672,16 @@ async function buildClaudeSourceBackedIndexOnce({
 
   for (const evidence of retainedEvidence) {
     throwIfAborted(signal);
+    emitProgress(onProgress, {
+      phase: 'parsing',
+      candidateFileCount: retainedEvidence.length,
+      indexedFileCount,
+      indexedBytes,
+      sessionCount: indexedSessions.length,
+      eventCount: logicalEventCount,
+      rawEventCount,
+      elapsedMs: Date.now() - started,
+    });
     const context = {
       ...evidence.context,
       repoRoot: resolvedRepo,

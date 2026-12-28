@@ -4253,7 +4253,11 @@ async function indexSessionHeaders({ records, fileCount, skipped }, { resolvedRe
       skippedFileCount += 1;
       continue;
     }
-    onProgress?.({ phase: 'parsing', sessionId: candidate.header.id });
+    onProgress?.({
+      phase: 'parsing', sessionId: candidate.header.id, filesTotal: fileCount, filesScanned: fileCount,
+      candidateFileCount: candidates.length, skippedFileCount, unknownFileCount, indexedFileCount, indexedBytes,
+      sessionCount: sessions.length, elapsedMs: Date.now() - startedAt,
+    });
     let session;
     try {
       session = await parseSessionArtifact(
@@ -4609,6 +4613,7 @@ const deepSeekAdapter = {
   label: 'DeepSeek Harness',
   homeOption: 'dshHome',
   homeLabel: 'DeepSeek sessions root',
+  countUnits: { input: 'session' },
   sessionLifecycle: 'indexed-materialized-v1',
   defaultHome: () => path.join(require('node:os').homedir(), '.dsh', 'sessions'),
   query: deepSeekQuery,

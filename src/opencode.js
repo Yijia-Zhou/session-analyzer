@@ -111,6 +111,7 @@ async function buildOpenCodeIndex({ sourceHome = storage.defaultOpenCodeHome(), 
       eventCount += session.logicalEventCount;
       rawEventCount += session.rawEventCount;
       onProgress?.({ phase: 'parsing', sessionId: meta.sessionId,
+        filesTotal: 1, filesScanned: 1,
         candidateFileCount: captured.sessions.length, indexedFileCount: sessions.length,
         sessionCount: sessions.length, indexedBytes });
       if (Date.now() - started > (limits?.maxBuildMs ?? 60_000)) {
@@ -220,6 +221,7 @@ function openCodeRawRow(snapshot, session, locator) {
 }
 const opencodeAdapter = {
   kind: SOURCE_KIND, label: 'OpenCode', homeOption: 'opencodeHome', homeLabel: 'OpenCode data directory or SQLite database',
+  countUnits: { input: 'session' },
   sessionLifecycle: 'indexed-materialized-v1', defaultHome: storage.defaultOpenCodeHome, query,
   discoverConfiguredProjects: async () => [], discoverProjects: storage.discoverOpenCodeProjects,
   buildIndex: buildOpenCodeIndex, materializeSession: materializeOpenCodeSession,

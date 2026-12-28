@@ -518,7 +518,8 @@ async function captureOpenCodeProject({ sourceHome = defaultOpenCodeHome(), repo
         await fsp.chmod(filePath, 0o400);
         sessions.push({ sessionId: session.id, fileName, bytes, digest: contentDigest,
           snapshotId: `opencode-snapshot:${FORMAT_VERSION}:${contentDigest}`, messageCount: count });
-        onProgress?.({ phase: 'capturing', sessionId: session.id, sessionCount: sessions.length });
+        onProgress?.({ phase: 'capturing', sessionId: session.id,
+          capturedSessionCount: sessions.length, sessionCount: sessions.length });
       }
       return { source, manifest, manifestDigest, sessions, totalBytes, messageCount };
     });

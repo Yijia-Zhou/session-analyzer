@@ -184,8 +184,19 @@ function t(key, vars = {}) {
 
 // Pi's indexed histories are branches; these counts do not deduplicate their
 // shared entries into a count of source sessions.
-function sessionCountLabel(count, sourceKind = state.sourceKind) {
-  return t(sourceKind === 'pi' ? (count === 1 ? 'piBranchCountOne' : 'piBranchCount') : 'sessionCount', { count });
+function sessionCountLabel(count, unit = state.sourceKind === 'pi' ? 'branch' : 'session') {
+  return t(unit === 'branch' ? (count === 1 ? 'piBranchCountOne' : 'piBranchCount') : 'sessionCount', { count });
+}
+
+// Discovery lists projects without indexing them, so its counts can include
+// copies, replaced history or files that indexing then rejects.
+function discoveredCountFact(project) {
+  const count = Number(project.sessionCount || 0);
+  const branches = project.sessionCountUnit === 'branch';
+  if (!count || project.sessionCountKind !== 'estimate') {
+    return `<span>${escapeHtml(sessionCountLabel(count, project.sessionCountUnit))}</span>`;
+  }
+  return `<span title="${escapeHtml(t('sessionCountEstimateHint'))}">${escapeHtml(t(branches ? 'branchCountEstimate' : 'sessionCountEstimate', { count }))}</span>`;
 }
 
 function displayStateLabel(value) {
@@ -1902,37 +1913,44 @@ function formatCacheElapsed(value) {
   return `${new Intl.NumberFormat(state.locale, { maximumFractionDigits: hours < 10 ? 1 : 0 }).format(hours)}h`;
 }
 
-function projectProgressPercent(progress) {
-  const phase = progress?.phase || '';
-  if (phase === 'complete') return 100;
-  if (phase === 'parsing') {
+// Null means the total is unknown, so the bar shows activity without a share.
+function projectProgressPercent(job) {
+  const progress = job?.progress || {};
+  if (job?.status === 'succeeded') return 100;
+  if (progress.phase === 'validating' || progress.phase === 'complete') return 99;
+  if (progress.phase === 'parsing') {
     const total = Number(progress.candidateFileCount || 0);
     const done = Number(progress.indexedFileCount || 0);
-    return total ? Math.max(5, Math.min(99, Math.round((done / total) * 100))) : 5;
+    return total ? Math.max(5, Math.min(99, Math.round((done / total) * 100))) : null;
   }
-  const total = Number(progress?.filesTotal || 0);
-  const done = Number(progress?.filesScanned || 0);
-  return total ? Math.max(1, Math.min(95, Math.round((done / total) * 100))) : 0;
+  const total = progress.phase === 'selecting' ? Number(progress.filesTotal || 0) : 0;
+  const done = Number(progress.filesScanned || 0);
+  return total ? Math.max(1, Math.min(95, Math.round((done / total) * 100))) : null;
 }
 
 function projectJobStatusText(job) {
   const progress = job?.progress || {};
   const phase = progress.phase || job?.status || 'queued';
+  const sourceKind = job?.sourceKind || state.sourceKind;
+  const countsSessions = (progress.inputUnit || (sourceKind === 'opencode' ? 'session' : 'file')) === 'session';
   const parts = [];
   if (job?.status === 'failed') {
     parts.push(projectFailureMessage(job));
+  } else if (job?.status === 'cancelled') {
+    parts.push(t('indexingCancelled'));
+  } else if (phase === 'validating') {
+    parts.push(t('validatingIndex'));
   } else if (phase === 'selecting') {
-    parts.push(t((job?.sourceKind || state.sourceKind) === 'opencode' ? 'scanningSessions' : 'scanningFiles', { done: progress.filesScanned || 0, total: progress.filesTotal || 0 }));
+    parts.push(t(countsSessions ? 'scanningSessions' : 'scanningFiles', { done: progress.filesScanned || 0, total: progress.filesTotal || 0 }));
     parts.push(t('candidates', { count: progress.candidateFileCount || 0 }));
     parts.push(t('skipped', { count: progress.skippedFileCount || 0 }));
   } else if (phase === 'parsing') {
-    parts.push(t((job?.sourceKind || state.sourceKind) === 'opencode' ? 'parsingSessions' : 'parsingFiles', { done: progress.indexedFileCount || 0, total: progress.candidateFileCount || 0 }));
-    parts.push(sessionCountLabel(progress.sessionCount || 0, job?.sourceKind || state.sourceKind));
+    parts.push(t(countsSessions ? 'parsingSessions' : 'parsingFiles', { done: progress.indexedFileCount || 0, total: progress.candidateFileCount || 0 }));
+    parts.push(sessionCountLabel(progress.sessionCount || 0,
+      progress.sessionCountUnit || (sourceKind === 'pi' ? 'branch' : 'session')));
     parts.push(fmtBytes(progress.indexedBytes || 0));
   } else if (phase === 'capturing') {
     parts.push(t('capturingSessions', { count: progress.capturedSessionCount || progress.sessionCount || 0 }));
-  } else if (job?.status === 'cancelled') {
-    parts.push(t('indexingCancelled'));
   } else {
     parts.push(t('preparingIndex', { name: projectName(job?.repoRoot || progress.repoRoot || '') }));
   }
@@ -1941,11 +1959,12 @@ function projectJobStatusText(job) {
 }
 
 function renderProjectJob(job) {
-  const progress = job?.progress || {};
   if (el.projectStatus) el.projectStatus.textContent = projectJobStatusText(job);
   if (el.projectProgress) {
     el.projectProgress.hidden = !job || ['failed', 'cancelled'].includes(job.status);
-    el.projectProgress.value = projectProgressPercent(progress);
+    const percent = projectProgressPercent(job);
+    if (percent === null) el.projectProgress.removeAttribute('value');
+    else el.projectProgress.value = percent;
   }
   if (el.projectCancelBtn) {
     el.projectCancelBtn.hidden = !job || !['queued', 'running'].includes(job.status);
@@ -5548,7 +5567,6 @@ function renderProjects() {
     const isSaved = sameProjectRoot(projectDescriptor(project), savedDescriptor);
     const isLoading = project.repoRoot === loadingRoot;
     const statsPending = Boolean(project.statsPending);
-    const sessionCount = Number(project.sessionCount || 0);
     const classes = [
       'projectItem',
       isSaved ? 'lastSelected' : '',
@@ -5563,7 +5581,7 @@ function renderProjects() {
     const action = isLoading ? `<span class="projectSpinner" aria-hidden="true"></span><span>${escapeHtml(t('indexing'))}</span>` : `<span>${escapeHtml(t('open'))}</span>`;
     const facts = statsPending
       ? `<span>${escapeHtml(t(state.projectDiscoveryLoading ? 'activityLoading' : 'activityUnverified'))}</span>`
-      : `<span>${escapeHtml(sessionCountLabel(sessionCount))}</span><span>${escapeHtml(project.updatedAt ? fmtDate(project.updatedAt) : t('noTranscriptActivity'))}</span>`;
+      : `${discoveredCountFact(project)}<span>${escapeHtml(project.updatedAt ? fmtDate(project.updatedAt) : t('noTranscriptActivity'))}</span>`;
     return `<button class="${classes}" type="button" data-project-root="${escapeHtml(project.repoRoot)}" data-project-key="${escapeHtml(projectDescriptor(project).key)}"${selectionLocked ? ' disabled' : ''}>
       <span class="projectMain">
         <span class="projectName">${escapeHtml(projectName(project.repoRoot))}${badges}</span>

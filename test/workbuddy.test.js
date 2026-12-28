@@ -305,7 +305,7 @@ test('aborted indexing disposes spilled query storage before propagating cancell
   const syncFs = require('node:fs'); const originalMkdtemp = syncFs.mkdtempSync; const created = [];
   t.mock.method(syncFs, 'mkdtempSync', function(prefix, ...args) { const directory = originalMkdtemp.call(this, prefix, ...args); if (String(prefix).includes('session-analyzer-query-')) created.push(directory); return directory; });
   const controller = new AbortController(); let parsed = 0;
-  await assert.rejects(buildWorkbuddyIndex({ ...f, signal: controller.signal, onProgress() { if (++parsed === 2) controller.abort(); } }), { name: 'AbortError' });
+  await assert.rejects(buildWorkbuddyIndex({ ...f, signal: controller.signal, onProgress({ phase }) { if (phase === 'parsing' && ++parsed === 2) controller.abort(); } }), { name: 'AbortError' });
   assert.ok(created.length > 0, 'large native evidence must exercise actual disk spill');
   for (const directory of created) await assert.rejects(fs.stat(directory), { code: 'ENOENT' });
 });

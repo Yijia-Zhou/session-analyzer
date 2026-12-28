@@ -134,8 +134,11 @@ async function buildPiIndex(options) {
   const files = await storage.collectPiFiles(sessionsRoot, signal, diagnostics.add, onAccessFailure);
   const candidates = [];
   let skippedFileCount = 0; let unknownFileCount = 0; let candidateBytes = 0;
-  for (const file of files) {
+  const progress = (fields) => onProgress?.({ filesTotal: files.length, candidateFileCount: candidates.length,
+    skippedFileCount, unknownFileCount, elapsedMs: Date.now() - started, ...fields });
+  for (const [filesScanned, file] of files.entries()) {
     storage.abort(signal);
+    progress({ phase: 'selecting', filesScanned });
     try {
       const document = storage.parsePiDocument(await storage.readPiSnapshot(file, { sessionsRoot, signal }));
       const projectPath = document.header.cwd && projectPathFor(document.header.cwd, context, file, diagnostics.add);
@@ -169,7 +172,8 @@ async function buildPiIndex(options) {
       diagnostics.add({ code: 'PI_SESSION_ID_AMBIGUOUS', path: sourceFile, message: 'Multiple files claim the same pi session id; neither is indexed.' });
       continue;
     }
-    onProgress?.({ phase: 'parsing', sessionId: header.id });
+    progress({ phase: 'parsing', sessionId: header.id, filesScanned: files.length,
+      indexedFileCount, indexedBytes, sessionCount: sessions.length });
     // Candidates carry identities, never the corpus's parsed messages. Replay
     // one admitted artifact at a time and release it after its query shards.
     let document;
@@ -265,6 +269,7 @@ async function readPiRawRecord(index, session, raw, options = {}) {
 
 const piAdapter = {
   kind: SOURCE_KIND, label: 'pi', homeOption: 'piHome', homeLabel: 'pi agent directory',
+  countUnits: { session: 'branch' },
   sessionLifecycle: 'indexed-materialized-v1',
   defaultHome: defaultPiHome,
   sourceRootForHome: rootFor,

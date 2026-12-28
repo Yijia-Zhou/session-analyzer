@@ -26,6 +26,7 @@
     "static-export.test.js"
   ],
   "navigation-evidence": [
+    "project-counts.test.js",
     "browser-navigation.test.js",
     "history-evidence.test.js",
     "page-api.test.js",

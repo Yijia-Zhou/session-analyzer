@@ -174,8 +174,11 @@ async function buildQoderIndex(options) {
   }
   const candidates = [];
   let skippedFileCount = 0; let unknownFileCount = 0; let candidateBytes = 0;
-  for (const file of files) {
+  const progress = (fields) => onProgress?.({ filesTotal: files.length, candidateFileCount: candidates.length,
+    skippedFileCount, unknownFileCount, elapsedMs: Date.now() - started, ...fields });
+  for (const [filesScanned, file] of files.entries()) {
     storage.abort(signal);
+    progress({ phase: 'selecting', filesScanned });
     const relative = path.relative(sessionsRoot, file);
     const sourceFile = relative.split(path.sep).join('/');
     try {
@@ -220,7 +223,8 @@ async function buildQoderIndex(options) {
     let indexedFileCount = 0; let indexedBytes = 0; let eventCount = 0; let rawEventCount = 0;
     for (const { header, sourceFile, acceptedSnapshot } of candidates) {
       storage.abort(signal);
-      onProgress?.({ phase: 'parsing', sessionId: header.id });
+      progress({ phase: 'parsing', sessionId: header.id, filesScanned: files.length,
+        indexedFileCount, indexedBytes, sessionCount: sessions.length });
       // Replay one admitted artifact at a time; retained indexes contain no corpus messages.
       let document;
       try {
