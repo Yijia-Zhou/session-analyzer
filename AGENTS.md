@@ -49,11 +49,10 @@ When changing product behavior or repository structure:
 ## Local server startup
 
 - Source preview: use `npm run dev -- --repo <project>` after the pinned toolchain/dependency setup. It builds this checkout before starting. Direct `node server.js` and `npm start` serve existing assets; after a branch switch, build first. / 源码预览：完成固定工具链与依赖设置后，用 `npm run dev -- --repo <project>`，启动前先构建当前 checkout。直接运行 `node server.js` 或 `npm start` 使用已有资产；切换分支后须先构建。
-- Manual start: `$repo = (git rev-parse --show-toplevel); npm run build; if ($LASTEXITCODE -ne 0) { throw 'Browser build failed' }; $node = (Get-Command 'node.exe' -ErrorAction Stop).Source; $process = Start-Process -FilePath $node -ArgumentList @('server.js', '--repo', $repo) -WorkingDirectory $repo -WindowStyle Hidden -PassThru; $process.Id`
-- HTTP readiness only: `Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:17890/' -TimeoutSec 10`. This does not verify indexing. / 此检查只证明 HTTP 就绪，不证明索引完成。
+- Restart a known foreground server with Ctrl+C in its own console, wait for it to exit, then rerun the source command. If ownership is uncertain, leave the listener alone and append `--port 17891` (or another free port). Use the URL printed by the new process for every check. / 仅在已确认的前台服务所在控制台按 Ctrl+C，等待退出后重跑源码命令。无法确认归属时保留原监听进程，追加 `--port 17891`（或其他空闲端口）。所有核验都使用新进程打印的 URL。
+- Set `$baseUrl` to that URL. `Invoke-WebRequest -UseBasicParsing $baseUrl -TimeoutSec 10` checks HTTP readiness only. / 将 `$baseUrl` 设为该 URL。此检查只证明 HTTP 就绪，不证明索引完成。
 - Project acceptance: use the bounded checks and result contract in [agent quickstart](docs/usage/agent-quickstart.md). Verify the intended project/source/root, indexing outcome, count, diagnostics, and actual reading; report errors/codes, zero, pending, or cancellation explicitly. These are internal API checks. / 项目验收：按 [agent 快速开始](docs/usage/agent-quickstart.md)执行有界检查与结果契约，核验预期项目／来源／根、索引结果、数量、诊断及实际阅读，明确报告错误／错误码、零会话、等待或取消；这些是内部 API 检查。
-- In Codex sandboxed tool sessions, background `Start-Process` server launches may be cleaned up when the command finishes. For a persistent browser-verification server, start this command outside the sandbox / with escalated execution.
-- 当代码修改完成但需要重启local server才能生效时，进行重启供用户验收。
+- When local acceptance needs a restart, follow the [source workflow](docs/development.md#source-startup) and recheck the project. / 本地验收需要重启时，按[源码流程](docs/development.md#source-startup)操作并重新核验项目。
 
 ## Starting for a user / 替用户启动
 

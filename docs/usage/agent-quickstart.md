@@ -22,15 +22,17 @@ For the public release, start an explicitly selected version after checking its 
 npx session-analyzer@0.2.1 --repo /path/to/target-project
 ```
 
-For this checkout's features, complete the [source setup](../development.md), including the build, then run from that checkout. Replace the example paths with the user's target project and DeepSeek sessions persistence root: / 要使用此 checkout 的功能，先完成[源码配置](../development.md)及构建，再从该 checkout 运行。将示例路径替换为用户目标项目及 DeepSeek sessions 持久化根：
+For this checkout's features, complete the [source setup](../development.md) and run the [build and start command](../development.md#source-startup) from that checkout. Replace the example paths with the user's target project and DeepSeek sessions persistence root: / 要使用此 checkout 的功能，先完成[源码配置](../development.md)，再从该 checkout 执行[构建和启动命令](../development.md#source-startup)。将示例路径替换为用户目标项目及 DeepSeek sessions 持久化根：
+
+The Windows PowerShell example uses `npm.cmd` so it works when PowerShell blocks `npm.ps1`. Use the same entry point during source setup and keep the current execution policy. / 下方 Windows PowerShell 示例使用 `npm.cmd`，适用于 PowerShell 拦截 `npm.ps1` 的环境。源码配置时也使用此入口，保留现有执行策略。
 
 ```powershell
 git rev-parse HEAD
 node --version
-node server.js --source deepseek-harness --repo 'C:\projects\target-project' --dsh-home 'C:\transcripts\sessions'
+npm.cmd run dev -- --source deepseek-harness --repo 'C:\projects\target-project' --dsh-home 'C:\transcripts\sessions'
 ```
 
-For Codex or Claude Code, use `--source codex` or `--source claude-code` and the corresponding root flag only if needed. Without `--repo`, open `http://127.0.0.1:17890/` and select the source and project in the chooser; source roots can also be edited there. Keep a foreground terminal open, or use your environment's persistent background-process facility. / Codex 或 Claude Code 使用 `--source codex` 或 `--source claude-code`，仅在需要时指定对应根参数。未传 `--repo` 时打开 `http://127.0.0.1:17890/`，在选择器中选择来源与项目；也可在那里修改来源根。保持前台终端运行，或使用环境支持的持久后台进程方式。
+For Codex or Claude Code, use `--source codex` or `--source claude-code` and the corresponding root flag only if needed. Without `--repo`, open the printed URL (default `http://127.0.0.1:17890/`) and select the source and project in the chooser; source roots can also be edited there. Keep a foreground terminal open, or use your environment's persistent background-process facility. / Codex 或 Claude Code 使用 `--source codex` 或 `--source claude-code`，仅在需要时指定对应根参数。未传 `--repo` 时打开打印的 URL（默认 `http://127.0.0.1:17890/`），在选择器中选择来源与项目；也可在那里修改来源根。保持前台终端运行，或使用环境支持的持久后台进程方式。
 
 ### Native pi in this checkout / 此 checkout 的原生 pi
 
@@ -60,12 +62,17 @@ For a Windows desktop root read from WSL, pass the mounted root such as `/mnt/c/
 
 Check `sourceKind: workbuddy`, selected root, recorded project identity, diagnostics, session count and an actual tool search→Detail→Raw read. Report unsupported/ambiguous evidence as such; do not equate a displayed request with successful execution. See [format limits](../design-docs/workbuddy-native-sessions.md). / 核验来源、所选根、记录中的项目身份、诊断、会话数及实际工具搜索→详情→Raw 阅读。明确报告未支持／歧义依据，不把展示的请求等同于成功执行。详见[格式限制](../design-docs/workbuddy-native-sessions.md)。
 
+<a id="verify-indexing"></a>
+
 ## 2. Verify indexing with a deadline / 有界核验索引
+
+Use the URL printed by the running process you started. If it exits or cannot bind, another listener may still respond. Leave it alone and retry on a free port, e.g. `--port 17891`. In the verification terminal, first set `$baseUrl` to the actual URL, for example `$baseUrl = 'http://127.0.0.1:17891'`. / 使用自己启动且仍在运行的进程打印的 URL。若进程退出或绑定失败，其他监听进程仍可能响应。保留原监听进程，换用空闲端口重试，例如 `--port 17891`。在核验终端先将 `$baseUrl` 设为实际 URL，例如 `$baseUrl = 'http://127.0.0.1:17891'`。
 
 An HTTP root response proves only HTTP readiness. For the accompanying checkout, run this PowerShell example in another terminal after a project has been selected or started with `--repo`. It pins the first observed job ID so another project selection cannot silently replace the job being verified. / 根 HTTP 响应只证明 HTTP 就绪。对本文对应 checkout，选好项目或以 `--repo` 启动后，在另一终端运行以下 PowerShell 示例。它固定首次观察到的任务 ID，防止另一次项目选择静默替换正在核验的任务。
 
 ```powershell
-$baseUrl = 'http://127.0.0.1:17890'
+if (-not $baseUrl) { throw 'Set $baseUrl to the printed URL / 请先将 $baseUrl 设为新进程打印的 URL' }
+$baseUrl = $baseUrl.TrimEnd('/')
 $deadline = [DateTime]::UtcNow.AddSeconds(60)
 $job = (Invoke-RestMethod "$baseUrl/api/project/status" -TimeoutSec 10 -ErrorAction Stop).job
 if (-not $job.id -or -not $job.status) { throw 'Missing indexing job in status response / 状态响应缺少索引任务' }
@@ -91,7 +98,7 @@ On success, compare `projectSelected`, `repoRoot`, `sourceKind`, and `sourceHome
 
 ## 3. Read and report the result / 阅读并报告结果
 
-Open an actual session in the browser and read a known segment in Main timeline. Inspect one recorded operation and its command/change/result, then return to surrounding messages. To verify finding older work, start in session A, click the visible `session` scope pill to open Search options, select Entire project, search a known phrase in session B, open that hit and continue reading there. Record the opened session and search hit; counts and an opened pane alone do not verify readable history. / 在浏览器实际打开会话并阅读主时间线的已知片段，查看一次记录中的操作及其命令／修改／结果，再返回周围消息。核验找回旧工作时，从会话 A 出发，点击可见的 `session` 范围按钮打开 Search options，选择 Entire project，搜索会话 B 中的已知短语，打开命中并继续阅读。记录实际打开的会话与搜索命中；只有数量或打开面板不能证明历史可读。
+When Sessions exist, open one in the browser and read a known segment in the Main timeline. Open Detail and compare the corresponding Raw record. Inspect one recorded operation and its command/change/result, then return to surrounding messages. To verify finding older work, start in session A, click the visible `session` scope pill to open Search options, select Entire project, search a known phrase in session B, open that hit and continue reading there. Record the opened session and search hit; counts and an opened pane alone do not verify readable history. / 有会话时，在浏览器打开一个会话，阅读主时间线的已知片段，打开详情并核对对应的 Raw 记录。查看一次记录中的操作及其命令／修改／结果，再返回周围消息。核验找回旧工作时，从会话 A 出发，点击可见的 `session` 范围按钮打开 Search options，选择 Entire project，搜索会话 B 中的已知短语，打开命中并继续阅读。记录实际打开的会话与搜索命中；只有数量或打开面板不能证明历史可读。
 
 Report these separately: / 分别报告：
 

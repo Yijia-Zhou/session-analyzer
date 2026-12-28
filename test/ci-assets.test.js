@@ -138,7 +138,11 @@ test('every dependency-installing CI job prepares its own assets and publication
       ? 'run: npm test' : job === 'package' ? 'run: npm run test:package' : 'run: npm run test:browser'));
   }
   const pkg = require('../package.json');
-  assert.equal(pkg.scripts.dev, 'npm run build && node server.js');
+  // npm on Windows escapes all forwarded arguments for the first executable.
+  // Both sides need node.exe so paths with spaces reach the server unchanged.
+  assert.equal(pkg.scripts.build, 'npm run build:client');
+  assert.equal(pkg.scripts['build:client'], 'node scripts/build-client.js');
+  assert.equal(pkg.scripts.dev, `${pkg.scripts['build:client']} && ${pkg.scripts.start}`);
   assert.equal(pkg.scripts.start, 'node server.js');
   assert.equal(pkg.scripts.prepublishOnly, 'npm run release:check');
   assert.ok(pkg.scripts['release:check'].startsWith('npm run build:check &&'));
