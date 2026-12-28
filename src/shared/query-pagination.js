@@ -20,13 +20,35 @@ function queryPagination(values = {}, defaultLimit = 150, maximumLimit = 500) {
   };
 }
 
-function requireQueryRevision(value, indexRevision) {
-  if (value === undefined || value === null) return;
-  if (paginationInteger(value, 'indexRevision', undefined, 1) === indexRevision) return;
-  const error = new Error('Index revision retired; reload and retry');
-  error.code = 'INDEX_REVISION_RETIRED';
-  error.statusCode = 409;
-  throw error;
+function isStaticDataVersion(value) {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 }
 
-module.exports = { paginationInteger, queryPagination, requireQueryRevision };
+function isSnapshotId(value) {
+  return typeof value === 'string'
+    && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
+}
+
+function requireQueryRevision(params, lease, { required = false, requireSnapshot = false } = {}) {
+  const revisions = params.getAll('indexRevision');
+  if (revisions.length > 1 || (required && !revisions.length)) {
+    throw Object.assign(new Error('Expected one positive indexRevision'), {
+      code: 'INVALID_INDEX_REVISION', statusCode: 400,
+    });
+  }
+  const revision = paginationInteger(revisions[0], 'indexRevision', undefined, 1);
+  const ids = params.getAll('snapshotId');
+  if (ids.length > 1 || (requireSnapshot && !ids.length) || (ids.length && !isSnapshotId(ids[0]))) {
+    throw Object.assign(new Error('Expected one snapshotId in UUID format'), {
+      code: 'INVALID_SNAPSHOT_ID', statusCode: 400,
+    });
+  }
+  if ((revision !== undefined && revision !== lease?.indexRevision)
+      || (ids.length && ids[0] !== lease?.snapshotId)) {
+    throw Object.assign(new Error('Index revision retired; reload and retry'), {
+      code: 'INDEX_REVISION_RETIRED', statusCode: 409,
+    });
+  }
+}
+
+module.exports = { isSnapshotId, isStaticDataVersion, paginationInteger, queryPagination, requireQueryRevision };

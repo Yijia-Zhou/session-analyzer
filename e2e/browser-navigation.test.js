@@ -938,7 +938,10 @@ test('collaboration refresh clears history when the selected session is no longe
     await route.fulfill({ response, json: data });
   });
   await page.locator('#sortSelect').selectOption('started-asc');
-  await page.waitForLoadState('networkidle');
+  await page.waitForFunction((previous) => {
+    const selected = document.querySelector('.sessionItem.active');
+    return selected && selected.dataset.sessionId !== previous;
+  }, childId);
   assert.notEqual(await page.locator('.sessionItem.active').getAttribute('data-session-id'), childId);
   assert.equal(await page.locator('[data-reading-back]').count(), 0);
 });

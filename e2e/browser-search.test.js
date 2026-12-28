@@ -2262,8 +2262,9 @@ test('browser Read from here returns to mobile Events when the profile hides eve
   });
   await page.locator('button[data-mobile-view="events"]').click();
   await page.locator('#timeline .event[data-event-id]').nth(5).click();
+  assert.equal(await page.locator('body').getAttribute('data-mobile-view'), 'detail');
   await page.locator('#detail [data-detail-action="read-from-here"]').click();
-  await page.waitForLoadState('networkidle');
+  await page.locator('body[data-mobile-view="events"]').waitFor();
   assert.equal(await page.locator('#layerSelect').inputValue(), 'main');
   assert.equal(await page.locator('body').getAttribute('data-mobile-view'), 'events');
   assert.equal(await page.locator('#timeline .event.selected').count(), 0);
