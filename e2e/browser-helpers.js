@@ -377,9 +377,10 @@ async function openSourceSwitchChooser(t, options = {}) {
   return { page, baseUrl };
 }
 
-async function makeClaudeSwitchFixture(t) {
-  const claudeHome = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-analyzer-source-browser-'));
-  t.after(() => fsp.rm(claudeHome, { recursive: true, force: true }));
+async function makeClaudeSwitchFixture(t, { homeName = '' } = {}) {
+  const base = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-analyzer-source-browser-'));
+  t.after(() => fsp.rm(base, { recursive: true, force: true }));
+  const claudeHome = path.join(base, homeName);
   const claudeRepo = path.join(claudeHome, 'repo');
   const container = path.join(claudeHome, 'projects', '-switch-fixture');
   const sessionId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';

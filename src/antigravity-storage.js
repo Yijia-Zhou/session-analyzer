@@ -244,6 +244,7 @@ async function ensureNoSymlinkSegments(filePath, sessionsRoot) {
   const resolvedFile = path.resolve(filePath);
   const resolvedRoot = path.resolve(sessionsRoot);
   if (!isPathInsideOrSame(resolvedFile, resolvedRoot)) return;
+  if ((await fsp.lstat(resolvedRoot)).isSymbolicLink()) throw stale();
   const relative = path.relative(resolvedRoot, resolvedFile);
   if (!relative) return;
   let current = resolvedRoot;
@@ -335,6 +336,10 @@ async function collectAntigravityFiles(sessionsRoot, signal, onDiagnostic) {
   async function readDirectory(directory, { reportMissing = false } = {}) {
     abort(signal);
     try {
+      if (directory === sessionsRoot && (await fsp.lstat(directory)).isSymbolicLink()) {
+        onDiagnostic?.({ code: 'SOURCE_ROOT_UNREADABLE', path: directory, message: 'Linked Antigravity sessions root' });
+        return [];
+      }
       const entries = await fsp.readdir(directory, { withFileTypes: true });
       return entries.sort((a, b) => compareCodePoints(a.name, b.name));
     } catch (error) {

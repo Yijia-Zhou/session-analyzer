@@ -166,6 +166,19 @@ test('collectAntigravityFiles prefers transcript_full.jsonl, falls back to trans
   ]);
 });
 
+test('Antigravity discovery and snapshot reads reject a linked brain directory', async (t) => {
+  const root = await makeTempDir(t);
+  const sessionsRoot = path.join(root, 'brain');
+  const outside = path.join(root, 'external');
+  await writeTranscript(outside, 'conv', 'transcript.jsonl', '{}\n');
+  await fs.symlink(outside, sessionsRoot, process.platform === 'win32' ? 'junction' : 'dir');
+  const diagnostics = [];
+  assert.deepEqual(await collectAntigravityFiles(sessionsRoot, undefined, d => diagnostics.push(d)), []);
+  assert.equal(diagnostics[0].code, 'SOURCE_ROOT_UNREADABLE');
+  const file = path.join(sessionsRoot, 'conv', '.system_generated', 'logs', 'transcript.jsonl');
+  await assert.rejects(readAntigravitySnapshot(file, { sessionsRoot }), { code: 'INDEXED_SOURCE_STALE' });
+});
+
 test('collectAntigravityFiles and readAntigravitySnapshot reject symlinks', async (t) => {
   const root = await makeTempDir(t);
   const sessionsRoot = path.join(root, 'brain');
