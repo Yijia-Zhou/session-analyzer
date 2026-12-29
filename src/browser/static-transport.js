@@ -1,7 +1,7 @@
 'use strict';
 
 const i18n = require('../shared/i18n');
-const { paginationInteger, queryPagination } = require('../shared/query-pagination');
+const { isStaticDataVersion, paginationInteger, queryPagination } = require('../shared/query-pagination');
 const { staticTimeline, staticTimelinePage, staticSessions, staticFileActivity } = require('../shared/static-query');
 const { staticReferenceFromEvent, decodeStaticReference, decodeLegacySessionKey } = require('../shared/static-reference');
 const { staticReferenceResolution } = require('../shared/static-reference-resolution');
@@ -10,7 +10,6 @@ const { readStaticMetadata } = require('../shared/static-metadata');
 const CACHE_BYTES = 32 * 1024 * 1024;
 const PROJECT_SEARCH_CACHE_BYTES = 4 * 1024 * 1024;
 const PROJECT_SEARCH_CACHE_ENTRIES = 24;
-const VERSION_PATTERN = /^[a-f0-9]{64}$/;
 const SAFE_SEGMENT = /^[a-z0-9_-][a-z0-9_.-]*$/i;
 const LAYERS = new Set(['main', 'protocol', 'raw']);
 const READ_ONLY_ROUTES = new Set(['/api/projects', '/api/source', '/api/project', '/api/project/status']);
@@ -32,8 +31,7 @@ function own(object, key) {
 }
 
 function validateStaticConfig(config) {
-  if (config?.schemaVersion !== 1 || typeof config.dataVersion !== 'string'
-      || !VERSION_PATTERN.test(config.dataVersion)
+  if (config?.schemaVersion !== 1 || !isStaticDataVersion(config.dataVersion)
       || !Array.isArray(config.locales) || config.locales.length === 0
       || new Set(config.locales).size !== config.locales.length
       || config.locales.some((locale) => !i18n.SUPPORTED_LOCALES.includes(locale))
@@ -222,7 +220,7 @@ function requireStaticRevision(value, version) {
   if (value == null || value === version) return;
   // Keep server errors for malformed legacy numeric revisions. A revision in
   // the static format is a valid token even when it belongs to another export.
-  if (!VERSION_PATTERN.test(value)) {
+  if (!isStaticDataVersion(value)) {
     try {
       paginationInteger(value, 'indexRevision', undefined, 1);
     } catch (error) {

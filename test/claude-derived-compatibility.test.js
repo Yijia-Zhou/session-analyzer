@@ -824,7 +824,7 @@ test('Milestone 2 discovery and Raw readback reject a physical linked-directory 
     return;
   }
 
-  assert.equal(await readClaudeRawRecord(first, child, child.rawEvents[0]), null);
+  await assert.rejects(readClaudeRawRecord(first, child, child.rawEvents[0]), { code: 'INDEXED_SOURCE_STALE', statusCode: 409 });
   const changed = await build(fixture, { previousIndex: first });
   assert.equal(changed.sessionsById.has(WORKFLOW_ONE_ID), false);
   assert.equal(changed.sessionsById.has(WORKFLOW_TWO_ID), false);

@@ -32,12 +32,14 @@ const {
   validateIndexOwnershipForCommit,
 } = require('./src/source-adapters');
 const {
+  assertIndexRevisionCurrent,
   clearIndexRevision,
   initializeIndexRevisionState,
   installIndexRevision,
   materializeSessionWithLease,
   withIndexRevisionLease,
 } = require('./src/index-revision-lease');
+const { reconcileIndexRefresh, summarizeSourceAccess, unavailableSessionsPage, unavailableSessionsSummary } = require('./src/index-refresh');
 const { SESSION_LIFECYCLE } = require('./src/source-adapter-contract');
 const { scheduleBoundedSessionPrewarm } = require('./src/session-prewarm');
 const { isPathInsideOrSame, normalizeFsPath } = require('./src/shared/fs-path');
@@ -53,6 +55,8 @@ const { withQueryStoreBuildScope } = require('./src/project-query-disk');
 const { withIndexResourceBuildScope } = require('./src/index-resources');
 const { readPiNavigation, createPiEntryReference, resolvePiEntryReference } = require('./src/pi-navigation');
 const { SNAPSHOT_CLEANUP_FAILED: QODER_TITLE_SNAPSHOT_CLEANUP_FAILED } = require('./src/qoder-desktop-titles');
+const { publicSourceError } = require('./src/source-access');
+const { publicHistoryError } = require('./src/history-server');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -64,20 +68,7 @@ const MIME = {
   '.woff2': 'font/woff2',
 };
 
-const PUBLIC_SOURCE_ERROR_CODES = new Set([
-  'DEEPSEEK_SOURCE_BUSY', 'DEEPSEEK_SQLITE_UNAVAILABLE', 'DEEPSEEK_DISK_FULL',
-  'DEEPSEEK_PERMISSION_DENIED', 'DEEPSEEK_SOURCE_UNREADABLE', 'DEEPSEEK_SCHEMA_UNSUPPORTED',
-  'OPENCODE_CAPTURE_LIMIT', 'OPENCODE_BUDGET_EXCEEDED', 'OPENCODE_DISK_FULL',
-  'OPENCODE_PERMISSION_DENIED', 'OPENCODE_DATABASE_BUSY', 'OPENCODE_DATABASE_INVALID',
-  'OPENCODE_DATABASE_NOT_FOUND', 'OPENCODE_SOURCE_UNREADABLE', 'OPENCODE_SOURCE_UNSUPPORTED',
-  'OPENCODE_SQLITE_UNAVAILABLE', 'OPENCODE_SCHEMA_UNSUPPORTED', 'OPENCODE_DATA_INVALID',
-  'OPENCODE_READONLY_VIOLATION', 'OPENCODE_INVALID_LIMIT', 'OPENCODE_PROJECT_INVALID',
-]);
-const PUBLIC_RUNTIME_ERROR_CODES = new Set([
-  'MATERIALIZATION_BUSY',
-  'MATERIALIZATION_CONTRACT_VIOLATION',
-  ...PUBLIC_SOURCE_ERROR_CODES,
-]);
+const PUBLIC_RUNTIME_ERROR_CODES = new Set(['MATERIALIZATION_BUSY', 'MATERIALIZATION_CONTRACT_VIOLATION']);
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload);
@@ -183,6 +174,7 @@ function statePayload(state, locale = i18n.DEFAULT_LOCALE) {
       errorCode: refreshJob.errorCode || '', retainedIndexRevision: state.indexRevision,
       ...(refreshJob.sqliteLosses?.size ? { sqliteLossCount: refreshJob.sqliteLosses.size } : {}),
       ...(refreshJob.historyMayBeIncomplete ? { historyMayBeIncomplete: true } : {}),
+      ...sourceScanPayload(refreshJob),
       dataMayBeStale: true }
     : null;
   return {
@@ -194,11 +186,13 @@ function statePayload(state, locale = i18n.DEFAULT_LOCALE) {
     projectPath: state.index.projectPath || projectSelection(state.index.repoRoot, state.localInputBase),
     generatedAt: state.index.generatedAt,
     indexRevision: state.indexRevision,
+    snapshotId: state.revisionLease.snapshotId,
     buildMs: state.buildMs,
     totals: state.index.totals,
     capabilities: { legacyRawLookup: legacyRawLookupCapabilityForIndex(state.index) },
     indexDiagnostics: { legacyRawLookup: legacyRawLookupDiagnosticForIndex(state.index) },
     sourceDiagnostics: state.index.sourceDiagnostics || createSourceDiagnostics().summary,
+    ...sourceScanPayload(state.revisionLease.scan),
     eventKinds: state.index.eventKinds
       ? {
         main: localizeEventKindOptions(state.index.eventKinds.main, i18n.eventKindLabel),
@@ -211,6 +205,15 @@ function statePayload(state, locale = i18n.DEFAULT_LOCALE) {
     projectSelected: true,
     ...(refreshFailure ? { refreshFailure } : {}),
     ...(state.historyViewer ? { historyViewer: { fixedScope: true } } : {}),
+  };
+}
+
+// State and job results describe the same scan in the same way.
+function sourceScanPayload(scan) {
+  const unavailableSessions = unavailableSessionsSummary(scan?.unavailableSessions);
+  return {
+    ...(scan?.sourceAccess ? { sourceAccess: scan.sourceAccess } : {}),
+    ...(unavailableSessions ? { unavailableSessions } : {}),
   };
 }
 
@@ -267,8 +270,10 @@ function staleSessionReason(state, sessionId) {
   }
 }
 
-function requireIndex(state, res) {
+function requireIndex(state, res, searchParams, options) {
   if (state.index) return state.index;
+  // A pinned request can arrive between clearing a source and installing its successor.
+  if (searchParams) requireQueryRevision(searchParams, null, options);
   sendError(res, 409, 'Project not selected', {
     ...sourceConfigurationPayload(state),
     projectSelected: false,
@@ -311,10 +316,34 @@ function scheduleRevisionPrewarm(state, lease) {
   }
 }
 
+const COMMITTED_COUNTS = Object.freeze(['candidateFileCount', 'indexedFileCount', 'skippedFileCount', 'unknownFileCount',
+  'candidateBytes', 'indexedBytes', 'sessionCount', 'eventCount', 'rawEventCount']);
+
+// Adapters finish before the index is validated and committed, and either step
+// can still reject it. Only a committed job reports the `complete` phase.
+function runningJobProgress(progress, reported) {
+  const next = { ...progress, ...reported };
+  return next.phase === 'complete' ? { ...next, phase: 'validating' } : next;
+}
+
+function committedJobProgress(progress, totals = {}) {
+  const filesTotal = progress.filesTotal || totals.fileCount || 0;
+  const counts = Object.fromEntries(COMMITTED_COUNTS.filter((key) => Number.isFinite(totals[key]))
+    .map((key) => [key, totals[key]]));
+  return { ...progress, ...counts, filesTotal, filesScanned: filesTotal, phase: 'complete' };
+}
+
+// Discovery reads just enough to list projects. What indexing admits can differ.
+function discoveredProject(project, units) {
+  return { ...project, sessionCountUnit: units.session,
+    sessionCountKind: Number.isFinite(project.sessionCount) ? 'estimate' : 'unknown' };
+}
+
 function projectJobPayload(job) {
   if (!job) return null;
   return {
     id: job.id,
+    sourceKind: job.sourceKind,
     repoRoot: job.repoRoot,
     projectPath: job.projectPath,
     projectPathPolicyId: job.projectPathPolicyId,
@@ -332,6 +361,7 @@ function projectJobPayload(job) {
       retainedIndexRevision: job.retainedIndexRevision || 0,
       dataMayBeStale: job.dataMayBeStale === true,
     } : {}),
+    ...sourceScanPayload(job),
     progress: job.progress,
   };
 }
@@ -406,7 +436,8 @@ function mergeProjectLists(configProjects = [], scannedProjects = [], options = 
       const project = map.get(key);
       if (project.statsPending && !project.configurationUnverified
           && !(options.unverifiedExtendedDriveStats && isExtendedDriveConfig(project))) {
-        map.set(key, {
+        // An unread transcript could belong to this project.
+        map.set(key, options.incompleteScan ? unverifiedProjectActivity(project) : {
           ...project,
           sessionCount: 0,
           updatedAt: '',
@@ -641,6 +672,7 @@ async function discoverProjectsForSource(state, mode, { signal } = {}) {
       sourceConfigs,
       projectPathContext: activeProjectPathContext(state, sourceConfigs).serialized,
     };
+    const { countUnits } = requireSourceAdapter(state.sourceKind);
     const readConfigProjects = await adapter.discoverConfiguredProjects(context);
     if (revision !== scopeRevision()) return { stale: true };
     controller.signal.throwIfAborted();
@@ -660,6 +692,7 @@ async function discoverProjectsForSource(state, mode, { signal } = {}) {
       && configuredProjectsForDiscovery(state).some(isExtendedDriveConfig);
     let scanCoverageComplete = verifyCwdCoverage;
     let scannedProjects;
+    const accessFailures = [];
     if (!summary) {
       try {
         scannedProjects = await adapter.discoverProjects({
@@ -672,6 +705,7 @@ async function discoverProjectsForSource(state, mode, { signal } = {}) {
               scanCoverageComplete = false;
             }
           },
+          onAccessFailure: (failure) => { accessFailures.push(failure); },
         });
       } catch (error) {
         if (controller.signal.aborted || error?.name === 'AbortError'
@@ -679,6 +713,7 @@ async function discoverProjectsForSource(state, mode, { signal } = {}) {
         // The newer scan supplies the result even when this scan fails.
       }
     }
+    const scanAccess = summarizeSourceAccess(accessFailures);
     for (;;) {
       if (revision !== scopeRevision()) return { stale: true };
       controller.signal.throwIfAborted();
@@ -694,6 +729,7 @@ async function discoverProjectsForSource(state, mode, { signal } = {}) {
       const configured = configuredProjectsForDiscovery(state);
       const merged = mergeProjectLists(configured, useCache ? cache?.projects : scannedProjects, {
         full: !useCache,
+        incompleteScan: !scanAccess.complete,
         transcriptsFirst: superseded,
         unverifiedExtendedDriveStats: canHideExtendedDrive && !coverage,
       });
@@ -718,8 +754,10 @@ async function discoverProjectsForSource(state, mode, { signal } = {}) {
           projects: projectCachePayload(merged),
           scanCoverageComplete,
           transcriptDiagnostics: transcriptDiagnostics.summary,
+          sourceAccess: scanAccess,
         };
       }
+      const sourceAccess = useCache ? cache?.sourceAccess : scanAccess;
       const diagnostics = createSourceDiagnostics();
       diagnostics.merge(latestConfig.diagnostics);
       diagnostics.merge(useCache ? cache?.transcriptDiagnostics : transcriptDiagnostics.summary);
@@ -727,8 +765,10 @@ async function discoverProjectsForSource(state, mode, { signal } = {}) {
         stale: false,
         payload: {
           ...projectDiscoverySourcePayload(state),
-          ...chooserLists,
+          ...Object.fromEntries(Object.entries(chooserLists).map(([key, projects]) => [
+            key, projects.map((project) => discoveredProject(project, countUnits))])),
           ...(summary ? { summary: true, cached: Boolean(cache) } : {}),
+          ...(sourceAccess ? { sourceAccess } : {}),
           sourceDiagnostics: diagnostics.summary,
         },
       };
@@ -900,6 +940,8 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
   const projectPath = projectSelection(repoRoot, state.localInputBase, semantics);
   const previousIndex = indexProjectContextMatches(state.index, projectPathContext)
     && projectSelection(state.index.repoRoot, state.localInputBase).key === projectPath.key ? state.index : null;
+  const previousScan = previousIndex ? state.revisionLease?.scan : null;
+  const accessFailures = [];
   const jobAdapter = state.adapter;
   repoRoot = projectPath.path;
   cancelProjectJob(state.activeProjectJob);
@@ -925,6 +967,8 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
     error: '',
     progress: {
       phase: 'queued',
+      inputUnit: jobAdapter.countUnits.input,
+      sessionCountUnit: jobAdapter.countUnits.session,
       repoRoot,
       filesTotal: 0,
       filesScanned: 0,
@@ -965,10 +1009,13 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
       // A cancelled build has no committed diagnostic samples to inspect.
       try { state.warn(`${entry.code}: ${entry.path}: ${entry.message}`); } catch { /* Preserve the build outcome. */ }
     },
+    onAccessFailure: (failure) => { accessFailures.push(failure); },
     onProgress: (progress) => {
-      job.progress = { ...job.progress, ...progress };
-      job.diagnostics?.progress(job.progress);
-      job.capacityWarning.observe(job.progress);
+      if (job.status !== 'running') return;
+      const reported = { ...job.progress, ...progress };
+      job.progress = runningJobProgress(job.progress, progress);
+      job.diagnostics?.progress(reported);
+      job.capacityWarning.observe(reported);
     },
   })).then(async (index) => {
     if (controller.signal.aborted) {
@@ -979,6 +1026,7 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
       job.diagnostics?.finish('cancelled', { buildMs: job.buildMs });
       return;
     }
+    job.progress = { ...job.progress, phase: 'validating', filesScanned: job.progress.filesTotal };
     const claimedIndexSourceKind = requireExplicitSourceKind(index?.sourceKind, 'index');
     if (claimedIndexSourceKind !== jobSourceKind) {
       const error = new Error(`Source ownership mismatch: job ${jobSourceKind}, index ${claimedIndexSourceKind}`);
@@ -994,6 +1042,7 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
       onChunk: state.onIndexValidationChunk,
       legacyRawOwnerPolicyForTests: state.legacyRawOwnerPolicyForTests,
     });
+    const scan = await reconcileIndexRefresh({ previousIndex, previousScan, index, failures: accessFailures });
     if (!indexProjectContextMatches(index, projectPathContext)
         || projectSelection(index.repoRoot, state.localInputBase).key !== projectPath.key) {
       throw Object.assign(new Error('Project path ownership changed during Index validation.'), { code: 'PROJECT_PATH_SCOPE_MISMATCH' });
@@ -1009,6 +1058,7 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
       return;
     }
     job.status = 'succeeded';
+    job.progress = committedJobProgress(job.progress, index.totals);
     job.resultSummary = {
       totals: index.totals,
       sourceDiagnostics: index.sourceDiagnostics || createSourceDiagnostics().summary,
@@ -1017,7 +1067,10 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
     };
     job.completedAt = new Date().toISOString();
     job.buildMs = Date.now() - startedAtMs;
+    job.sourceAccess = scan.sourceAccess;
+    job.unavailableSessions = scan.unavailableSessions;
     const lease = installIndexRevision(state, index);
+    lease.scan = scan;
     state.buildMs = job.buildMs;
     job.diagnostics?.finish('succeeded', { buildMs: job.buildMs });
     scheduleRevisionPrewarm(state, lease);
@@ -1040,6 +1093,7 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
       job.sqliteCandidates = safeError.sqliteCandidates;
     }
     job.historyMayBeIncomplete = safeError.historyMayBeIncomplete === true;
+    if (Array.isArray(safeError.unavailableSessions)) job.unavailableSessions = safeError.unavailableSessions;
     job.diagnostics?.finish('failed', {
       buildMs: job.buildMs,
       errorName: safeError.name || 'Error',
@@ -1148,8 +1202,26 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
   const server = http.createServer(async (req, res) => {
     const requestAbort = requestAbortContext(req, res);
     let readingSessionId;
+    let readLease;
     try {
       const { pathname, searchParams } = parseQuery(req.url);
+      function readIndex(operation, options) {
+        return withIndexRevisionLease(state, requestAbort.signal, capture => {
+          readLease = capture.lease;
+          requireQueryRevision(searchParams, capture.lease, options);
+          return operation(capture);
+        });
+      }
+
+      // The route resumes in a separate microtask. Recheck at the last await,
+      // then publish synchronously, including bare JSON and binary responses.
+      function forPublication(read) {
+        assertIndexRevisionCurrent(state, read.lease, requestAbort.signal);
+        res.setHeader('X-Index-Revision', String(read.lease.indexRevision));
+        res.setHeader('X-Snapshot-Id', read.lease.snapshotId);
+        return read;
+      }
+
       if (state.historyViewer) {
         const origin = `http://127.0.0.1:${server.address().port}`;
         res.setHeader('referrer-policy', 'no-referrer');
@@ -1172,16 +1244,21 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           return;
         }
         if (pathname === '/api/history/resolve') {
-          try {
-            const result = await state.historyViewer.resolve(searchParams.get('ref'));
+          const { value: { result, error } } = forPublication(await readIndex(async () => {
+            try { return { result: await state.historyViewer.resolve(searchParams.get('ref')) }; }
+            catch (error) { return { error }; }
+          }));
+          const shown = error && publicHistoryError(error);
+          if (!error) {
             sendJson(res, 200, result);
-          } catch (error) {
-            if (error.code === 'INVALID_REFERENCE' && error.sessionFallback) {
-              sendJson(res, 400, { error: error.message, code: error.code,
-                targetVerified: false, sessionFallback: error.sessionFallback });
-            } else {
-              sendError(res, error.code ? 400 : 500, error.code ? error.message : 'Evidence resolution failed.', undefined, error.code);
-            }
+          } else if (!shown) {
+            sendError(res, 500, 'Evidence resolution failed.');
+          } else if (shown.code === 'INVALID_REFERENCE' && shown.sessionFallback) {
+            sendJson(res, 400, { error: shown.message, code: shown.code,
+              targetVerified: false, sessionFallback: shown.sessionFallback });
+          } else {
+            if (shown.retryAfterSeconds) res.setHeader('retry-after', String(shown.retryAfterSeconds));
+            sendError(res, shown.statusCode, shown.message, undefined, shown.code, shown.reason);
           }
           return;
         }
@@ -1225,6 +1302,20 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           selection = projectSelection(repoRoot, state.localInputBase, body.projectPathSemantics);
         } catch (error) {
           sendError(res, 400, error.message, undefined, error.code);
+          return;
+        }
+        // A page that refreshes the project it shows names its view. Another
+        // source, project or index may have replaced that view since.
+        if (['indexRevision', 'snapshotId'].some((pin) => body[pin] !== undefined && body[pin] !== state.revisionLease?.[pin])) {
+          sendError(res, 409, 'Index revision retired; reload and retry', undefined, 'INDEX_REVISION_RETIRED');
+          return;
+        }
+        // Another page may be opening a project that has no index yet. Starting
+        // this refresh would cancel it.
+        const activeJob = state.activeProjectJob;
+        if ((body.indexRevision !== undefined || body.snapshotId !== undefined)
+            && ['queued', 'running'].includes(activeJob?.status) && activeJob.projectPath.key !== selection.key) {
+          sendError(res, 409, 'Another project is being indexed. Wait for it to finish.', undefined, 'PROJECT_JOB_ACTIVE');
           return;
         }
         if ((body.projectPathPolicyId !== undefined && body.projectPathPolicyId !== activeProjectPathContext(state).digest)
@@ -1306,10 +1397,8 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
       }
 
       if (pathname === '/api/sessions') {
-        if (!requireIndex(state, res)) return;
-        const { value: result, lease } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
+        if (!requireIndex(state, res, searchParams)) return;
+        const { value: result, lease } = forPublication(await readIndex(
           async ({ index, signal }) => {
             const query = queryForIndex(index);
             const result = await query.filterSessions(
@@ -1326,8 +1415,19 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             }
             return result;
           },
-        );
+        ));
         sendJson(res, 200, { ...result, indexRevision: lease.indexRevision });
+        return;
+      }
+
+      // Sessions that the last refresh could not read or verify.
+      if (pathname === '/api/unavailable-sessions') {
+        if (!requireIndex(state, res, searchParams)) return;
+        const pagination = queryPagination({ offset: searchParams.get('offset'), limit: searchParams.get('limit') }, 50, 100);
+        const { value: page, lease } = forPublication(await readIndex(({ lease }) => unavailableSessionsPage(
+          lease.scan?.unavailableSessions, { ...pagination, sessionId: searchParams.get('sessionId') || '' },
+        )));
+        sendJson(res, 200, { ...page, indexRevision: lease.indexRevision });
         return;
       }
 
@@ -1353,11 +1453,9 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
       }
 
       if (pathname === '/api/file-suggestions') {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const sessionId = searchParams.get('sessionId') || '';
-        const { value: files, lease } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
+        const { value: files, lease } = forPublication(await readIndex(
           async (capture) => {
             const { index, signal } = capture;
             const query = queryForIndex(index);
@@ -1368,7 +1466,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             const materializedSession = await readSession(capture, indexedSession);
             return query.sessionFileSuggestions(index, materializedSession, options);
           },
-        );
+        ));
         if (files === null) {
           sendError(res, 404, 'Unknown session');
           return;
@@ -1379,17 +1477,17 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       if (['/api/pi/navigation', '/api/pi/entry-reference', '/api/pi/entry'].includes(pathname)) {
         if (req.method !== 'GET') { sendError(res, 405, 'This navigation endpoint is read-only'); return; }
-        if (!requireIndex(state, res)) return;
-        if (!searchParams.has('indexRevision') || searchParams.get('source') !== 'pi' || !searchParams.get('repoRoot')) {
-          sendError(res, 400, 'Source, project and index revision are required'); return;
+        const pin = { required: true };
+        if (!requireIndex(state, res, searchParams, pin)) return;
+        if (searchParams.get('source') !== 'pi' || !searchParams.get('repoRoot')) {
+          sendError(res, 400, 'Source, project and index revision are required', undefined, 'INVALID_NAVIGATION_REQUEST'); return;
         }
         const branchOffset = searchParams.get('branchOffset');
         if (pathname === '/api/pi/entry' && branchOffset !== null
             && (!/^(0|[1-9]\d*)$/.test(branchOffset) || !Number.isSafeInteger(Number(branchOffset)))) {
           sendError(res, 400, 'Invalid branch offset'); return;
         }
-        const { value: result, lease } = await withIndexRevisionLease(state, requestAbort.signal, async (capture) => {
-          requireQueryRevision(searchParams.get('indexRevision'), capture.indexRevision);
+        const { value: result, lease } = forPublication(await readIndex(async (capture) => {
           const { index, signal } = capture;
           if (index.sourceKind !== 'pi' || index.repoRoot !== searchParams.get('repoRoot')) return null;
           if (pathname === '/api/pi/entry') return resolvePiEntryReference(index, searchParams.get('reference'), {
@@ -1401,7 +1499,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           const layer = searchParams.get('layer') || 'main';
           if (!['main', 'protocol', 'raw'].includes(layer)) return null;
           return createPiEntryReference(index, session, searchParams.get('eventId'), layer, { signal });
-        });
+        }, pin));
         if (!result) { sendError(res, 404, 'The selected pi history is unavailable'); return; }
         sendJson(res, 200, { ...result, indexRevision: lease.indexRevision });
         return;
@@ -1409,20 +1507,19 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       const fileActivityMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/file-activity$/);
       if (fileActivityMatch) {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const sessionId = decodePathSegment(fileActivityMatch[1]);
         const file = searchParams.get('file') || '';
         if (!file || file.length > 8192) { sendError(res, 400, 'Invalid file path'); return; }
         const pagination = queryPagination({ offset: searchParams.get('offset'), limit: searchParams.get('limit') }, 50, 100);
-        const { value: result, lease } = await withIndexRevisionLease(state, requestAbort.signal, async (capture) => {
-          requireQueryRevision(searchParams.get('indexRevision'), capture.indexRevision);
+        const { value: result, lease } = forPublication(await readIndex(async (capture) => {
           const indexedSession = capture.index.sessionsById.get(sessionId);
           if (!indexedSession) return null;
           const session = await readSession(capture, indexedSession);
           return queryForIndex(capture.index).getFileActivity(capture.index, session, file, {
             ...pagination, locale,
           });
-        });
+        }));
         if (!result) { sendError(res, 404, 'Unknown session'); return; }
         sendSession({ ...result, indexRevision: lease.indexRevision });
         return;
@@ -1430,14 +1527,11 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       const timelineMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/timeline$/);
       if (timelineMatch) {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const sessionId = decodePathSegment(timelineMatch[1]);
         const pagination = queryPagination({ offset: searchParams.get('offset'), limit: searchParams.get('limit') });
-        const { value: result, lease } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
+        const { value: result, lease } = forPublication(await readIndex(
           async (capture) => {
-            requireQueryRevision(searchParams.get('indexRevision'), capture.indexRevision);
             const { index } = capture;
             const indexedSession = index.sessionsById.get(sessionId);
             if (!indexedSession) return null;
@@ -1448,7 +1542,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
               locale,
             }), { signal: capture.signal });
           },
-        );
+        ));
         if (!result) {
           sendError(res, 404, 'Unknown session');
           return;
@@ -1459,12 +1553,10 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       const eventMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/events\/([^/]+)$/);
       if (eventMatch) {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const sessionId = decodePathSegment(eventMatch[1]);
         const eventId = decodePathSegment(eventMatch[2]);
-        const { value: event } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
+        const { value: event } = forPublication(await readIndex(
           async (capture) => {
             const { index } = capture;
             const indexedSession = index.sessionsById.get(sessionId);
@@ -1475,7 +1567,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
               locale,
             });
           },
-        );
+        ));
         if (!event) {
           sendError(res, 404, 'Unknown event');
           return;
@@ -1486,13 +1578,13 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       const lineageMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/events\/([^/]+)\/turn-lineage$/);
       if (lineageMatch) {
-        if (!requireIndex(state, res)) return;
+        const pin = { required: true };
+        if (!requireIndex(state, res, searchParams, pin)) return;
         const relation = searchParams.get('relation');
-        if (!['parent', 'root'].includes(relation) || !searchParams.has('indexRevision')) {
-          sendError(res, 400, 'Invalid turn relationship request'); return;
+        if (!['parent', 'root'].includes(relation)) {
+          sendError(res, 400, 'Invalid turn relationship request', undefined, 'INVALID_NAVIGATION_REQUEST'); return;
         }
-        const { value: lineage } = await withIndexRevisionLease(state, requestAbort.signal, async (capture) => {
-          requireQueryRevision(searchParams.get('indexRevision'), capture.indexRevision);
+        const { value: lineage } = forPublication(await readIndex(async (capture) => {
           const { index, signal } = capture;
           if (index.sourceKind !== searchParams.get('source') || index.repoRoot !== searchParams.get('repoRoot')) return null;
           const ownerId = decodePathSegment(lineageMatch[1]);
@@ -1515,7 +1607,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           const destinationDetail = await readDetail(session, destination.eventId, destination.layer);
           if (destinationDetail.failure) return destinationDetail;
           return destinationDetail.detail ? { target: destination } : null;
-        });
+        }, pin));
         if (lineage?.failure) {
           const { statusCode, error, details, code } = lineage.failure;
           sendError(res, statusCode, error, details, code);
@@ -1528,28 +1620,24 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       const detailMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/events\/([^/]+)\/detail$/);
       if (detailMatch) {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const sessionId = decodePathSegment(detailMatch[1]);
         const layer = searchParams.get('layer') || 'main';
         const view = searchParams.get('view') === 'folded' ? 'folded' : 'default';
-        const { value: result } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
-          async (capture) => {
-            const { index, signal } = capture;
-            const indexedSession = index.sessionsById.get(sessionId);
-            if (!indexedSession) return null;
-            const session = await readSession(capture, indexedSession);
-            const eventId = decodePathSegment(detailMatch[2]);
-            return readEventDetailForDelivery({ sessionId, eventId, layer, view }, () => state.buildEventDetail(
-              index,
-              session,
-              eventId,
-              layer,
-              { locale, signal, indexRevision: capture.indexRevision, foldedCodeMode: view === 'folded' },
-            ));
-          },
-        );
+        const { value: result } = forPublication(await readIndex(async (capture) => {
+          const { index, signal } = capture;
+          const indexedSession = index.sessionsById.get(sessionId);
+          if (!indexedSession) return null;
+          const session = await readSession(capture, indexedSession);
+          const eventId = decodePathSegment(detailMatch[2]);
+          return readEventDetailForDelivery({ sessionId, eventId, layer, view }, () => state.buildEventDetail(
+            index,
+            session,
+            eventId,
+            layer,
+            { locale, signal, indexRevision: capture.indexRevision, foldedCodeMode: view === 'folded' },
+          ));
+        }));
         if (result?.failure) {
           const { statusCode, error, details, code } = result.failure;
           sendError(res, statusCode, error, details, code);
@@ -1563,13 +1651,14 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
         return;
       }
 
-      const imagePreviewMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/events\/([^/]+)\/image-previews\/([^/]+)$/);
+      // Native images cannot verify response headers. The live path also
+      // fails closed on an older listener that ignores query parameters.
+      const imagePreviewMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/events\/([^/]+)\/image-previews\/(live\/)?([^/]+)$/);
       if (imagePreviewMatch) {
-        if (!requireIndex(state, res)) return;
+        const pin = { requireSnapshot: Boolean(imagePreviewMatch[3]) };
+        if (!requireIndex(state, res, searchParams, pin)) return;
         const sessionId = decodePathSegment(imagePreviewMatch[1]);
-        const { value: image } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
+        const { value: image } = forPublication(await readIndex(
           async (capture) => {
             const { index, signal } = capture;
             const indexedSession = index.sessionsById.get(sessionId);
@@ -1579,11 +1668,11 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
               index,
               session,
               decodePathSegment(imagePreviewMatch[2]),
-              decodePathSegment(imagePreviewMatch[3]),
+              decodePathSegment(imagePreviewMatch[4]),
               { signal },
             );
-          },
-        );
+          }, pin,
+        ));
         if (image.error) {
           sendError(
             res,
@@ -1602,11 +1691,9 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       const analysisMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/analysis$/);
       if (analysisMatch) {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const sessionId = decodePathSegment(analysisMatch[1]);
-        const { value: analysis } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
+        const { value: analysis } = forPublication(await readIndex(
           async (capture) => {
             const { index } = capture;
             const indexedSession = index.sessionsById.get(sessionId);
@@ -1614,7 +1701,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             const session = await readSession(capture, indexedSession);
             return session.analysis;
           },
-        );
+        ));
         if (!analysis) {
           sendError(res, 404, 'Unknown session');
           return;
@@ -1625,11 +1712,9 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
 
       const rawRecordMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/raw\/([^/]+)$/);
       if (rawRecordMatch) {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const sessionId = decodePathSegment(rawRecordMatch[1]);
-        const { value: raw } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
+        const { value: raw } = forPublication(await readIndex(
           async (capture) => {
             const { index, signal } = capture;
             const indexedSession = index.sessionsById.get(sessionId);
@@ -1637,7 +1722,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             const session = await readSession(capture, indexedSession);
             return readIndexedRawRecord(index, session, decodePathSegment(rawRecordMatch[2]), { signal });
           },
-        );
+        ));
         if (!raw) {
           sendError(res, 404, 'Raw record not found');
           return;
@@ -1647,7 +1732,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
       }
 
       if (pathname === '/api/raw') {
-        if (!requireIndex(state, res)) return;
+        if (!requireIndex(state, res, searchParams)) return;
         const file = searchParams.get('file') || '';
         const lineText = searchParams.get('line') || '';
         const line = /^[1-9]\d*$/.test(lineText) ? Number(lineText) : Number.NaN;
@@ -1655,9 +1740,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
           sendError(res, 400, 'file and line are required');
           return;
         }
-        const { value: result } = await withIndexRevisionLease(
-          state,
-          requestAbort.signal,
+        const { value: result } = forPublication(await readIndex(
           async (capture) => {
             const { index, signal } = capture;
             if (legacyRawLookupCapabilityForIndex(index).status === 'unavailable') {
@@ -1671,7 +1754,7 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
             return { raw: await readLegacyRawLineForSession(index, session, owner, owner.adapter,
               { signal, requestedFile: file }) };
           },
-        );
+        ));
         if (result.unavailable) {
           sendJson(res, 409, {
             error: 'Legacy file/line lookup is unavailable for this index',
@@ -1694,19 +1777,14 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
       await serveStatic(res, pathname);
     } catch (error) {
       if (res.destroyed) return;
+      if (readLease) {
+        try { assertIndexRevisionCurrent(state, readLease, requestAbort.signal); }
+        catch (retirement) { error = retirement; }
+      }
       const safeError = normalizeCaughtError(error);
       if (safeError.name === 'AbortError') return;
-      // These codes also come from JSONL readers. Their diagnostic messages
-      // can contain file paths or record details and are not HTTP responses.
-      if (safeError.code === 'DEEPSEEK_STORAGE_INVALID') {
-        sendError(res, 422, 'Invalid DeepSeek session storage.', undefined, safeError.code);
-        return;
-      }
-      if (safeError.code === 'DEEPSEEK_ZSTD_UNAVAILABLE') {
-        sendError(res, 501, 'DeepSeek compressed data requires built-in Zstandard support.', undefined, safeError.code);
-        return;
-      }
-      const statusCode = safeError.statusCode || 500;
+      const sourceError = publicSourceError(safeError);
+      const statusCode = sourceError?.statusCode || safeError.statusCode || 500;
       if (safeError.retryAfterSeconds && !res.headersSent) {
         res.setHeader('retry-after', String(safeError.retryAfterSeconds));
       }
@@ -1716,12 +1794,12 @@ function createServer(initialIndex = null, buildMs = 0, options = {}) {
       sendError(
         res,
         statusCode,
-        statusCode >= 500 && !PUBLIC_SOURCE_ERROR_CODES.has(safeError.code) ? 'Internal server error' : safeError.message,
+        sourceError?.message || (statusCode >= 500 ? 'Internal server error' : safeError.message),
         details,
-        statusCode < 500 || PUBLIC_RUNTIME_ERROR_CODES.has(safeError.code)
+        sourceError || statusCode < 500 || PUBLIC_RUNTIME_ERROR_CODES.has(safeError.code)
           ? safeError.code
           : undefined,
-        safeError.code === 'INDEXED_SOURCE_STALE' ? staleSessionReason(state, readingSessionId) : undefined,
+        safeError.code === 'INDEXED_SOURCE_STALE' ? staleSessionReason(state, readingSessionId) : sourceError?.reason,
       );
     } finally {
       requestAbort.cleanup();
@@ -1758,6 +1836,10 @@ async function main() {
     return;
   }
 
+  const warnUnavailableSessions = (unavailable) => {
+    for (const { id, reason } of unavailable?.samples || []) console.warn('  ' + reason + ': ' + id);
+    if (unavailable?.truncatedCount) console.warn('  and ' + unavailable.truncatedCount + ' more');
+  };
   const sourceConfigs = opts.pathConfig ? await loadPathConfig(opts.pathConfig) : undefined;
   const server = createServer(null, 0, {
     source: opts.source,
@@ -1777,18 +1859,28 @@ async function main() {
       if (job.status === 'succeeded') {
         const count = job.totals?.sessionCount || 0;
         const warnings = job.sourceDiagnostics?.totalCount || 0;
-        console.log('Repo: indexing succeeded for ' + job.repoRoot + ' (' + count + ' sessions, ' + warnings + ' source diagnostics)');
+        console.log('Repo: indexing succeeded for ' + job.repoRoot + ' (' + count + (job.progress?.sessionCountUnit === 'branch' ? ' branches, ' : ' sessions, ') + warnings + ' source diagnostics)');
         if (job.capabilities?.legacyRawLookup?.status === 'unavailable') {
           const diagnostic = job.indexDiagnostics?.legacyRawLookup;
           console.warn(`LEGACY_RAW_LOOKUP_CAPACITY_EXCEEDED: legacy file/line lookup is unavailable for this index (${diagnostic?.limitName || 'capacity'}).`);
         }
-        if (!count) console.log(warnings ? 'No readable matching sessions; inspect source diagnostics in the browser.' : 'No matching sessions found; check the selected source and target repository.');
+        if (!count) {
+          console.log(job.sourceAccess?.complete === false
+            ? 'No session could be verified because some source files could not be read. Resolve the diagnostics below, then reindex.'
+            : warnings ? 'No readable matching sessions; inspect source diagnostics in the browser.'
+              : 'No matching sessions found; check the selected source and target repository.');
+        }
+        if (job.unavailableSessions) {
+          console.warn('PARTIAL_REFRESH: ' + job.unavailableSessions.totalCount + ' previously indexed sessions could not be read and are not in this index.');
+          warnUnavailableSessions(job.unavailableSessions);
+        }
         for (const diagnostic of job.sourceDiagnostics?.samples || []) {
           if (diagnostic.code === QODER_TITLE_SNAPSHOT_CLEANUP_FAILED) continue;
           console.warn(diagnostic.code + ': ' + diagnostic.path + ': ' + diagnostic.message);
         }
       } else {
         console.error('Repo: indexing ' + job.status + ' for ' + job.repoRoot + ': ' + (job.errorCode ? job.errorCode + ': ' : '') + job.error);
+        warnUnavailableSessions(job.unavailableSessions);
       }
     },
   });

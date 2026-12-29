@@ -7,10 +7,14 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { isPathInsideOrSame } = require('./shared/fs-path');
+const { accessFailureReason } = require('./source-access');
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 function failure(code, message) { return Object.assign(new Error(message), { code }); }
-function stale() { return failure('INDEXED_SOURCE_STALE', 'The indexed pi transcript changed; reindex this project.'); }
+function stale(cause) {
+  return Object.assign(failure('INDEXED_SOURCE_STALE', 'The indexed pi transcript changed; reindex this project.'),
+    { statusCode: 409 }, cause && { cause });
+}
 function abort(signal) { signal?.throwIfAborted(); }
 function identity(stat) { return { device: String(stat.dev), inode: String(stat.ino) }; }
 
@@ -56,7 +60,7 @@ async function readPiSnapshot(filePath, { sessionsRoot, acceptedSnapshot, signal
     return { lines, acceptedBytes: committedBytes, digest, torn, fileIdentity: identity(before) };
   } catch (error) {
     abort(signal);
-    if (acceptedSnapshot && ['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM'].includes(error.code)) throw stale();
+    if (acceptedSnapshot && accessFailureReason(error) === 'missing') throw stale(error);
     throw error;
   } finally { await handle?.close(); }
 }
@@ -97,13 +101,14 @@ function parsePiDocument(snapshot) {
   return { ...snapshot, rows, header, entries, byId, loose, leaves, invalidTree, resumedLeafId };
 }
 
-async function collectPiFiles(root, signal, onDiagnostic) {
+async function collectPiFiles(root, signal, onDiagnostic, onAccessFailure) {
   const files = [];
   async function walk(dir) {
     abort(signal);
     let entries;
     try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch (error) {
-      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO'].includes(error.code)) throw error;
+      if (!accessFailureReason(error)) throw error;
+      onAccessFailure?.(error, dir, { directory: true });
       onDiagnostic?.({ code: dir === root ? (error.code === 'ENOENT' ? 'SOURCE_ROOT_NOT_FOUND'
         : error.code === 'ENOTDIR' ? 'SOURCE_ROOT_NOT_DIRECTORY' : 'SOURCE_ROOT_UNREADABLE')
         : 'SOURCE_ARTIFACT_UNREADABLE', path: dir, message: error.message });

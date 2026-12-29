@@ -142,7 +142,7 @@ function createHistorySourceLocator({ index, scope, materialize, makeEvidenceRef
       let session;
       try { session = await materialize(record.session); }
       catch (error) {
-        if (/STALE|SNAPSHOT|ENOENT/u.test(error?.code || '')) {
+        if (!error?.privateCopy && /STALE|SNAPSHOT|^ENOENT$/u.test(error?.code || '')) {
           fail('STALE_REFERENCE', 'Indexed source changed or became unavailable');
         }
         throw error;

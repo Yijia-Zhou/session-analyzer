@@ -8,6 +8,7 @@ const logical = require('./pi-logical');
 const { nativeStatistics } = require('./pi-native-statistics');
 const { redactEmbeddedDataUrls } = require('./shared/logical-detail-sanitizer');
 const { projectSelection, nativeScopePath } = require('./project-path-context');
+const { indexedReadError } = require('./source-access');
 
 const PREFIX = 'pi-entry-v1.';
 const MAX_REFERENCE = 8192;
@@ -52,10 +53,7 @@ async function documentFor(index, session, signal) {
   const { snapshotForSession } = require('./pi');
   let snapshot;
   try { snapshot = await snapshotForSession(index, session, signal); }
-  catch (error) {
-    if (error.code === 'INDEXED_SOURCE_STALE') error.statusCode = 409;
-    throw error;
-  }
+  catch (error) { throw indexedReadError(error); }
   const document = storage.parsePiDocument(snapshot);
   if (document.invalidTree || document.header.id !== session.sourceSessionId) return null;
   return document;

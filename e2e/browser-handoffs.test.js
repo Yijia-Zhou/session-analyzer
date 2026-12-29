@@ -667,7 +667,7 @@ test('Wave 1A M2 browser keeps the newer same-context suggestion pending without
     beforeGoto: installWave1aM2BrowserSeam,
   });
   const statePayload = await (await fetch(`${baseUrl}/api/state`)).json();
-  const indexRevision = (statePayload.currentState || statePayload).indexRevision;
+  const { indexRevision, snapshotId } = statePayload.currentState || statePayload;
   const initialRequestId = await page.evaluate(() => window.__wave1aM2.evidence.outcomes.at(-1).suggestionRequestId);
   const oldRelease = deferred();
   const newerRelease = deferred();
@@ -693,6 +693,7 @@ test('Wave 1A M2 browser keeps the newer same-context suggestion pending without
     try {
       await route.fulfill({
         status: 200,
+        headers: { 'X-Index-Revision': String(indexRevision), 'X-Snapshot-Id': snapshotId },
         contentType: 'application/json',
         body: JSON.stringify({
           indexRevision,
@@ -771,7 +772,7 @@ test('Wave 1A M2 browser keeps a newer committed same-context suggestion authori
     beforeGoto: installWave1aM2BrowserSeam,
   });
   const statePayload = await (await fetch(`${baseUrl}/api/state`)).json();
-  const indexRevision = (statePayload.currentState || statePayload).indexRevision;
+  const { indexRevision, snapshotId } = statePayload.currentState || statePayload;
   const initialRequestId = await page.evaluate(() => window.__wave1aM2.evidence.outcomes.at(-1).suggestionRequestId);
   const oldRelease = deferred();
   const oldStarted = deferred();
@@ -792,6 +793,7 @@ test('Wave 1A M2 browser keeps a newer committed same-context suggestion authori
     try {
       await route.fulfill({
         status: 200,
+        headers: { 'X-Index-Revision': String(indexRevision), 'X-Snapshot-Id': snapshotId },
         contentType: 'application/json',
         body: JSON.stringify({
           indexRevision,
@@ -1328,10 +1330,15 @@ test('Wave 1A M3 browser distinguishes retained query replacement from full loca
   await assertLatestParity();
 
   beforeSnapshots = await page.evaluate(() => window.__wave1aM3.evidence.snapshots.length);
+  const localeTimeline = page.waitForResponse(response => {
+    const requestUrl = new URL(response.url());
+    return requestUrl.pathname.endsWith('/timeline') && requestUrl.searchParams.get('locale') === 'zh-CN';
+  });
   await switchHiddenLocale(page, 'zh-CN');
+  await localeTimeline;
   await page.waitForFunction((count) => (
     document.documentElement.lang === 'zh-CN'
-      && window.__wave1aM3.evidence.snapshots.length > count
+      && window.__wave1aM3.evidence.snapshots.slice(count).some(snapshot => snapshot.arrayLength === 0)
       && window.__wave1aM3.evidence.snapshots.at(-1)?.arrayLength > 0
       && window.__wave1aM3.evidence.snapshots.at(-1)?.pendingReplacement === false
   ), beforeSnapshots);

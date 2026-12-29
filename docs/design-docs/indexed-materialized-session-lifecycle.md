@@ -387,11 +387,14 @@ A request captures Index, revision, and lease together before asynchronous work 
 | Owner retires / Owner retire | Reject all waiters, remove queued jobs, abort active/search work, mark owner terminal / 拒绝全部 waiter、移除 queued job、中止 active／search、把 owner 标为 terminal | 409 `INDEX_REVISION_RETIRED` for open requests / 对仍开放请求返回 409 `INDEX_REVISION_RETIRED` |
 | Adapter ignores/delays abort / Adapter 忽略／延迟 abort | Keep global slot; post-await retirement check discards value / 保持全局 slot；post-await retirement check 丢弃值 | Diagnostic warning, no cache/response / 诊断 warning，无 cache／response |
 | Source stale / 来源 stale | Remove in-flight job, keep owner usable / 移除 in-flight job，owner 保持可用 | 409 `INDEXED_SOURCE_STALE`; browser offers/requires reindex; retry before reindex may fail again / 409 `INDEXED_SOURCE_STALE`；浏览器提供／要求 reindex；reindex 前重试可能再次失败 |
+| Source busy or denied / 来源被占用或拒绝访问 | Remove in-flight job, keep owner usable / 移除 in-flight job，owner 保持可用 | 503 or 403 `INDEXED_SOURCE_UNAVAILABLE` with `reason`; browser offers a read retry, not a reindex / 503 或 403 `INDEXED_SOURCE_UNAVAILABLE`，附带 `reason`；浏览器提供重试读取，不建议 reindex |
 | Parse/I/O failure / Parse／I/O 失败 | Remove job; do not cache / 移除 job；不 cache | Existing safe 5xx envelope; later request may retry / 既有安全 5xx envelope；后续可重试 |
 | Contract failure / 契约失败 | Remove job; emit diagnostic; do not cache / 移除 job；发诊断；不 cache | 500 `MATERIALIZATION_CONTRACT_VIOLATION` / 500 `MATERIALIZATION_CONTRACT_VIOLATION` |
 | Successful adapter result / Adapter 成功结果 | Validate, post-await owner/revision/live-waiter check, cache exactly once / validate、post-await owner／revision／活 waiter 检查、只 cache 一次 | Every live waiter gets same identity / 每个活 waiter 获得相同 identity |
 | Successful replacement / 成功替换 | One synchronous non-yielding transition retires old owner and installs new triple / 一次同步不 yield transition retire 旧 owner并安装新 triple | No intermediate state; old cache unreachable; old async work rejected / 无中间状态；旧 cache 不可达；旧异步工作被拒绝 |
 | Failed/cancelled replacement / 失败／取消替换 | No state transition / 无状态 transition | Old Index/owner/cache remains usable / 旧 Index／owner／cache 继续可用 |
+
+A refresh explains every Session that the candidate lacks before this transition. Access failures can leave a Session out of the new revision with a persistent warning, or reject the candidate as a failed replacement. See [refresh reconciliation](transcript-source-adapters.md#unreadable-jsonl-files-and-refresh-reconciliation--无法读取的-jsonl-文件与刷新核对). / 刷新在此转换之前先说明候选索引缺少的每个会话。访问失败可能使会话缺席新修订并保留警告，也可能使候选索引作为失败替换被拒绝。详见[刷新核对](transcript-source-adapters.md#unreadable-jsonl-files-and-refresh-reconciliation--无法读取的-jsonl-文件与刷新核对)。
 
 ## Freshness and failure semantics / Freshness 与失败语义
 
@@ -412,10 +415,31 @@ For Claude, immutable request-time dependency sets are interned at Index scope a
 | Caller cancellation / Caller 取消 | This waiter removed; underlying work continues only for live waiters / 移除该 waiter；只有存在活 waiter 时底层工作继续 | Socket-aborted requests emit no response; no partial response / Socket-aborted request 不发送 response；无部分 response |
 | Lease/owner retirement or source switch / Lease／owner retire 或来源切换 | From M3 abort in-flight/search through the lease; from M6 also remove queued work and release cache with the old owner / M3 起通过 lease 中止 in-flight／search；M6 起还会移除 queued work并随旧 owner 释放 cache | HTTP 409 `INDEX_REVISION_RETIRED`; browser reloads state / HTTP 409 `INDEX_REVISION_RETIRED`；浏览器重载状态 |
 | Source stale / 来源 stale | Do not cache / 不 cache | `INDEXED_SOURCE_STALE`; request asks for/requires reindex / `INDEXED_SOURCE_STALE`；请求要求／需要 reindex |
+| Source busy or denied / 来源被占用或拒绝访问 | Do not cache; the next read verifies the evidence again / 不 cache；下次读取重新核验证据 | `INDEXED_SOURCE_UNAVAILABLE`; see below / `INDEXED_SOURCE_UNAVAILABLE`；见下文 |
 | Parse or I/O error / Parse 或 I/O error | Do not cache; later request may retry / 不 cache；后续请求可重试 | Existing safe 5xx source-neutral envelope / 既有安全 5xx 来源中立 envelope |
 | Canonical/adapter validation error / Canonical／adapter validation error | Do not cache; diagnostic retained / 不 cache；保留诊断 | HTTP 500 `MATERIALIZATION_CONTRACT_VIOLATION` / HTTP 500 `MATERIALIZATION_CONTRACT_VIOLATION` |
 | Successful concurrent materialization / 成功并发物化 | Commit exactly one validated object to current owner / 只向当前 owner 提交一个已校验 object | All live waiters receive the same object identity / 所有活 waiter 获得相同 object identity |
 | Failed/cancelled reindex / 失败／取消的 reindex | Old owner/cache unchanged / 旧 owner／cache 不变 | Current project remains usable / 当前项目继续可用 |
+
+### Request-time source failures / 读取请求中的来源失败
+
+Every request-time read of indexed evidence passes through `readIndexedEvidence` in [`source-adapters.js`](../../src/source-adapters.js), so all sources report a failure in the same way. Index builds call the adapters directly and keep their diagnostics. / 读取已索引证据的每个请求都经过 [`source-adapters.js`](../../src/source-adapters.js) 的 `readIndexedEvidence`，因此所有来源以相同方式报告失败。建立索引时直接调用适配器，沿用原有诊断。
+
+| Cause / 原因 | Web viewer / Web 查看器 | History / 历史检索 | Recovery / 恢复方式 |
+| --- | --- | --- | --- |
+| Evidence changed, was replaced, or disappeared (`ENOENT`, `ENOTDIR`, `EISDIR`, `ELOOP`) / 证据已改变、被替换或消失 | 409 `INDEXED_SOURCE_STALE` | 400 `STALE_REFERENCE` | Reindex; for History, restart and search again / 重新索引；History 需重启并重新搜索 |
+| Source in use (`EBUSY`) / 来源被占用 | 503 `INDEXED_SOURCE_UNAVAILABLE`, `reason: busy`, `Retry-After: 1` | Same / 相同 | Retry the read / 重试读取 |
+| Access denied (`EACCES`, `EPERM`) / 拒绝访问 | 403 `INDEXED_SOURCE_UNAVAILABLE`, `reason: permission_denied` | Same / 相同 | Restore permission, then retry the read / 恢复权限后重试读取 |
+| Existing `DEEPSEEK_*` and `OPENCODE_*` codes / 既有的 `DEEPSEEK_*` 与 `OPENCODE_*` 错误码 | Unchanged / 不变 | Same code and status / 错误码与状态码相同 | As before / 与原来相同 |
+| Any other failure / 其他失败 | 500 without a code / 500，无错误码 | 500 `INTERNAL_ERROR` | Retry / 重试 |
+
+An unavailable source may still hold the same evidence. A successful retry therefore uses the installed index, and verifies identity and digest before it returns anything. A busy compressed file is unavailable, while content that breaks a storage rule after indexing is stale. Containment, symlink and ownership checks and each source's append policy are unchanged. An OpenCode read uses the private snapshot, so a moved or locked database does not affect it. / 无法读取的来源可能仍保存着相同的证据，因此重试成功时沿用已安装的索引，并在返回内容前核验身份与摘要。压缩文件被占用属于无法读取；索引后内容违反存储规则则属于 stale。路径包含、符号链接与归属检查，以及各来源的追加策略均不变。OpenCode 从私有快照读取，数据库被移动或锁定都不影响阅读。
+
+An uncompressed Codex transcript can depend on a compressed ancestor. If the reader loses its private decoded copy, History reports `INTERNAL_ERROR` for both event references and source locators. The missing copy alone cannot establish that the original evidence changed. / 未压缩的 Codex 转录可能依赖压缩的祖先转录。读取器丢失私有解压副本时，通过事件引用或来源定位器读取，History 都会报告 `INTERNAL_ERROR`。仅凭副本丢失无法判定原始证据已改变。
+
+Both interfaces return a code and message only when they are on an allowlist. System messages, paths and record content stay on the server. / 两种接口只返回允许列表中的错误码和消息；系统消息、路径和记录内容不会离开服务器。
+
+A reindex started from a stale notice sends the `indexRevision` and `snapshotId` of the page. If the server has since installed another source, project or index, `POST /api/project` returns 409 `INDEX_REVISION_RETIRED` and starts no job. While another project is still being indexed, it returns 409 `PROJECT_JOB_ACTIVE` instead of cancelling that job. A client that omits both fields keeps the previous behavior. / 从 stale 提示发起重新索引时，页面会附带自己的 `indexRevision` 与 `snapshotId`。若服务器之后已安装其他来源、项目或索引，`POST /api/project` 返回 409 `INDEX_REVISION_RETIRED`，不启动任务。若另一个项目仍在索引，则返回 409 `PROJECT_JOB_ACTIVE`，不会取消该任务。不发送这两个字段的客户端行为不变。
 
 ## Source migration sketches / 来源迁移草图
 
@@ -458,6 +482,20 @@ The final 2026-08-16 aggregate-only Codex profile completed under the default 2,
 ## Compatibility and route ownership / 兼容性与 route ownership
 
 The external Session-list DTO, project-search DTO, timeline DTO, event DTO, analysis body, detail envelope, Raw body, and image-preview URL remain compatible unless a later milestone records a specific product-contract change. `indexRevision` may be added to state/project-search navigation as an additive field. Existing source selection, project replacement, search/filter semantics, timeline ordering/folding, fork/derived semantics, Raw Reference completeness, Detail Purpose/Responsibility, and localization remain mandatory. / 外部 Session 列表 DTO、项目搜索 DTO、时间线 DTO、event DTO、analysis body、detail envelope、Raw body 与图片预览 URL 保持兼容，除非后续 milestone 明确记录产品契约变化。`indexRevision` 可作为 additive 字段加入 state／项目搜索导航。既有来源选择、项目替换、搜索／filter 语义、时间线排序／折叠、fork／derived 语义、Raw Reference 完整性、详情用途／职责与本地化仍为强制要求。
+
+### Live reads of an installed Index / 已安装 Index 的在线读取
+
+Each installed lease owns a fresh random UUID, `snapshotId`. This includes the first installation in each process, every successful refresh and reinstalling the same Index object. Failure or cancellation that retains the old lease also retains its ID. State and a pending job's `currentState` describe the installed lease. The ID is independent of source paths, timestamps, process, port and job. / 每次安装租约都会生成新的随机 UUID `snapshotId`，包括每个进程首次安装、每次成功刷新及重新安装同一 Index 对象。失败或取消后保留原租约时也保留原 ID。状态和任务进行中的 `currentState` 描述当前已安装的租约。ID 独立于来源路径、时间戳、进程、端口和任务。
+
+The live reader captures the displayed `indexRevision` and `snapshotId` for lists, suggestions, Timeline, file activity, pi navigation, turn lineage, Event, Detail, Analysis, both Raw routes, previews and fixed History resolution. The server checks both against one lease before lookup, cache access or materialization. It checks the lease and cancellation again before publishing success or failure. Successful responses echo `X-Index-Revision` and `X-Snapshot-Id`, preserving bare JSON and binary bodies. / 在线查看器为列表、建议、时间线、文件活动、pi 导航、轮次谱系、事件、详情、分析、两种 Raw、预览和固定范围 History 解析捕获当前显示的 `indexRevision` 与 `snapshotId`。服务器在查找、访问缓存或物化前依据同一租约验证两者，在发送成功或失败结果前再次检查租约和取消状态。成功响应通过 `X-Index-Revision` 与 `X-Snapshot-Id` 回传身份，保留原有 JSON 和二进制数据结构。
+
+A revision is a positive safe integer, still mandatory on pi navigation and turn lineage. A numeric revision alone protects only one server lifetime. Existing optional routes still allow a latest read by omission. Each parameter can appear at most once. Empty, malformed, duplicate or missing required inputs return a typed 400. Any valid mismatch returns 409 `INDEX_REVISION_RETIRED`, even if the other field matches. / 修订号是正安全整数，pi 导航和轮次谱系仍要求提供。单独使用数字修订号仅在同一服务进程内有效。原先允许省略参数的路由仍可直接读取最新索引。每个参数最多出现一次。空值、格式错误、重复或缺少必填值返回带错误码的 400。任何格式有效但不匹配的值都会返回 409 `INDEX_REVISION_RETIRED`，即使另一字段匹配。
+
+Retries and delayed work keep the originating identity. Native images cannot verify headers. After validating a canonical preview path, the live renderer requests `image-previews/live/<id>` with both parameters. This path requires `snapshotId` and is unavailable on older servers. Stored URLs, durable citations, preferences and static assets omit both transient parameters. / 重试和延迟操作保留原身份。原生图片无法核对响应头。在线渲染器先验证规范预览路径，再携带两个参数请求 `image-previews/live/<id>`。此路径要求提供 `snapshotId`，旧服务器不支持此路径。存储的 URL、持久引用、偏好与静态资产均不含这两个临时参数。
+
+On retirement the UI cancels readers, clears results and navigation caches, and shares a state check. Search results and cursors are scoped to the captured snapshot. Automatic recovery requires the same project, source, roots and path policy. For Qoder the selected desktop title database must also match. Fixed History viewers stay read-only and require an explicit reload. Static exports retain their immutable data version. / 租约退役时界面取消读取，清空结果与导航缓存，共享一次状态检查。搜索结果与游标限定在捕获的快照。只有项目、来源、根目录及路径策略一致时才自动恢复。使用 Qoder 时，所选桌面标题数据库也必须一致。固定范围 History 查看器保持只读，需要手动重新加载。静态导出沿用不可变的数据版本。
+
+If the browser cannot verify the live identity at startup or after a refresh, it stops polling, clears the view, disables reading controls and prompts for reload or upgrade. Every image preview in the Detail, including any nested Code Mode request or result, inherits the same identity. / 启动或刷新后无法核验在线身份时，浏览器停止轮询、清空视图、禁用阅读控件，并提示重新加载或升级。详情中的所有图片预览都继承同一身份，包括嵌套在 Code Mode 请求或结果中的预览。
 
 Resident routes are `/api/state`, project-wide `/api/sessions`, and project-wide file suggestions/catalogs. Materializing routes are Session timeline, direct event, Session-scoped suggestions/catalogs, analysis, structured detail, indexed Raw, image preview, and legacy Raw after adapter-owned Session resolution. The browser may reuse its existing timeline loading affordance; no new global loading state is required unless browser tests show an inaccessible cold-materialization interval. / 常驻 route 包括 `/api/state`、项目级 `/api/sessions` 与项目级文件建议／目录。需要物化的 route 包括 Session 时间线、直接 event、Session 级建议／目录、analysis、结构详情、indexed Raw、图片预览，以及 adapter 拥有 Session 解析后的 legacy Raw。浏览器可以复用现有时间线加载 affordance；除非浏览器测试证明冷物化期间不可访问，否则无需新增全局 loading state。
 

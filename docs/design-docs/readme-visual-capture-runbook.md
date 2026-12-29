@@ -299,9 +299,14 @@ output/showcase/
     └── test/browser/search-navigation.test.js
 ~~~
 
-For a local capture server, use the generated paths explicitly and keep the
-server on loopback. The port is an example; choose an unused local port if the
-default is occupied:
+Follow the [source startup guide](../development.md#source-startup) and confirm
+that `npm.cmd run build` succeeds. Open a separate console at the repository
+root and run the capture server in the foreground. Use the generated paths
+below and bind only to loopback. If 17892 is in use, choose another free port.
+
+按[源码启动指南](../development.md#source-startup)确认 `npm.cmd run build`
+成功后，在仓库根目录另开一个控制台，在前台运行采集服务。使用下方生成的
+路径，仅监听本机回环地址。若 17892 已占用，请另选空闲端口。
 
 ~~~powershell
 $repo = (Resolve-Path 'output/showcase/workspace/acme/task-board').Path
@@ -309,9 +314,11 @@ $codexHome = (Resolve-Path 'output/showcase/codex-home').Path
 node server.js --source codex --repo $repo --codex-home $codexHome --port 17892
 ~~~
 
-The repository’s AGENTS.md contains the approved hidden Start-Process variant
-for a persistent local server. Do not bind a showcase server to a
-network-facing host. Before opening the capture page, confirm:
+Use the URL printed by the server. To stop it, press Ctrl+C in its console.
+Before opening the capture page, check the following items.
+
+使用服务打印的 URL。停止服务时，在该服务的控制台按 Ctrl+C。
+打开采集页面前，请核对以下各项。
 
 1. Transcript Source is Codex.
 2. The project is acme/task-board.

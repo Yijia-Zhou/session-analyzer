@@ -260,6 +260,18 @@ test('message identity and physical counts agree across index, materialization, 
   assert.match(JSON.stringify(detail), /SECOND_USER_BLOCK/);
 });
 
+test('WorkBuddy Raw search preserves ordinary argument syntax, malformed text and unrelated strings', async t => {
+  const ordinary = '{ "blob" : "ordinary note", "empty" : { "uri": "", "blob": "plain prose" } }';
+  const malformed = '{"uri":"file:///note","blob":"unfinished prose"';
+  const quoted = '{"uri":"file:///note","blob":"quoted example"}';
+  const rows = [user(), call('inspect', {}, { arguments: ordinary }),
+    record('function_call', 'd', 'c', { name: 'inspect', callId: 'call2', arguments: malformed }),
+    record('extension', 'e', 'd', { arguments: quoted })];
+  const { session } = await materialized(t, await fixture(t, rows));
+  assert.deepEqual(session.rawEvents.slice(1).map(raw => JSON.parse(raw.searchText).arguments),
+    [ordinary, malformed, quoted]);
+});
+
 test('malformed tool arguments cannot acquire command or file semantics; request mismatch and fork markers prohibit pairing', async (t) => {
   const f = await fixture(t, [user(), call('Bash', {}, { arguments: '{bad json', providerData: { conversationRequestId: 'req1' } }), result('Bash', { providerData: { conversationRequestId: 'req2' } }),
     call('Read', { file_path: '/do/not/load' }, { id: 'c2', callId: 'call2' }), record('resend-fork-notice', 'fork', 'u'), result('Read', { id: 'r2', parentId: 'c2', callId: 'call2' })]);
@@ -293,7 +305,7 @@ test('aborted indexing disposes spilled query storage before propagating cancell
   const syncFs = require('node:fs'); const originalMkdtemp = syncFs.mkdtempSync; const created = [];
   t.mock.method(syncFs, 'mkdtempSync', function(prefix, ...args) { const directory = originalMkdtemp.call(this, prefix, ...args); if (String(prefix).includes('session-analyzer-query-')) created.push(directory); return directory; });
   const controller = new AbortController(); let parsed = 0;
-  await assert.rejects(buildWorkbuddyIndex({ ...f, signal: controller.signal, onProgress() { if (++parsed === 2) controller.abort(); } }), { name: 'AbortError' });
+  await assert.rejects(buildWorkbuddyIndex({ ...f, signal: controller.signal, onProgress({ phase }) { if (phase === 'parsing' && ++parsed === 2) controller.abort(); } }), { name: 'AbortError' });
   assert.ok(created.length > 0, 'large native evidence must exercise actual disk spill');
   for (const directory of created) await assert.rejects(fs.stat(directory), { code: 'ENOENT' });
 });

@@ -3,14 +3,14 @@
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { createEmptyMaterializedPresentationIndexes, INDEXED_SESSION_COUNT_FIELDS } = require('./canonical-contract');
 const { sanitizeLogicalDetailValue, redactEmbeddedDataUrls } = require('./shared/logical-detail-sanitizer');
-const { projectSearchJson } = require('./search-json');
+const { createResourceSearch, projectEncodedResourceField } = require('./search-json');
 const { fsPathApi, sameRecordedPath } = require('./shared/fs-path');
 const string = (value) => typeof value === 'string' ? value : '';
 const object = (value) => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const safe = (value) => sanitizeLogicalDetailValue(value, { maxDepth: 24, maxNodes: 2000, maxArrayItems: 128, maxObjectEntries: 128 });
-const searchPolicy = { opaqueTypes: new Set(['image', 'input_image', 'output_image', 'input_file', 'audio']),
-  excludedKeys: new Set(['signature', 'thinkingSignature', 'encrypted_content', 'base64', '_meta', '__codebuddyLocal']), redactString: redactEmbeddedDataUrls };
-const search = (value) => projectSearchJson(value, searchPolicy);
+const search = createResourceSearch({ opaqueTypes: new Set(['image', 'input_image', 'output_image', 'input_file', 'audio']),
+  excludedKeys: new Set(['signature', 'thinkingSignature', 'encrypted_content', 'base64', '_meta', '__codebuddyLocal']),
+  redactString: redactEmbeddedDataUrls });
 const preview = (value) => redactEmbeddedDataUrls(string(value)).trim().slice(0, 240);
 const identityPart = (value) => string(value).replace(/[^a-zA-Z0-9_-]/g, (c) => `%${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 const sessionIdentity = (sourceFile) => `workbuddy:${identityPart(sourceFile)}`;
@@ -314,7 +314,8 @@ function makeSession(document, sourceFile, desktopOrigin) {
     if (messageClasses[index].startsTurn) turnId = record.id;
     if (record.type === 'resend-fork-notice') turnId = '';
     const source = { file: sourceFile, line: row.line }; const sourceLocator = { type: 'jsonl_line', ...source };
-    const text = row.parseError ? 'Malformed JSON record (content available in Raw)' : search(record);
+    const searchable = record.type === 'function_call' ? projectEncodedResourceField(record, 'arguments') : record;
+    const text = row.parseError ? 'Malformed JSON record (content available in Raw)' : search(searchable);
     const messageText = textOf(record.content);
     return { rawId: `${session.id}:raw:${row.line}`, sessionId: session.id, sourceKind: 'workbuddy', sourceSessionId: document.id,
       source, sourceLocator, line: row.line, rawIndex: row.line, timestamp: iso(record.timestamp), recordType: row.parseError ? 'malformed' : string(record.type) || 'unknown',
@@ -488,7 +489,7 @@ function makeSession(document, sourceFile, desktopOrigin) {
         toolName: row.name, status, severity: status === 'failed' ? 'error' : 'normal', touchedFiles: native.paths,
         preview: native.command || (row.name === 'DeferExecuteTool' && string(args?.toolName) ? `DeferExecuteTool: ${args.toolName}` : '') || `${row.name}${native.paths.length ? ` ${native.paths[0]}` : ''}`,
         outputStats: { ...(Number.isInteger(exitCode) ? { exitCode } : {}) },
-        searchText: [row.name, search(row.arguments), search(result?.output), search(receipt),
+        searchText: [row.name, search(row.arguments, { encodedJson: true }), search(result?.output), search(receipt),
           terminalStatus && redactEmbeddedDataUrls(terminal.summary)].filter(Boolean).join('\n'), rawRefs: refs,
         workbuddy: { callId: row.callId, arguments: safe(args ?? row.arguments), argumentsValid: Boolean(args), command: safe(native.command),
           activity: native.activity, requestedToolName: row.name === 'DeferExecuteTool' ? string(args?.toolName) : '', output: safe(output), pairing: result ? 'exact_call_name_request_or_ancestry' : 'missing_or_ambiguous_result',

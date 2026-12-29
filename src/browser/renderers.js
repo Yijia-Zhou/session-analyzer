@@ -482,8 +482,34 @@
       && path.split('/').every((segment) => /^[a-z0-9_-][a-z0-9_.-]*$/i.test(segment));
   }
 
+  // Keep the canonical model URL intact for exports and citations. Only
+  // trusted request parameters from the owning Detail can follow that path.
+  const imagePins = new WeakMap();
+
+  function bindImagePreviews(detail, parameters) {
+    function bindSections(sections) {
+      for (const section of sections || []) {
+        if (section.type === 'image_preview') {
+          for (const image of section.images || []) imagePins.set(image, parameters);
+        } else if (section.type === 'code_mode_tool_projection') {
+          bindSections(section.requestSections);
+          bindSections(section.resultSections);
+        }
+      }
+    }
+    bindSections(detail.timelineSections);
+    bindSections(detail.inspectorSections);
+  }
+
+  function imageRequestUrl(image) {
+    const pin = imagePins.get(image);
+    if (!pin || globalThis.sessionAnalyzerStaticImagePrefix) return image.src;
+    const path = image.src.replace(/\/image-previews\/([^/]+)$/, '/image-previews/live/$1');
+    return `${path}?${new URLSearchParams(pin)}`;
+  }
+
   function renderImagePreview(section) {
-    const images = (section.images || []).filter((image) => isSafeImagePreviewUrl(image.src)).map((image) => `<figure><img src="${escapeHtml(image.src)}" alt="${escapeHtml(image.alt || tr('imageAlt'))}" loading="lazy" decoding="async"><p class="imagePreviewError">${escapeHtml(tr('imageError'))}</p>${image.detail ? `<figcaption>${escapeHtml(image.detail)}</figcaption>` : ''}</figure>`).join('');
+    const images = (section.images || []).filter((image) => isSafeImagePreviewUrl(image.src)).map((image) => `<figure><img src="${escapeHtml(imageRequestUrl(image))}" alt="${escapeHtml(image.alt || tr('imageAlt'))}" loading="lazy" decoding="async"><div class="imagePreviewError">${escapeHtml(tr('imageError'))}</div>${image.detail ? `<figcaption>${escapeHtml(image.detail)}</figcaption>` : ''}</figure>`).join('');
     const notice = section.notice || (!images ? tr('imageUnavailable') : '');
     const noticeHtml = notice ? `<div class="notice info"><p>${escapeHtml(notice)}</p></div>` : '';
     return `<section class="eventSection"><div class="imagePreviewBlock">${renderSectionTitle(section)}${images ? `<div class="imagePreviewGrid">${images}</div>` : ''}${noticeHtml}</div></section>`;
@@ -704,6 +730,7 @@
 
   return {
     escapeHtml,
+    bindImagePreviews,
     renderAttemptSummary,
     orderDetailSections: detailPurpose.orderDetailSections,
     renderInspectorSections,
