@@ -145,10 +145,19 @@ async function acquireSnapshot(descriptor, options) {
   }
 }
 
+// Keep local storage failures separate from reads of the compressed source.
+// Native I/O errors can omit the path (for example, a write to a full disk).
+function privateCopyError(error) {
+  if (error?.name === 'AbortError' || !/^E[A-Z0-9]+$/.test(error?.code)) return error;
+  return Object.assign(new Error('Could not use the local decoded Codex copy. Check the temporary directory and retry.',
+    { cause: error }), { code: 'CODEX_DECODED_COPY_UNAVAILABLE', privateCopy: true });
+}
+
 async function buildSnapshot(descriptor, options, { key, digest }) {
   const { signal, decode } = options;
   const file = descriptor.physicalPath;
-  const directory = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-analyzer-codex-decoded-'));
+  const directory = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-analyzer-codex-decoded-'))
+    .catch((error) => { throw privateCopyError(error); });
   privateDirectories.add(directory);
   const target = path.join(directory, 'snapshot.jsonl');
   let bytes = 0;
@@ -183,6 +192,7 @@ async function buildSnapshot(descriptor, options, { key, digest }) {
     await fsp.rm(directory, { recursive: true, force: true, maxRetries: 2, retryDelay: 10 }).catch(() => {});
     // Leave failed removals in the exact-path exit cleanup registry.
     try { await fsp.access(directory); } catch { privateDirectories.delete(directory); }
+    if (error.path === target || error.path === directory || error.syscall === 'write') throw privateCopyError(error);
     throw error;
   }
 }
@@ -191,6 +201,7 @@ function createSnapshotReadStream(descriptor, options) {
   return Readable.from((async function* readSnapshot() {
     const entry = await acquireSnapshot(descriptor, options);
     let input;
+    let failed = false;
     try {
       throwIfAborted(options.signal);
       input = fs.createReadStream(entry.file, { signal: options.signal });
@@ -198,9 +209,13 @@ function createSnapshotReadStream(descriptor, options) {
         throwIfAborted(options.signal);
         yield chunk;
       }
+    } catch (error) {
+      throwIfAborted(options.signal);
+      failed = true;
+      throw privateCopyError(error);
     } finally {
       input?.destroy();
-      await releaseEntry(entry, options.signal?.aborted === true);
+      await releaseEntry(entry, failed || options.signal?.aborted === true);
     }
   })());
 }

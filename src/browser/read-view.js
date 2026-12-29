@@ -5,7 +5,7 @@ const { isSnapshotId, isStaticDataVersion } = require('../shared/query-paginatio
 // Only reads of installed data have an originating view. State discovery,
 // project jobs and durable links must remain usable without a transient pin.
 function isViewRead(pathname) {
-  return /^\/api\/(?:sessions(?:\/|$)|file-suggestions$|pi\/|raw$|history\/resolve$)/.test(pathname);
+  return /^\/api\/(?:sessions(?:\/|$)|unavailable-sessions$|file-suggestions$|pi\/|raw$|history\/resolve$)/.test(pathname);
 }
 
 function viewScope(state) {

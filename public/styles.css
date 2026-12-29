@@ -2207,6 +2207,12 @@ body[data-project-mode='selecting'] .searchAssist {
   margin: 0.4rem 0;
 }
 
+.projectRefreshStatus ul {
+  margin: 0.3rem 0;
+  overflow-wrap: anywhere;
+  padding-left: 1.1rem;
+}
+
 .projectRefreshStatus.success {
   color: var(--accent);
 }

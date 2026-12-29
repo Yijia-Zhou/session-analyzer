@@ -36,7 +36,7 @@ const comparePosition = (left, right) => left[0] - right[0] || left[1] - right[1
 function fail(code, message) { throw Object.assign(new Error(message), { code }); }
 // Raw and Detail can reopen an accepted source after successful materialization.
 function rethrowEvidenceError(error) {
-  if (['INDEXED_SOURCE_STALE', 'OPENCODE_INVALID_SNAPSHOT', 'ESTALE', 'ENOENT'].includes(error?.code)) {
+  if (['INDEXED_SOURCE_STALE', 'OPENCODE_INVALID_SNAPSHOT', 'ESTALE', 'ENOENT'].includes(error?.code) && !error.privateCopy) {
     fail('STALE_REFERENCE', 'Source changed or became unavailable; restart service and search again');
   }
   throw error;

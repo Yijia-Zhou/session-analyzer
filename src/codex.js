@@ -47,6 +47,7 @@ const { resolvedSubAgentStartup, additionalToolsSummary } = require('./codex-tur
 const rolloutHistory = require('./codex-rollout-history');
 const { EXTERNALIZED_IMAGE_MARKER } = require('./codex-attachments');
 const { readCurrentRolloutPaths } = require('./codex-current-rollout');
+const { createAccessFailureReporter, retryWithoutUnreadableFiles } = require('./source-access');
 const { historyFacts, validHistoryFacts, validHistoryTarget, resolveHistoryReference, historyOwner } = require('./codex-persisted-history');
 const codexMessageEvidence = {
   ...require('./codex-turn-items'),
@@ -2245,7 +2246,8 @@ async function discoverProjects({ codexHome, signal, onDiagnostic, verifyCwdCove
   const context = createProjectPathContext({ ...options, sourceKind: CODEX_SOURCE_KIND, sourceHome: codexHome });
   const resolvedCodex = path.resolve(codexHome);
   const sessionsRoot = path.join(resolvedCodex, 'sessions');
-  const files = await collectJsonlFiles(sessionsRoot, { signal, onDiagnostic, verifyCwdCoverage });
+  const onAccessFailure = rolloutAccessReporter(sessionsRoot, options.onAccessFailure);
+  const files = await collectJsonlFiles(sessionsRoot, { signal, onDiagnostic, verifyCwdCoverage, onAccessFailure });
   const projects = new Map();
 
   for (const filePath of files) {
@@ -2256,6 +2258,7 @@ async function discoverProjects({ codexHome, signal, onDiagnostic, verifyCwdCove
     } catch (error) {
       if (error?.name === 'AbortError') throw error;
       if (!codexRolloutStorage.isStorageFailure(error)) throw error;
+      onAccessFailure(error, filePath);
       onDiagnostic?.({ code: error.code || 'SOURCE_ARTIFACT_UNREADABLE', path: filePath, message: error.message });
       continue;
     }
@@ -2304,14 +2307,16 @@ async function discoverProjects({ codexHome, signal, onDiagnostic, verifyCwdCove
   ));
 }
 
-async function readSessionIndex(codexHome) {
+async function readSessionIndex(codexHome, onDiagnostic) {
   const indexPath = path.join(codexHome, 'session_index.jsonl');
   const map = new Map();
   let text = '';
   try {
     text = await fsp.readFile(indexPath, 'utf8');
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+    if (!codexRolloutStorage.isAccessFailure(error)) throw error;
+    // These titles are optional; transcripts keep their own fallback titles.
+    if (error.code !== 'ENOENT') onDiagnostic({ code: error.code, path: indexPath, message: error.message });
     return map;
   }
   for (const line of text.split(/\r?\n/)) {
@@ -2325,6 +2330,14 @@ async function readSessionIndex(codexHome) {
 function codexSessionIdFromFilePath(filePath) {
   const logicalPath = codexRolloutStorage.logicalRolloutPath(filePath);
   return path.basename(logicalPath).match(UUID_RE)?.[1] || path.basename(logicalPath, '.jsonl');
+}
+
+function rolloutAccessReporter(sessionsRoot, onAccessFailure) {
+  return createAccessFailureReporter(onAccessFailure, {
+    root: sessionsRoot,
+    logicalPath: codexRolloutStorage.logicalRolloutPath,
+    claimedId: (file, directory) => directory ? '' : codexSessionIdFromFilePath(file),
+  });
 }
 
 function makeEmptySession(filePath, relFile, acceptedBytes, sourceUpdatedAt) {
@@ -5842,6 +5855,8 @@ async function parseSessionHistory(plan, sessionsRoot, repoRoot, signal, options
     throwIfAborted(signal);
     const expected = options.historySnapshots?.find((entry) => entry.sourceFile === segment.sourceFile);
     const selectedPrefix = options.frozenPrefixes?.get(plan.segments[position + 1]?.sourceFile);
+    const unreadSegment = (error) => codexRolloutStorage.isAccessFailure(error)
+      ? Object.assign(error, { sourceFile: segment.sourceFile }) : error;
     let descriptor;
     try {
       descriptor = await codexRolloutStorage.resolveRolloutArtifact(sessionsRoot, segment.sourceFile, {
@@ -5851,7 +5866,7 @@ async function parseSessionHistory(plan, sessionsRoot, repoRoot, signal, options
     } catch (error) {
       if (expected && (error?.code === 'ENOENT' || error?.code === 'ENOTDIR')) throw indexedSourceStaleError();
       if (selectedPrefix && (error?.code === 'ENOENT' || error?.code === 'ENOTDIR')) throw sourceSnapshotChangedError();
-      throw error;
+      throw unreadSegment(error);
     }
     if (!codexRolloutStorage.isHistoryRelativePath(sessionsRoot, segment.sourceFile)) throw indexedSourceStaleError();
     const part = await readCodexRolloutPrefix(descriptor.physicalPath, segment.sourceFile, repoRoot, signal, {
@@ -5863,7 +5878,7 @@ async function parseSessionHistory(plan, sessionsRoot, repoRoot, signal, options
       sourceDescriptor: descriptor,
       requireCompleteHistoryRows: true,
       canonicalRawDigests: true,
-    });
+    }).catch((error) => { throw unreadSegment(error); });
     throwIfAborted(signal);
     if (selectedPrefix && (selectedPrefix.digest !== part.sourceFingerprint
         || !codexRolloutIdentityMatches(selectedPrefix.fileIdentity, part._sourceIdentity))) throw sourceSnapshotChangedError();
@@ -6839,8 +6854,16 @@ async function canReuseWholeSourceBackedIndex({
         || !codexRolloutIdentityMatches(before.fileIdentity, transcriptEntry.evidence?.fileIdentity)) {
       return false;
     }
-    const fingerprint = await hashFilePrefix(filePath, acceptedBytes, signal);
-    const after = await codexRolloutStorage.acquireRolloutStat(filePath);
+    let fingerprint;
+    let after;
+    try {
+      fingerprint = await hashFilePrefix(filePath, acceptedBytes, signal);
+      after = await codexRolloutStorage.acquireRolloutStat(filePath);
+    } catch (error) {
+      throwIfAborted(signal);
+      if (!codexRolloutStorage.isAccessFailure(error)) throw error;
+      return false;
+    }
     if (fingerprint.bytesRead !== acceptedBytes
         || fingerprint.fingerprint !== transcriptEntry.digest
         || (after.descriptor.compression === 'none'
@@ -6935,7 +6958,8 @@ async function inspectReplicaHeader(file, sessionsRoot, signal) {
       end_ordinal_exclusive: base.endOrdinalExclusive } };
 }
 
-async function admitArchivedHistoryDependencies(candidateIds, inspections, discoveredFiles, sessionsRoot, signal, onDiagnostic) {
+async function admitArchivedHistoryDependencies(candidateIds, inspections, discoveredFiles, sessionsRoot, signal, onDiagnostic,
+  onAccessFailure, unreadableFiles) {
   const active = new Map();
   for (const file of discoveredFiles) {
     const id = rolloutHistory.parseRolloutArtifactIdentity(file)?.rolloutId;
@@ -6949,7 +6973,12 @@ async function admitArchivedHistoryDependencies(candidateIds, inspections, disco
   if (!roots.length) return { choices, dependencyOnly, inspectedArchiveCount };
   const archived = new Map();
   const archivedRoot = path.resolve(sessionsRoot, '..', 'archived_sessions');
-  for (const file of await collectJsonlFiles(archivedRoot, { signal, onDiagnostic })) {
+  const archivedFiles = await collectJsonlFiles(archivedRoot, { signal, onDiagnostic,
+    // Codex creates this folder only when the first Session is archived.
+    onAccessFailure: (error, dir, details) => {
+      if (error.code !== 'ENOENT' || dir !== archivedRoot) onAccessFailure(error, dir, details);
+    } });
+  for (const file of archivedFiles) {
     const id = rolloutHistory.parseRolloutArtifactIdentity(file)?.rolloutId;
     if (id) archived.set(id, archived.has(id) ? null : file);
   }
@@ -6957,11 +6986,14 @@ async function admitArchivedHistoryDependencies(candidateIds, inspections, disco
   async function readHeader(file) {
     if (!headers.has(file)) {
       try {
+        const unreadable = unreadableFiles?.get(codexPhysicalFileKey(sessionsRoot, file));
+        if (unreadable) throw unreadable;
         headers.set(file, await inspectReplicaHeader(file, sessionsRoot, signal));
         if (headers.get(file) && isPathInsideOrSame(file, archivedRoot)) inspectedArchiveCount++;
       } catch (error) {
         if (!codexRolloutStorage.isStorageFailure(error)) throw error;
         onDiagnostic({ code: error.code, path: file, message: error.message });
+        onAccessFailure(error, file);
         headers.set(file, null);
       }
     }
@@ -7011,9 +7043,11 @@ async function admitArchivedHistoryDependencies(candidateIds, inspections, disco
     }
     const key = [id, end.endByteOffset, end.endOrdinalExclusive].join('/');
     if (!byBoundary.has(key)) {
+      const provePrefix = (file, header, liveDigest) => inspectFrozenPrefix(file, header, end, sessionsRoot, signal, onDiagnostic, liveDigest)
+        .catch((error) => { onAccessFailure(error, file); throw error; });
       try {
-        const liveProof = inspected && await inspectFrozenPrefix(live, inspected, end, sessionsRoot, signal, onDiagnostic);
-        const archiveProof = await inspectFrozenPrefix(copy, archiveHeader, end, sessionsRoot, signal, onDiagnostic, liveProof?.digest);
+        const liveProof = inspected && await provePrefix(live, inspected);
+        const archiveProof = await provePrefix(copy, archiveHeader, liveProof?.digest);
         const choice = liveProof && archiveProof && liveProof.digest !== archiveProof.digest
           ? { error: 'CODEX_HISTORY_BASE_AMBIGUOUS' }
           : liveProof || archiveProof || { error: 'CODEX_HISTORY_BOUNDARY_INVALID' };
@@ -7054,7 +7088,41 @@ async function admitArchivedHistoryDependencies(candidateIds, inspections, disco
   return { choices, dependencyOnly, inspectedArchiveCount };
 }
 
-async function prepareCodexHistoryCandidates(candidates, inspections, discoveredFiles, sessionsRoot, codexHome, signal, onDiagnostic, currentPathsOverride) {
+// An unresolved history may rest on a rollout or pointer that could not be read.
+// Its absence is then no evidence that the Session was removed.
+function reportUnverifiedHistories(files, inspections, unreadPointers, onAccessFailure) {
+  const unreadThreads = new Set();
+  const unreadRollouts = new Set();
+  let incompleteListing = false;
+  for (const { path: file, directory } of onAccessFailure.failures) {
+    const identity = directory ? null : rolloutHistory.parseRolloutArtifactIdentity(file);
+    incompleteListing ||= directory;
+    if (identity) { unreadThreads.add(identity.threadId); unreadRollouts.add(identity.rolloutId); }
+  }
+  if (!unreadPointers.size && !incompleteListing && !unreadRollouts.size) return;
+  const inspectedRollouts = new Map([...inspections.keys()].map((file) => [
+    rolloutHistory.parseRolloutArtifactIdentity(file)?.rolloutId, file]));
+  const reachesUnread = (head) => {
+    const seen = new Set();
+    for (let file = head; file && !seen.has(file);) {
+      seen.add(file);
+      const parent = rolloutHistory.parseHistoryBase(inspections.get(file)?.historyBase).base?.rolloutId;
+      if (!parent) return false;
+      if (unreadRollouts.has(parent)) return true;
+      file = inspectedRollouts.get(parent);
+      if (!file) return incompleteListing;
+    }
+    return false;
+  };
+  for (const file of files) {
+    const threadId = String(inspections.get(file)?.leadingSessionId || codexSessionIdFromFilePath(file)).toLowerCase();
+    const unreadPath = unreadPointers.get(threadId);
+    if (unreadPath || unreadThreads.has(threadId) || reachesUnread(file)) onAccessFailure.unverified(file, { unreadPath });
+  }
+}
+
+async function prepareCodexHistoryCandidates(candidates, inspections, discoveredFiles, sessionsRoot, codexHome, signal, onDiagnostic, currentPathsOverride,
+  onAccessFailure, unreadableFiles) {
   const candidateIds = new Set(candidates.map((file) => inspections.get(file)?.leadingSessionId || codexSessionIdFromFilePath(file)));
   const unreadableByOwner = new Map();
   const uninspectedRolloutIds = new Set();
@@ -7067,7 +7135,7 @@ async function prepareCodexHistoryCandidates(candidates, inspections, discovered
     uninspectedRolloutIds.add(identity.rolloutId);
   }
   const { choices: frozenPrefixes, dependencyOnly, inspectedArchiveCount } = await admitArchivedHistoryDependencies(
-    candidateIds, inspections, discoveredFiles, sessionsRoot, signal, onDiagnostic);
+    candidateIds, inspections, discoveredFiles, sessionsRoot, signal, onDiagnostic, onAccessFailure, unreadableFiles);
   const nodes = [...inspections].map(([file, inspection]) => ({ sourceFile: codexRolloutRelativePath(sessionsRoot, file),
     sessionId: inspection.leadingSessionId || codexSessionIdFromFilePath(file), historyBase: inspection.historyBase,
     paginated: inspection.paginated, bytes: inspection.bytes, dependencyOnly: dependencyOnly.has(file) }));
@@ -7101,8 +7169,16 @@ async function prepareCodexHistoryCandidates(candidates, inspections, discovered
   plans.archivedDependencyFileCount = inspectedArchiveCount;
   const invalidHints = new Set(pointer.evidence.entries.filter((entry) => entry.status === 'invalid').map((entry) => entry.sessionId));
   const affectedSet = new Set(affectedIds);
-  for (const diagnostic of resolved.diagnostics) if (affectedSet.has(diagnostic.sessionId)) onDiagnostic({
-    code: diagnostic.code, path: diagnostic.sourceFile, message: 'The explicit Codex rollout history could not be resolved completely.' });
+  const unreadPointers = new Map();
+  for (const { sessionId, code, sourceFile } of resolved.diagnostics) {
+    if (!affectedSet.has(sessionId)) continue;
+    onDiagnostic({ code, path: sourceFile, message: 'The explicit Codex rollout history could not be resolved completely.' });
+    // Only a choice between competing histories requires a pointer.
+    const id = sessionId.toLowerCase();
+    if (pointer.accessFailures?.has(id) && (code === 'CODEX_HISTORY_HEAD_AMBIGUOUS' || code === 'CODEX_HISTORY_DISCONNECTED')) {
+      unreadPointers.set(id, pointer.accessFailures.get(id));
+    }
+  }
   for (const plan of resolved.plans) {
     if (!affectedSet.has(plan.sessionId) || invalidHints.has(plan.sessionId)) continue;
     // Only a proven same-owner replacement for a particular frozen edge can
@@ -7138,13 +7214,17 @@ async function prepareCodexHistoryCandidates(candidates, inspections, discovered
       confirmedSingleFiles.add(headFile);
       continue;
     }
-    plan.currentPointer = { kind: pointer.evidence.kind, status: pointer.evidence.status,
+    const entry = pointer.evidence.entries.find((entry) => entry.sessionId === plan.sessionId);
+    plan.currentPointer = { kind: pointer.evidence.kind, status: entry?.status === 'unavailable' ? 'unavailable' : pointer.evidence.status,
       sourceFile: pointer.evidence.sourceFile || '',
-      entry: structuredClone(pointer.evidence.entries.find((entry) => entry.sessionId === plan.sessionId) || null) };
+      entry: entry?.status === 'unavailable' ? null : structuredClone(entry || null) };
     plans.set(headFile, plan);
   }
-  const remainingCandidates = candidates.filter((file) => confirmedSingleFiles.has(file)
-    || !affectedSet.has(inspections.get(file)?.leadingSessionId || codexSessionIdFromFilePath(file)));
+  const sessionIdFor = (file) => inspections.get(file)?.leadingSessionId || codexSessionIdFromFilePath(file);
+  const remainingCandidates = candidates.filter((file) => confirmedSingleFiles.has(file) || !affectedSet.has(sessionIdFor(file)));
+  const resolvedIds = new Set([...remainingCandidates.map(sessionIdFor), ...[...plans.values()].map((plan) => plan.sessionId)]);
+  reportUnverifiedHistories(candidates.filter((file) => !resolvedIds.has(sessionIdFor(file))), inspections,
+    unreadPointers, onAccessFailure);
   candidates.splice(0, candidates.length, ...remainingCandidates, ...plans.keys());
   return plans;
 }
@@ -7160,6 +7240,7 @@ async function buildIndex({
   beforeSourceSnapshotVerificationForTests = null,
   cacheObservationForTests = false,
   currentRolloutPathsForTests = null,
+  onAccessFailure: notifyAccessFailure,
   ...pathOptions
 }) {
   const sourceDiagnostics = createSourceDiagnostics();
@@ -7186,8 +7267,9 @@ async function buildIndex({
     indexedBytes: 0,
     elapsedMs: 0,
   });
-  const sessionIndex = await readSessionIndex(resolvedCodex);
-  const files = await collectJsonlFiles(sessionsRoot, { signal, onDiagnostic });
+  const onAccessFailure = rolloutAccessReporter(sessionsRoot, notifyAccessFailure);
+  const sessionIndex = await readSessionIndex(resolvedCodex, onDiagnostic);
+  const files = await collectJsonlFiles(sessionsRoot, { signal, onDiagnostic, onAccessFailure });
   const candidates = [];
   const candidateInspections = new Map();
   let skippedFileCount = 0;
@@ -7216,6 +7298,7 @@ async function buildIndex({
     } catch (error) {
       if (error?.name === 'AbortError') throw error;
       if (!codexRolloutStorage.isStorageFailure(error)) throw error;
+      onAccessFailure(error, filePath);
       unknownFileCount += 1;
       onDiagnostic?.({ code: error.code || 'SOURCE_ARTIFACT_UNREADABLE', path: filePath, message: error.message });
       continue;
@@ -7249,7 +7332,7 @@ async function buildIndex({
 
   const sessions = [];
   const historyPlans = await prepareCodexHistoryCandidates(candidates, candidateInspections, files, sessionsRoot,
-    resolvedCodex, signal, onDiagnostic, currentRolloutPathsForTests);
+    resolvedCodex, signal, onDiagnostic, currentRolloutPathsForTests, onAccessFailure);
   const selectedPhysicalFileCount = codexSelectedPhysicalFiles(candidates, historyPlans, sessionsRoot).size;
   const discoveredPhysicalFileCount = files.length + (historyPlans.archivedDependencyFileCount || 0);
   const sessionsById = new Map();
@@ -7472,12 +7555,18 @@ async function buildIndex({
   };
 }
 
-async function buildSourceBackedIndex({
+function buildSourceBackedIndex(options) {
+  return retryWithoutUnreadableFiles(options, buildSourceBackedIndexOnce);
+}
+
+async function buildSourceBackedIndexOnce({
   repoRoot,
   codexHome,
   onProgress,
   signal,
   onDiagnostic: observeDiagnostic,
+  onAccessFailure: notifyAccessFailure,
+  unreadableFiles,
   previousIndex = null,
   beforeSourceSnapshotVerificationForTests = null,
   beforeRelationshipInferenceForTests = null,
@@ -7513,8 +7602,9 @@ async function buildSourceBackedIndex({
     indexedBytes: 0,
     elapsedMs: 0,
   });
-  const sessionIndex = await readSessionIndex(resolvedCodex);
-  const files = await collectJsonlFiles(sessionsRoot, { signal, onDiagnostic });
+  const onAccessFailure = rolloutAccessReporter(sessionsRoot, notifyAccessFailure);
+  const sessionIndex = await readSessionIndex(resolvedCodex, onDiagnostic);
+  const files = await collectJsonlFiles(sessionsRoot, { signal, onDiagnostic, onAccessFailure });
   const candidates = [];
   const candidateInspections = new Map();
   let skippedFileCount = 0;
@@ -7538,10 +7628,13 @@ async function buildSourceBackedIndex({
     throwIfAborted(signal);
     let inspected;
     try {
+      const unreadable = unreadableFiles?.get(codexPhysicalFileKey(sessionsRoot, filePath));
+      if (unreadable) throw unreadable;
       inspected = await inspectSessionFile(filePath, { repoRoot: resolvedRepo, signal, projectPathContext: context.serialized });
     } catch (error) {
       if (error?.name === 'AbortError') throw error;
       if (!codexRolloutStorage.isStorageFailure(error)) throw error;
+      onAccessFailure(error, filePath);
       unknownFileCount += 1;
       onDiagnostic?.({ code: error.code || 'SOURCE_ARTIFACT_UNREADABLE', path: filePath, message: error.message });
       continue;
@@ -7574,7 +7667,7 @@ async function buildSourceBackedIndex({
   }
 
   const historyPlans = await prepareCodexHistoryCandidates(candidates, candidateInspections, files, sessionsRoot,
-    resolvedCodex, signal, onDiagnostic, currentRolloutPathsForTests);
+    resolvedCodex, signal, onDiagnostic, currentRolloutPathsForTests, onAccessFailure, unreadableFiles);
   let selectedPhysicalFileCount = codexSelectedPhysicalFiles(candidates, historyPlans, sessionsRoot).size;
   const discoveredPhysicalFileCount = files.length + (historyPlans.archivedDependencyFileCount || 0);
   if (!historyPlans.size && previousIndex?.codexTurnLineage?.schemaVersion === 1
@@ -7671,6 +7764,8 @@ async function buildSourceBackedIndex({
     elapsedMs: Date.now() - startedAt,
   });
 
+  const unreadableRollout = (error, relFile) => codexRolloutStorage.isAccessFailure(error)
+    ? Object.assign(error, { unreadableFile: codexPhysicalFileKey(sessionsRoot, error.sourceFile ?? relFile) }) : error;
   const parseFullRelationshipCandidate = async (
     filePath,
     relFile,
@@ -7708,7 +7803,7 @@ async function buildSourceBackedIndex({
       if (acceptedEvidence && error?.code === 'INDEXED_SOURCE_STALE') {
         throw sourceSnapshotChangedError();
       }
-      throw error;
+      throw unreadableRollout(error, relFile);
     }
     if (!planningProjection) throw sourceSnapshotChangedError();
     return {
@@ -7749,7 +7844,7 @@ async function buildSourceBackedIndex({
       }
     } catch (error) {
       if (error.code !== codexRolloutStorage.CODEX_ROLLOUT_RECORD_TOO_LARGE
-            && (!historyPlans.has(filePath) || !String(error.code || '').startsWith('CODEX_HISTORY_'))) throw error;
+            && (!historyPlans.has(filePath) || !String(error.code || '').startsWith('CODEX_HISTORY_'))) throw unreadableRollout(error, relFile);
       onDiagnostic({ code: error.code, path: error.sourceFile ?? relFile, message: error.message });
       unknownFileCount += 1;
       continue;
@@ -7886,7 +7981,7 @@ async function buildSourceBackedIndex({
       });
     } catch (error) {
       if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') throw sourceSnapshotChangedError();
-      throw error;
+      throw unreadableRollout(error, evidence.sourceFile);
     }
     const filePath = descriptor.physicalPath;
     if (!isPathInsideOrSame(filePath, sessionsRoot)) throw sourceSnapshotChangedError();
@@ -7913,7 +8008,7 @@ async function buildSourceBackedIndex({
       });
     } catch (error) {
       if (error?.code === 'INDEXED_SOURCE_STALE') throw sourceSnapshotChangedError();
-      throw error;
+      throw unreadableRollout(error, evidence.sourceFile);
     }
     if (session.id !== evidence.id
         || session.sourceFingerprint !== evidence.sourceFingerprint
@@ -8146,13 +8241,13 @@ async function materializeCodexSessionInternal(
   }
   const target = sourceDescriptor.physicalPath;
   if (!isPathInsideOrSame(target, index.sessionsRoot)) throw indexedSourceStaleError();
-  const session = descriptor.payload.kind === 'rollout-history-v1'
-    ? await parseSessionHistory(descriptor.payload.historyPlan, index.sessionsRoot, index.repoRoot, signal, {
+  const session = await (descriptor.payload.kind === 'rollout-history-v1'
+    ? parseSessionHistory(descriptor.payload.historyPlan, index.sessionsRoot, index.repoRoot, signal, {
       projectPathContext: index.projectPathContext,
       historySnapshots: descriptor.payload.historySnapshots,
       canonicalRawDigests: indexedSession.forkStorageMode === 'materialized',
       captureCacheObservationSeeds: cacheObservation,
-    }) : await parseSessionFile(
+    }) : parseSessionFile(
     target,
     descriptor.payload.sourceFile,
     index.repoRoot,
@@ -8170,7 +8265,7 @@ async function materializeCodexSessionInternal(
       canonicalRawDigests: indexedSession.forkStorageMode === 'materialized',
       captureCacheObservationSeeds: cacheObservation,
     },
-  );
+  )).catch((error) => { throw indexedContentError(error); });
   return observeMaterializationPhase('adapter_source_finalization', () => {
     if (session.id !== indexedSession.id || session.lineCount !== indexedSession.lineCount) {
       throw indexedSourceStaleError();
@@ -8609,6 +8704,14 @@ function indexedSourceStaleError() {
   return error;
 }
 
+// Indexed content met every storage and history rule. A later read that
+// breaks one of them shows that the content changed. The decoder also wraps
+// system errors, such as a full disk, that say nothing about the content.
+function indexedContentError(error) {
+  return /^CODEX_(?:HISTORY_\w+|ROLLOUT_STORAGE_INVALID|ROLLOUT_RECORD_TOO_LARGE)$/.test(error?.code)
+    && !/^E[A-Z0-9]+$/.test(error.cause?.code) ? indexedSourceStaleError() : error;
+}
+
 function validateIndexedCodexRaw(session, raw, sessionRawIds, historySources = null) {
   const expectedLocator = codexSourceLocator(raw?.source);
   const locator = raw?.sourceLocator;
@@ -8687,7 +8790,7 @@ async function readIndexedCodexSourceRowsUncoordinated(index, session, raws, opt
       });
     } catch (error) {
       if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') throw indexedSourceStaleError();
-      throw error;
+      throw indexedContentError(error);
     }
     if (!codexRolloutStorage.isHistoryRelativePath(index.sessionsRoot, relFile)) throw indexedSourceStaleError();
     await options.onFileOpen?.(relFile);
@@ -8753,8 +8856,8 @@ async function readIndexedCodexSourceRowsUncoordinated(index, session, raws, opt
       }
     } catch (error) {
       throwIfAborted(signal);
-      if (error.code === 'ENOENT') throw indexedSourceStaleError();
-      throw error;
+      if (error.code === 'ENOENT' && !error.privateCopy) throw indexedSourceStaleError();
+      throw indexedContentError(error);
     } finally {
       signal?.removeEventListener('abort', abortScan);
       stream.destroy();

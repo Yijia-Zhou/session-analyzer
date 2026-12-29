@@ -509,7 +509,7 @@
   }
 
   function renderImagePreview(section) {
-    const images = (section.images || []).filter((image) => isSafeImagePreviewUrl(image.src)).map((image) => `<figure><img src="${escapeHtml(imageRequestUrl(image))}" alt="${escapeHtml(image.alt || tr('imageAlt'))}" loading="lazy" decoding="async"><p class="imagePreviewError">${escapeHtml(tr('imageError'))}</p>${image.detail ? `<figcaption>${escapeHtml(image.detail)}</figcaption>` : ''}</figure>`).join('');
+    const images = (section.images || []).filter((image) => isSafeImagePreviewUrl(image.src)).map((image) => `<figure><img src="${escapeHtml(imageRequestUrl(image))}" alt="${escapeHtml(image.alt || tr('imageAlt'))}" loading="lazy" decoding="async"><div class="imagePreviewError">${escapeHtml(tr('imageError'))}</div>${image.detail ? `<figcaption>${escapeHtml(image.detail)}</figcaption>` : ''}</figure>`).join('');
     const notice = section.notice || (!images ? tr('imageUnavailable') : '');
     const noticeHtml = notice ? `<div class="notice info"><p>${escapeHtml(notice)}</p></div>` : '';
     return `<section class="eventSection"><div class="imagePreviewBlock">${renderSectionTitle(section)}${images ? `<div class="imagePreviewGrid">${images}</div>` : ''}${noticeHtml}</div></section>`;

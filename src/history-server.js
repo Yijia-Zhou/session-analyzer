@@ -2,6 +2,7 @@
 
 const http = require('node:http');
 const { validateGroups } = require('./history-search-groups');
+const { publicSourceError } = require('./source-access');
 
 const OPERATIONS = new Set(['status', 'observe', 'search', 'context', 'read', 'open']);
 const MAX_BODY_BYTES = 256 * 1024;
@@ -11,8 +12,27 @@ const ARRAY_FIELDS = new Set(['queries', 'exclude', 'refs', 'parts']);
 const NUMBER_FIELDS = new Set(['limit', 'maxBytes', 'maxFiles', 'offset', 'endOffset', 'rawOffset', 'length']);
 const OBSERVE_FIELDS = new Set(['callerSessionId', 'maxFiles', 'limit', 'maxBytes', 'presentation', 'contextRef']);
 
+// Errors that History words for its clients. Any other error can carry a file
+// path or record content, so a response never repeats its code or message.
+const PUBLIC_ERROR_CODES = new Set([
+  'AMBIGUOUS_REFERENCE', 'AMBIGUOUS_SOURCE', 'BODY_TOO_LARGE', 'CONTENT_TYPE_REQUIRED', 'CONTEXT_EXPIRED',
+  'CONTEXT_REQUIRED', 'CONTINUATION_TOO_LARGE', 'HANDLE_LIMIT_REACHED', 'HIT_OFFSET_UNAVAILABLE',
+  'INDEX_REVISION_RETIRED', 'INVALID_ARGUMENT', 'INVALID_CURSOR', 'INVALID_INPUT', 'INVALID_JSON',
+  'INVALID_LOCATOR', 'INVALID_OPERATION', 'INVALID_REFERENCE', 'LOCAL_CLIENT_REQUIRED', 'METHOD_NOT_ALLOWED',
+  'NOT_FOUND', 'OUTPUT_BUDGET_TOO_SMALL', 'REFERENCE_SCOPE_MISMATCH', 'REQUEST_ABORTED', 'RESPONSE_TOO_LARGE',
+  'STALE_REFERENCE', 'UNKNOWN_SESSION', 'UNKNOWN_SOURCE', 'UNSUPPORTED_LOCATOR', 'UNSUPPORTED_SOURCE',
+  'VIEWER_START_FAILED',
+]);
+
 function historyError(code, message, statusCode = 400) {
   return Object.assign(new Error(message), { code, statusCode });
+}
+
+// What a response may say about a failed request, or null for an internal failure.
+function publicHistoryError(error) {
+  if (!PUBLIC_ERROR_CODES.has(error?.code)) return publicSourceError(error);
+  const { code, message, statusCode = 400, sessionFallback } = error;
+  return { code, message, statusCode, sessionFallback };
 }
 
 function validateHistoryInput(input, operation) {
@@ -64,7 +84,8 @@ function errorEnvelope(operation, error) {
     ...(operation === 'open' ? { targetVerified: false, viewerReady: false, browserOpenRequested: false } : {}),
     ...(operation === 'open' && error?.code === 'INVALID_REFERENCE' && error.sessionFallback
       ? { sessionFallback: error.sessionFallback } : {}),
-    error: { code: error?.code || 'INTERNAL_ERROR', message: error?.code ? error.message : 'History request failed.' },
+    error: { code: error?.code || 'INTERNAL_ERROR', message: error?.code ? error.message : 'History request failed.',
+      ...(error?.reason ? { reason: error.reason } : {}) },
   };
 }
 
@@ -150,7 +171,9 @@ function createHistoryServer(service) {
       if (Buffer.byteLength(JSON.stringify(result)) > MAX_RESPONSE_BYTES) throw historyError('RESPONSE_TOO_LARGE', 'Reduce maxBytes or the number of references.', 413);
       sendJson(res, 200, result);
     } catch (error) {
-      sendJson(res, error?.statusCode || (error?.code ? 400 : 500), errorEnvelope(operation, error));
+      const shown = publicHistoryError(error);
+      if (shown?.retryAfterSeconds && !res.headersSent) res.setHeader('retry-after', String(shown.retryAfterSeconds));
+      sendJson(res, shown?.statusCode || 500, errorEnvelope(operation, shown));
     }
   });
   server.requestTimeout = 30000;
@@ -187,4 +210,4 @@ async function startHistoryServer(options, createService) {
   return { server, service, endpoint: `http://127.0.0.1:${server.address().port}`, async close() { await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); await closeService(); } };
 }
 
-module.exports = { OPERATIONS, MAX_BODY_BYTES, MAX_RESPONSE_BYTES, historyError, errorEnvelope, validateHistoryInput, createHistoryServer, startHistoryServer };
+module.exports = { OPERATIONS, MAX_BODY_BYTES, MAX_RESPONSE_BYTES, PUBLIC_ERROR_CODES, historyError, publicHistoryError, errorEnvelope, validateHistoryInput, createHistoryServer, startHistoryServer };

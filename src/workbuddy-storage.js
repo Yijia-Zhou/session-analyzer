@@ -7,10 +7,14 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { isPathInsideOrSame } = require('./shared/fs-path');
+const { accessFailureReason } = require('./source-access');
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 function failure(code, message) { return Object.assign(new Error(message), { code }); }
-function stale() { return failure('INDEXED_SOURCE_STALE', 'The indexed WorkBuddy transcript changed; reindex this project.'); }
+function stale(cause) {
+  return Object.assign(failure('INDEXED_SOURCE_STALE', 'The indexed WorkBuddy transcript changed; reindex this project.'),
+    { statusCode: 409 }, cause && { cause });
+}
 function abort(signal) { signal?.throwIfAborted(); }
 function identity(stat) { return { device: String(stat.dev), inode: String(stat.ino) }; }
 
@@ -56,7 +60,7 @@ async function readWorkbuddySnapshot(filePath, { sessionsRoot, acceptedSnapshot,
     return { lines, acceptedBytes: committedBytes, digest, torn, fileIdentity: identity(before) };
   } catch (error) {
     abort(signal);
-    if (acceptedSnapshot && ['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM'].includes(error.code)) throw stale();
+    if (acceptedSnapshot && accessFailureReason(error) === 'missing') throw stale(error);
     throw error;
   } finally { await handle?.close(); }
 }
@@ -93,12 +97,12 @@ async function readWorkbuddyDirectoryState(directory) {
   return [stat.dev, stat.ino, stat.mtimeNs, stat.ctimeNs].map(String).join(':');
 }
 
-async function collectWorkbuddyFiles(root, signal, onDiagnostic, { onMainScanIncomplete, onMainDirectoryState } = {}) {
+async function collectWorkbuddyFiles(root, signal, onDiagnostic, { onMainScanIncomplete, onMainDirectoryState, onAccessFailure } = {}) {
   const files = [];
   async function captureState(dir) {
     try { return await readWorkbuddyDirectoryState(dir); } catch (error) {
       abort(signal);
-      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ELOOP'].includes(error.code)) throw error;
+      if (!accessFailureReason(error)) throw error;
       onMainScanIncomplete?.(); return null;
     }
   }
@@ -115,7 +119,8 @@ async function collectWorkbuddyFiles(root, signal, onDiagnostic, { onMainScanInc
       }
       return entries;
     } catch (error) {
-      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ELOOP'].includes(error.code)) throw error;
+      if (!accessFailureReason(error)) throw error;
+      onAccessFailure?.(error, dir, { directory: true });
       if (mainSessionDirectory) onMainScanIncomplete?.();
       onDiagnostic?.({ code: dir === root ? (error.code === 'ENOENT' ? 'SOURCE_ROOT_NOT_FOUND'
         : error.code === 'ENOTDIR' ? 'SOURCE_ROOT_NOT_DIRECTORY' : 'SOURCE_ROOT_UNREADABLE')
