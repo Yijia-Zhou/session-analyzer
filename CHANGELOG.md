@@ -8,6 +8,8 @@
 
 - Show the saved environment ID from DeepSeek Harness 0.4.0-rc.2 in Protocol and keep the session in its original project. Refresh now skips JSONL folders left behind during deletion.
 
+- Read fresh and upgraded OpenCode 2.6.5–2.6.7 databases with the new `session_v2.doorbell` column. Earlier sessions remain searchable after OpenCode migrates the database.
+
 - When an indexing status check fails, the viewer retries temporary errors and lets you continue checking the same job. If the result cannot be loaded, the viewer tells you that indexing finished.
 
 - Keep readable sessions available when another JSONL file is in use, denied or unreadable. This covers Codex, Claude Code, DeepSeek Harness JSONL, pi, Qoder and WorkBuddy. A reindex names the sessions it could not read and keeps the warning until they return or are confirmed as removed. If the open session is affected, the viewer waits for your choice. The previous index stays in use when nothing can be read or a missing session cannot be explained.
@@ -63,6 +65,8 @@
 - 在查看器和 History 的 Raw 搜索中，可按图片或文件名找到对应的 DeepSeek Harness 格式 4 记录。搜索时不打开附件。
 
 - 在 Protocol 中显示 DeepSeek Harness 0.4.0-rc.2 记录的已保存环境 ID，保留会话原有的项目归属。刷新时跳过删除过程中残留的 JSONL 目录。
+
+- 支持读取带有 `session_v2.doorbell` 列的 OpenCode 2.6.5–2.6.7 新建库和升级库。OpenCode 迁移数据库后，仍可搜索早期会话。
 
 - 查看器会对临时的索引状态查询错误进行重试，并允许继续查询同一任务。如果索引已完成但结果无法加载，查看器会说明这一情况。
 

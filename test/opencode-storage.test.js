@@ -154,6 +154,65 @@ test('development blob schema is not silently treated as the pinned stable layou
   await assert.rejects(storage.captureOpenCodeProject(f.options), { code: 'OPENCODE_SCHEMA_UNSUPPORTED' });
 });
 
+test('OpenCode 2.6.7 preserves doorbell and split parts across upgrades and later writes', async t => {
+  const f = await fixture(t);
+  enableOpenCodePartSchema(f.db);
+  insertPart(f.db, { type: 'text', text: 'Before migration' });
+  const before = await capture(t, f);
+  // The upstream migration adds the column to existing sessions without changing their version.
+  f.db.exec(`
+    ALTER TABLE session_v2 ADD doorbell INTEGER DEFAULT false NOT NULL;
+    CREATE INDEX session_v2_doorbell_idx ON session_v2(id) WHERE doorbell = 1;
+  `);
+  const projects = await storage.discoverOpenCodeProjects({ sourceHome: f.dbPath });
+  assert.deepEqual(projects.map(p => [p.repoRoot, p.sessionCount]), [[f.repoRoot, 1]]);
+  const migrated = await capture(t, f);
+  f.db.exec('UPDATE session_v2 SET doorbell = 1');
+  const active = await capture(t, f);
+  const read = cap => storage.readOpenCodeSnapshot(cap.snapshotRoot, cap.sessions[0]);
+  const prior = await read(before);
+  const idle = await read(migrated);
+  const current = await read(active);
+  assert.equal(prior.source.schemaProfile, 'opencode-2.5.1');
+  assert.equal(idle.source.schemaProfile, 'opencode-2.6.7');
+  assert.deepEqual(idle.session, { ...prior.session, doorbell: 0 });
+  assert.deepEqual(current.session, { ...prior.session, doorbell: 1 });
+  assert.notEqual(migrated.sessions[0].snapshotId, active.sessions[0].snapshotId);
+  assert.deepEqual(current.parts, prior.parts);
+  assert.deepEqual(current.messages, prior.messages);
+});
+
+const addDoorbell = 'ADD doorbell INTEGER NOT NULL DEFAULT false';
+for (const [name, split, ddl] of [
+  ['inline layout', false, addDoorbell],
+  ['wrong type', true, 'ADD doorbell TEXT NOT NULL DEFAULT 0'],
+  ['extra column', true, `${addDoorbell}; ALTER TABLE session_v2 ADD future INTEGER`],
+  ['missing time_busy', true, 'RENAME COLUMN time_busy TO doorbell'],
+  ['wrong part primary key', true, `${addDoorbell};
+    DROP TABLE session_part;
+    CREATE TABLE session_part (
+      message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL,
+      call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY(ordinal, message_id)
+    );
+    CREATE INDEX session_part_session_message_idx ON session_part(session_id, message_id, ordinal)`],
+  ['wrong message ordering index', true, `${addDoorbell};
+    DROP INDEX session_message_session_seq_idx;
+    CREATE UNIQUE INDEX session_message_session_seq_idx ON session_message(seq, session_id)`],
+  ['wrong part ordering index', true, `${addDoorbell};
+    DROP INDEX session_part_session_message_idx;
+    CREATE INDEX session_part_session_message_idx ON session_part(session_id, ordinal, message_id)`],
+]) {
+  test(`doorbell does not bypass schema checks: ${name}`, async t => {
+    const f = await fixture(t);
+    if (split) enableOpenCodePartSchema(f.db);
+    f.db.exec(`ALTER TABLE session_v2 ${ddl}`);
+    await assert.rejects(storage.discoverOpenCodeProjects({ sourceHome: f.dbPath }), { code: 'OPENCODE_SCHEMA_UNSUPPORTED' });
+    await assert.rejects(storage.captureOpenCodeProject(f.options), { code: 'OPENCODE_SCHEMA_UNSUPPORTED' });
+    await assertEmptyCandidates(f.options.snapshotBase);
+  });
+}
+
 test('split assistant parts share the message read transaction and affect snapshot identity', async t => {
   const f = await fixture(t);
   enableOpenCodePartSchema(f.db);

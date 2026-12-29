@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { createOpenCodeFixture, insertSession, insertMessage, messageRow, TIME } = require('./helpers/opencode-fixture');
+const { createOpenCodeFixture, insertSession, insertMessage, messageRow, enableOpenCodePartSchema,
+  insertPart, TIME } = require('./helpers/opencode-fixture');
 const { buildOpenCodeIndex, opencodeAdapter, discoverOpenCodeProjects } = require('../src/opencode');
 const { validateIndexOwnershipForCommit, materializeSessionForIndex, readIndexedRawRecord,
   buildEventDetailForSession, supportedSourceKinds } = require('../src/source-adapters');
@@ -100,6 +101,29 @@ test('same-ID updates do not alter old search, Detail or Raw; a rebuild captures
     /OLD_SNAPSHOT_MARKER/);
   await assert.rejects(buildEventDetailForSession(fresh, original.session, original.event.id, 'main'),
     { code: 'INDEXED_SOURCE_STALE' });
+});
+
+test('doorbell changes Raw and snapshot identity while preserving project and mixed assistant order', async t => {
+  const f = await fixture(t);
+  enableOpenCodePartSchema(f.db);
+  insertPart(f.db, { type: 'text', text: 'Second' }, { ordinal: 1 });
+  insertPart(f.db, { type: 'text', text: 'First' }, { ordinal: 0 });
+  f.db.exec('ALTER TABLE session_v2 ADD doorbell INTEGER DEFAULT false NOT NULL');
+  const idle = await indexFor(f);
+  f.db.exec('UPDATE session_v2 SET doorbell = 1');
+  const active = await indexFor(f);
+  assert.notEqual(idle.sessions[0].materializationDescriptor.sourceSnapshotId,
+    active.sessions[0].materializationDescriptor.sourceSnapshotId);
+  for (const [index, doorbell] of [[active, 1], [idle, 0]]) {
+    assert.equal(index.repoRoot, f.repoRoot);
+    assert.deepEqual(index.sessions.map(s => s.sourceSessionId), [f.sessionId]);
+    const session = await materializeSessionForIndex(index, index.sessions[0]);
+    const metadata = session.rawEvents.find(row => row.sourceLocator.table === 'session_v2');
+    const raw = await readIndexedRawRecord(index, session, metadata.rawId);
+    assert.equal(JSON.parse(raw.raw).doorbell, doorbell);
+    assert.deepEqual(session.logicalEvents.filter(e => e.kind === 'assistant_message').map(e => e.preview),
+      ['First', 'Second', 'Synthetic OpenCode answer']);
+  }
 });
 
 test('metadata-only changes and deletion create new captures without rewriting surviving old evidence', async (t) => {
