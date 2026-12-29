@@ -632,8 +632,9 @@ function attachmentDisplayName(block) {
   if (!isPlainRecord(ref) || ref.type !== undefined || typeof ref.attachmentId !== 'string'
       || !/^sha256:[a-f0-9]{64}$/.test(ref.attachmentId) || !nonNegativeSafeInteger(ref.bytes)) return '';
   const { name } = ref;
+  // An image label may start with 'data:'. A data URL also needs a comma before the payload.
   if (typeof name !== 'string' || name.length > 255 || !name.trim() || name === '.' || name === '..'
-      || /[/\\\x00-\x1f\x7f]/.test(name) || /^\s*data:/i.test(name)) return '';
+      || /[/\\\x00-\x1f\x7f]/.test(name) || /^\s*data:[^,]*,/i.test(name)) return '';
   if (block.type === 'file') return Buffer.byteLength(name) <= 255 ? name : '';
   return ref.bytes > 0 && positiveSafeInteger(ref.width) && positiveSafeInteger(ref.height)
     && ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(ref.mediaType) ? name : '';

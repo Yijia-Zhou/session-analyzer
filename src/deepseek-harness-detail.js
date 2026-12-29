@@ -167,7 +167,8 @@ function deepSeekProtocolFacts(type, data, ignorable) {
       if (!id) return null;
       return {
         title: 'Session environment recorded',
-        preview: id,
+        // Raw search also matches the preview. Redact before display truncation.
+        preview: sanitizeLogicalDetailValue(data.id, { marker: '[data URL omitted]' }),
         entries: [{ key: 'Environment ID', value: id }],
       };
     }

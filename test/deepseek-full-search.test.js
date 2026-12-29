@@ -45,6 +45,28 @@ async function matchBoth(f, needle, layer, count = 1) {
   }
 }
 
+// A plugin can supply an opaque environment ID. Both project and session
+// Raw search also match previews, independently of the searchText field.
+for (const [version, compressed] of [[0, false], [4, false], [4, true]]) {
+  test(`DeepSeek v${version} environment previews exclude data URLs while Raw preserves the ID (compressed=${compressed})`, async t => {
+    const ids = ['data:text/plain,private-marker', 'data:image/png;base64,U0VDUkVUTUFSS0VS', 'saved-environment'];
+    const records = ids.map((id, seq) => row('environment/change', seq, { id }));
+    const f = await fixture(t, records, version, compressed);
+    for (const layer of ['raw', 'protocol']) {
+      await matchBoth(f, 'private-marker', layer, 0);
+      await matchBoth(f, 'U0VDUkVUTUFSS0VS', layer, 0);
+      await matchBoth(f, 'saved-environment', layer);
+    }
+    for (const record of records) {
+      const raw = f.session.rawEvents[record.seq + 1];
+      const expected = record.data.id.startsWith('data:') ? '[data URL omitted]' : record.data.id;
+      assert.equal(raw.preview, expected);
+      const original = await deepSeekAdapter.readRawRecord(f.index, f.session, raw);
+      assert.deepEqual(JSON.parse(original.raw), record);
+    }
+  });
+}
+
 // DSH 0.3.0-rc.5 and 0.4.0-rc.2 store names on individual content blocks.
 // A tool may return an image without mentioning its name anywhere else.
 function imageBlock(name) {
@@ -104,8 +126,8 @@ test('DeepSeek Raw search uses only durable attachment names on native format 4 
 
 test('DeepSeek Raw search keeps media, malformed references and nested imitations opaque', async t => {
   const content = [
-    ...text('visible caption'),
-    ...[undefined, {}, 'folder/hidden.png', 'folder\\hidden.png', 'data:,hidden', 'hidden\n.png',
+    ...text('visible caption'), imageBlock('data:plot.png'),
+    ...[undefined, {}, 'folder/hidden.png', 'folder\\hidden.png', 'data:,hidden', 'DaTa:;base64,hidden', 'hidden\n.png',
       'hidden' + 'x'.repeat(250)].map(imageBlock),
     { type: 'image', data: 'hiddenData', text: 'hiddenText', attachment: { name: 'hiddenIncomplete.png' } },
     { type: 'image', attachment: { ...imageBlock('hiddenInvalid.png').attachment, attachmentId: 'not-a-digest' } },
@@ -122,6 +144,7 @@ test('DeepSeek Raw search keeps media, malformed references and nested imitation
   ]);
   await matchBoth(f, 'visible caption', 'raw');
   await matchBoth(f, 'safe.png', 'raw');
+  await matchBoth(f, 'data:plot.png', 'raw');
   for (const layer of ['main', 'protocol', 'raw']) await matchBoth(f, 'hidden', layer, 0);
 });
 
