@@ -111,18 +111,18 @@ function lostForkParent(record, current, { previousIndex, index, byPath, claimed
     || claimedIds.has(parentId.slice(parentId.lastIndexOf(':') + 1).toLowerCase());
 }
 
-// A renamed transcript can be unreadable at its new path. Look for the recorded
-// Session ID or the same physical file among the paths that were not failing
-// when the previous index was built. The others existed next to the old path.
+// A previously blocked path's name alone cannot explain a missing Session.
+// A rename can replace the file at that path, so still check its identity.
 function createMoveDetector(failures, knownPaths) {
-  const recent = failures.filter(({ path: target, reason }) => reason !== 'dependency' && !knownPaths.has(normalizeFsPath(target)));
-  const byClaimedId = new Map(recent.filter(({ claimedId }) => claimedId)
+  const candidates = failures.filter(({ reason }) => reason !== 'dependency');
+  const byClaimedId = new Map(candidates.filter(({ claimedId, path: target }) =>
+    claimedId && !knownPaths.has(normalizeFsPath(target)))
     .map((failure) => [failure.claimedId.toLowerCase(), failure]));
   let physicalFiles;
   return async ({ sourceSessionId, identity, acceptedBytes }) => {
     if (sourceSessionId && byClaimedId.has(sourceSessionId)) return byClaimedId.get(sourceSessionId);
     if (!identity?.inode || identity.inode === '0') return null;
-    physicalFiles ||= Promise.all(recent.filter(({ directory }) => !directory).map(async (failure) => {
+    physicalFiles ||= Promise.all(candidates.filter(({ directory }) => !directory).map(async (failure) => {
       try { return { failure, stat: await fsp.stat(failure.physicalPath, { bigint: true }) }; } catch { return null; }
     }));
     return (await physicalFiles).find((file) => file && String(file.stat.dev) === identity.device
