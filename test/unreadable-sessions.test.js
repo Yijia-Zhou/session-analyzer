@@ -263,6 +263,38 @@ for (const source of jsonlSources) {
   });
 }
 
+test('pi: a Session moved over a previously blocked file keeps the original index', async (t) => {
+  const project = await jsonlProject(t, 'pi');
+  const from = project.file('B');
+  const before = await fsp.stat(from, { bigint: true });
+  if (before.ino === 0n) return t.skip('Filesystem supplies no file ID');
+  const target = path.join(path.dirname(from), 'blocked.jsonl');
+  await project.write('dddddddd-4444-4444-8444-dddddddddddd', project.other, target);
+  const files = blockReads(t);
+  files.block(target, 'EACCES');
+  const reader = await openProject(t, 'pi', project);
+  const previous = await reader.state();
+  assert.equal(previous.sourceAccess.unreadableCount, 1);
+  assert.deepEqual(await reader.names(), ['A', 'B']);
+  const { id: idB } = (await reader.sessions()).find(({ name }) => name === 'B');
+
+  await fsp.rename(from, target);
+  const after = await fsp.stat(target, { bigint: true });
+  assert.deepEqual([after.dev, after.ino], [before.dev, before.ino]);
+  const { job, state } = await reader.refresh('failed');
+  assert.equal(job.errorCode, 'REFRESH_SESSIONS_UNVERIFIED');
+  assert.deepEqual(job.unavailableSessions, unavailable('ownership_unverified', idB));
+  assert.equal(state.indexRevision, previous.indexRevision);
+  assert.equal(state.snapshotId, previous.snapshotId);
+  assert.deepEqual(await reader.names(), ['A', 'B']);
+
+  files.unblock(target);
+  const recovered = await reader.refresh();
+  assert.notEqual(recovered.state.snapshotId, previous.snapshotId);
+  assert.equal(recovered.state.refreshFailure, undefined);
+  assert.deepEqual(await reader.names(), ['A', 'B']);
+});
+
 test('a configured project without visible history is not called empty after an incomplete scan', async (t) => {
   const project = await jsonlProject(t, 'codex');
   const quiet = path.join(path.dirname(project.repo), 'project-three');

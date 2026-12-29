@@ -538,7 +538,7 @@ test('a missing Session whose recorded dependency was not read is not a removal'
       && error.unavailableSessions[0].reason === 'dependency_unverified');
 });
 
-test('a file that was already blocked cannot be the new place of a removed Session', async (t) => {
+test('an ID in a previously blocked filename alone does not prevent removal', async (t) => {
   const { home } = await jsonlProject(t, 'pi');
   const blockedCopy = failed(path.join(home, 'other', 'B.jsonl'), 'permission_denied');
   const previousScan = await reconcileIndexRefresh({ index: indexOf(home, ['A', 'B']), failures: [blockedCopy] });

@@ -114,6 +114,26 @@ test('an explicit choice replaces the unavailable Session, and a removal needs n
   assert.deepEqual([await view.held.count(), await view.notice.isHidden()], [0, true]);
 });
 
+test('pi keeps the open Session when it moves over an already unreadable file', timeout, async (t) => {
+  const project = await jsonlProject(t, 'pi');
+  const from = project.file('B');
+  if ((await fsp.stat(from, { bigint: true })).ino === 0n) return t.skip('Filesystem supplies no file ID');
+  const target = project.file('C', project.other);
+  const files = blockReads(t);
+  files.block(target, 'EACCES');
+  const reader = await openProject(t, 'pi', project);
+  const view = await openViewer(t, reader);
+  await view.select('Text B');
+
+  await fsp.rename(from, target);
+  const reads = await view.refresh(/Project reindexed|Project reindex failed/);
+  assert.match(await view.status.innerText(), /could not tell whether 1 session was removed, moved or only blocked/);
+  assert.deepEqual(reads.filter((path) => /\/timeline$/.test(path)), []);
+  assert.match(await view.current.innerText(), /Text B/);
+  assert.match(await view.timeline.innerText(), /Text B/);
+  assert.equal(await view.cards.count(), 2);
+});
+
 test('a refresh that can read nothing keeps the open Session', timeout, async (t) => {
   const project = await jsonlProject(t, 'codex');
   const files = blockReads(t);
