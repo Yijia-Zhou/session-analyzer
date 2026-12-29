@@ -2,7 +2,7 @@
 
 ## Contract and ownership / 契约与职责
 
-This maintenance tool feeds the common [schema update runbook](schema-update-runbook.md). Version **2.1.4** remains the probe's fixed baseline. The runtime reader recognizes the three layouts below after review. Ordinary PR tests use local fixtures. / 本维护工具向共用 schema 更新手册提供依据。探针的固定基线仍为 **2.1.4**。经过审查，运行时读取器识别下表中的三种布局。普通 PR 测试使用本地 fixture。
+This maintenance tool feeds the common [schema update runbook](schema-update-runbook.md). Version **2.1.4** remains the probe's fixed baseline. The runtime reader recognizes the four layouts below after review. Ordinary PR tests use local fixtures. / 本维护工具向共用 schema 更新手册提供依据。探针的固定基线仍为 **2.1.4**。经过审查，运行时读取器识别下表中的四种布局。普通 PR 测试使用本地 fixture。
 
 The executable reports its version; source evidence is read from the matching `vX.Y.Z` Git tag's commit, never from uncommitted checkout files. The accepted 2.1.4 tag must still resolve to the recorded SHA. Reports record the executable hash and source hashes separately: matching version labels are not reproducible-build authentication. / 可执行程序报告版本；源码依据来自对应 Git tag 的提交，不读取 checkout 中未提交的修改。已接纳 2.1.4 tag 必须仍指向记录的 SHA。报告分别记录二进制与源码摘要，版本标签一致不等于可复现构建认证。
 
@@ -19,10 +19,14 @@ Local producer evidence on Linux x64 and Node 24.19.0 / Linux x64、Node 24.19.0
 | 2.2.2 | `098aa7fd6e02b03d6fc410f0b052038c7d4c5e81` | Ten passed, local streamed reply stored inline / 十项通过，本地流式回复内联保存 | `session_part` table with inline fallback / 分表布局兼容内联 |
 | 2.4.6 | `9f37636147b5426080bb14cac524cca7ca71f116` | Ten passed, local streamed reply stored in `session_part` / 十项通过，本地流式回复分表保存 | Split and inline / 分表与内联 |
 | 2.5.1 | `d98c6c183c72d0f9aa66108721b2a27c04936df2` | Ten checks passed. Separate free-model runs verified split reasoning, tool calls/results and reply text, plus a PNG stored by reference / 十项检查通过。独立免费模型实测验证分表 reasoning、工具调用／结果、回复文本及按引用存储的 PNG | Split assistant parts and inline fallback / 分表助手片段及仍在原处的内联片段 |
+| 2.6.4 | `a448ad5c1c124f63b3395a2099a9f19269282247` | Ten passed, 37 `session_v2` columns / 十项通过，会话表 37 列 | Split and inline / 分表与内联 |
+| 2.6.5 | `224ee6e2b793f63aec5e52a31f3a96ae7349a738` | Ten passed, 38 `session_v2` columns including `doorbell` / 十项通过，会话表 38 列，含 `doorbell` | Split and inline with `doorbell` / 含 `doorbell` 的分表与内联 |
+| 2.6.6 | `bd15a6c20e7fc1af357e209f5627f184e644c40c` | Ten passed, same measured schema as 2.6.5 / 十项通过，实测结构与 2.6.5 一致 | Split and inline with `doorbell` / 含 `doorbell` 的分表与内联 |
+| 2.6.7 | `e78283a2217c8c7501c5b45a4687ab1781f8e8c2` | Ten passed after the reader fix, same measured schema as 2.6.5 / 读取器修复后十项通过，实测结构与 2.6.5 一致 | Split and inline with `doorbell` / 含 `doorbell` 的分表与内联 |
 
-On 2026-12-12 the same Analyzer runtime (`5f1ad74`) ran all seven fresh database probes. The five successful candidates still report `review-required` because source or migration hashes changed relative to 2.1.4. 2.0.26 failed the fourth check with `OPENCODE_SCHEMA_UNSUPPORTED`. Its incomplete shape comparison is `null`. These results cover the listed releases only. / 2026-12-12 在同一分析器运行时代码（`5f1ad74`）上复跑七个新建库。通过行为检查的五个候选因源码或迁移摘要相对 2.1.4 有变化，仍报告 `review-required`。2.0.26 在第四项检查返回 `OPENCODE_SCHEMA_UNSUPPORTED`，形态采集不完整，对比值为 `null`。这些结果仅覆盖表中版本。
+On 2026-12-28 the reader at `d37b236` rejected a fresh 2.6.7 database at check four (`running-api-sql-snapshot`) with `OPENCODE_SCHEMA_UNSUPPORTED`. The [upstream migration](https://github.com/anomalyco/opencode/blob/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/core/src/database/migration/20261218030000_session_doorbell.ts) adds `doorbell INTEGER DEFAULT false NOT NULL` and backfills wake-up requests from `session_inbox`. Its partial index serves wake-ups. The message and part ordering indexes are unchanged. / 2026-12-28，`d37b236` 的读取器在 2.6.7 新建库的第四项检查（`running-api-sql-snapshot`）返回 `OPENCODE_SCHEMA_UNSUPPORTED`。上游迁移新增 `doorbell INTEGER DEFAULT false NOT NULL`，从 `session_inbox` 回填唤醒请求。新增的部分索引用于唤醒，消息与片段的排序索引未变。
 
-The dev commit `c9b55845035db9bf6ce6bd8dafafb86107c7c9f2` adds `blob_ref_v2` against `blob_v2`, retains the previous blob tables, and keeps message references in the same `media:<hash>` form. Static review puts the change in media hydration. The dev writer was outside the execution matrix. / dev 提交新增引用 `blob_v2` 的 `blob_ref_v2`，保留旧 blob 表；消息引用仍为 `media:<hash>`。从源码判断，这次变化属于媒体内容加载。本轮实测矩阵未包含 dev writer。
+We reran all eleven releases with the fix on `d37b236` (runtime digest `0a89df1493c1`, probe digest `eb73e9823731`). Ten releases passed all ten checks. Only 2.0.26 still failed check four. The nine successful candidates report `review-required` against the fixed 2.1.4 baseline because source and migration hashes changed. Their sampled message shapes matched. The reviewed release is 2.6.7. / 在 `d37b236` 上应用修复后复跑表中全部十一个版本（运行代码摘要 `0a89df1493c1`，探针摘要 `eb73e9823731`）。十个版本各十项通过，仅 2.0.26 仍在第四项失败。通过行为检查的九个候选因源码和迁移摘要相对固定基线 2.1.4 发生变化，仍报告 `review-required`。采样消息形态一致。已审阅版本为 2.6.7。
 
 A separate OpenCode 2.5.1 OpenRouter free-model run recorded four sessions, six outer `execute` calls and twelve foreground nested rows. It covered successful edits and reads, interrupted nested calls, a propagated error, a caught error, and an actual background completion. All seven corresponding script and completion Detail/Raw pairs were checked against SQLite. / 单独使用 OpenCode 2.5.1 和 OpenRouter 免费模型生成四个会话、六个外层 `execute` 及十二条前台嵌套记录，覆盖成功编辑和读取、嵌套中断、未捕获错误、已捕获错误及真实后台完成。脚本与完成通知对应的七组 Detail／Raw 均已对照 SQLite 核验。
 
@@ -33,7 +37,7 @@ A separate OpenCode 2.5.1 OpenRouter free-model run recorded four sessions, six 
 | Shell running → exited / shell 从运行到结束 | Real shell writer, fixed message ID, nonzero exit, ordered API/SQL equality / 真实 shell writer、固定消息 ID、非零退出及有序 API／SQL 比较 | No assistant/model execution / 不执行 assistant／模型 |
 | Export filtering / export 过滤 | Running shell absent from export but present in SQL and captured Raw; completed export equals SQL / 运行中 shell 在 export 缺失、SQL 与 Raw 保留，完成后 export 与 SQL 相符 | Does not prove every interrupted assistant shape / 不证明所有中断 assistant 形态 |
 | Message mapping / 消息映射 | Imported hand-authored user/assistant messages; actual importer persistence, Logical/Detail/Raw/search checks / 导入手写 user／assistant，核验真实 importer 落盘、呈现与搜索 | Import evidence is not a model-writer capture / 导入依据不等于模型 writer 采集 |
-| Parent and fork / 父子与 fork | Real child creation and fork; SQL relationship and adapter evidence / 真实创建子会话及 fork，核验 SQL 关系与 adapter 依据 | Does not cover every inherited-context variant / 不覆盖所有继承上下文变体 |
+| Parent and fork / 父子与 fork | Child and fork relationships in SQL and the adapter. Project discovery and indexing agree on one root and four sessions / 核验 SQL 与适配器中的子会话及 fork 关系，项目发现与索引均得到同一根目录和四个会话 | Does not cover every inherited-context variant / 不覆盖所有继承上下文变体 |
 | Snapshot preservation / 快照保留 | Same-ID completion and deletion keep an already captured revision readable / 同 ID 完成与删除后，已捕获版本仍可读 | Full budget/WAL/permission matrix stays in offline tests / 完整预算／WAL／权限矩阵仍由离线测试覆盖 |
 | Other semantics / 其他语义 | [Existing fixture provenance](../../test/fixtures/opencode/README.md) and offline suites / 既有 fixture 来源与离线套件 | Model tools, retry, interruption and compaction producer probes remain gaps / 模型工具、重试、中断与 compaction producer 探针仍有缺口 |
 
@@ -70,11 +74,15 @@ replay_opencode_upgrade() {
   done
   node scripts/opencode-upgrade.js "${args[@]}"
 }
-replay_opencode_upgrade 2.0.26 2.0.27 2.1.4 2.2.0 2.2.2 2.4.6 2.5.1
-replay_opencode_upgrade 2.0.26 2.5.1
+replay_opencode_upgrade 2.0.26 2.0.27 2.1.4 2.2.0 2.2.2 2.4.6 2.5.1 2.6.4 2.6.5 2.6.6 2.6.7
+replay_opencode_upgrade 2.0.26 2.6.7
+replay_opencode_upgrade 2.5.1 2.6.7
+replay_opencode_upgrade 2.6.4 2.6.7
 ```
 
-Both paths passed on 2026-12-12. Each step appends a shell command to the same session and imports a separate settled conversation. After the expected rejection of the initial 2.0.26 schema, every step checks all prior messages against HTTP and SQLite, reads Detail and exact Raw rows, and searches for each answer. From 2.2.2 the CLI also sends a prompt to a loopback server that returns fixed text. The real writers preserved the 2.2.2 inline reply alongside split 2.4.6 and 2.5.1 replies. The final sequential database contained seven shell commands, seven imports and three prompted sessions. This checks persistence and retrieval with synthetic inputs. Production databases, model quality and arbitrary upgrade paths remain untested. / 2026-12-12 两条路径均通过。每步向同一会话追加一条 Shell 命令，并另行导入一组已完成对话。起始 2.0.26 布局按预期被拒绝，之后每步都核对历史消息的 HTTP 与 SQLite 内容、Detail、逐行 Raw 及各回复的搜索结果。从 2.2.2 起，CLI 还向返回固定文本的本地回环服务发送提示。真实写入器保留了 2.2.2 内联回复以及 2.4.6 和 2.5.1 的分表回复。顺序升级最终包含七条命令、七组导入对话和三个提示会话。验证使用合成输入，未覆盖生产库、模型质量或任意升级组合。
+All four paths passed on 2026-12-28. Each step appends a shell command to the original session and imports a separate conversation. After the expected initial 2.0.26 rejection, each readable step checks the entire history against HTTP and SQLite, including Detail, exact Raw rows and answer searches. All four final databases contained an integer `doorbell` flag on the original session. / 2026-12-28 四条路径均通过。每步向最初的会话追加一条 Shell 命令，并另行导入一组对话。起始 2.0.26 库按预期被拒绝。每个可读步骤均对照 HTTP 与 SQLite 核验全部历史，包括 Detail、逐行 Raw 及回复搜索结果。四个最终数据库中，原会话均有整型 `doorbell` 标志。
+
+The sequential run ended with eleven commands, eleven imports and seven prompted sessions. Starting with 2.2.2, the CLI used a loopback server that streamed fixed replies. The 2.2.2 reply remained inline and the six later replies remained in `session_part`. The offline storage test also toggles `doorbell` from 0 to 1. We did not exercise restart wake-ups, production data or live models in this replay. / 顺序升级最终包含十一条命令、十一组导入对话和七个提示会话。从 2.2.2 起，CLI 使用本地回环服务返回固定流式回复。2.2.2 的回复保持内联，后续六条回复均保留在 `session_part`。离线存储测试另覆盖 `doorbell` 从 0 切换到 1。本轮升级复跑未测试重启唤醒，未使用生产数据或在线模型。
 
 ## Reports and failures / 报告与失败
 

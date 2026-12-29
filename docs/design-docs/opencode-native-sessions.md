@@ -2,11 +2,11 @@
 
 ## Scope and authority / 范围与依据
 
-The source-checkout adapter recognizes three native SQLite layouts verified against OpenCode **2.0.27**, **2.1.4**, **2.2.0**, **2.2.2**, **2.4.6**, and **2.5.1**. Admission uses the persisted schema, including the ordering indexes, because a newer database can still contain earlier sessions. The [compatibility matrix](opencode-compatibility-maintenance.md) records the pinned sources and verification scope. / 源码 checkout 适配器识别三种原生 SQLite 布局，分别以 OpenCode **2.0.27**、**2.1.4**、**2.2.0**、**2.2.2**、**2.4.6** 和 **2.5.1** 验证。新数据库可保留旧版本会话，读取器依据落盘结构及排序索引判断能否读取。[兼容矩阵](opencode-compatibility-maintenance.md)记录固定源码及验证范围。
+The source-checkout adapter recognizes four native SQLite layouts verified against OpenCode **2.0.27**, **2.1.4**, **2.2.0**, **2.2.2**, **2.4.6**, **2.5.1**, and **2.6.4–2.6.7**. Admission uses the persisted schema, including the ordering indexes, because a newer database can still contain earlier sessions. The [compatibility matrix](opencode-compatibility-maintenance.md) records the pinned sources and verification scope. / 源码 checkout 适配器识别四种原生 SQLite 布局，分别以 OpenCode **2.0.27**、**2.1.4**、**2.2.0**、**2.2.2**、**2.4.6**、**2.5.1** 和 **2.6.4–2.6.7** 验证。新数据库可保留旧版本会话，读取器依据落盘结构及排序索引判断能否读取。[兼容矩阵](opencode-compatibility-maintenance.md)记录固定源码及验证范围。
 
 The [research report](opencode-v2-adaptation-research.md) records upstream source, isolated real cases and evidence limitations. The [implementation plan](../exec-plans/active/2026-10-28-opencode-v2-adaptation.md) owns execution and verification status. Reader tests use minimized synthetic data with fixed upstream shapes; ordinary tests and product reads do not install or start OpenCode, call a model, or require an API key. / [研究报告](opencode-v2-adaptation-research.md)记录上游源码、隔离真实案例及证据边界；[实施计划](../exec-plans/active/2026-10-28-opencode-v2-adaptation.md)记录执行与验证状态。阅读器测试使用固定上游形态的最小合成数据；普通测试和产品读取不安装或启动 OpenCode、不调用模型、不要求 API key。
 
-A fresh 2.0.26 database lacks `project.time_archived` and returns `OPENCODE_SCHEMA_UNSUPPORTED`. In isolated tests, opening it with OpenCode 2.0.27 or 2.5.1 applied upstream migrations and made the earlier sessions readable. The Analyzer never migrates the source. / 新建的 2.0.26 库缺少 `project.time_archived`，会返回 `OPENCODE_SCHEMA_UNSUPPORTED`。隔离实测中，分别使用 OpenCode 2.0.27 或 2.5.1 打开旧库，由上游完成迁移后，分析器可以读取早期会话。分析器自身不迁移来源库。
+A fresh 2.0.26 database lacks `project.time_archived` and returns `OPENCODE_SCHEMA_UNSUPPORTED`. In isolated tests, opening it with OpenCode 2.0.27, 2.5.1 or 2.6.7 applied upstream migrations and made the earlier sessions readable. The Analyzer never migrates the source. / 新建的 2.0.26 库缺少 `project.time_archived`，会返回 `OPENCODE_SCHEMA_UNSUPPORTED`。隔离实测中，分别使用 OpenCode 2.0.27、2.5.1 或 2.6.7 打开旧库，由上游完成迁移后，分析器可以读取早期会话。分析器自身不迁移来源库。
 
 ## Source selection / 来源选择
 
@@ -21,6 +21,8 @@ The default data directory is `opencode` under `XDG_DATA_HOME`, falling back to 
 The runtime must provide the required built-in node:sqlite capabilities. A missing runtime capability or unsupported database profile produces a source-specific diagnostic rather than a successful empty index; other sources remain available. / 运行时须提供所需的内置 node:sqlite 能力。运行时能力缺失或数据库 profile 不支持时，给出来源专属诊断，不能以成功的空索引代替；其他来源仍可使用。
 
 ## Native evidence and mapping / 原生依据与映射
+
+The `opencode-2.6.7` profile requires the split layout with `session_part`, `time_busy` and an additional `session_v2.doorbell` integer column. The reader preserves this wake-up flag in the Raw session row and includes it in snapshot identity. It has no effect on message order or status. Unknown columns on captured tables still fail schema validation. / `opencode-2.6.7` 布局要求存在 `session_part`、`time_busy` 及新增的整型列 `session_v2.doorbell`。读取器在会话 Raw 行中保留该唤醒标志，并将它纳入快照标识计算。该标志不影响消息顺序或状态。采集表出现未知列时仍会拒绝读取。
 
 The reader captures `session_v2`, `session_message` and, where present, `session_part`. Message `seq` determines message order. Split assistant parts are read in `ordinal` order, followed by any remaining inline content, matching upstream history reads. Raw references carry the database, table, primary key and snapshot identity. For a split part, the key is the message ID and part ordinal. / 阅读器捕获 `session_v2`、`session_message` 及存在时的 `session_part`。消息按 `seq` 排列。分表后的助手片段按 `ordinal` 排列，再接仍存在的内联内容，与上游历史读取顺序一致。Raw 引用包含数据库、表、主键和快照身份；分表片段以消息 ID 和片段序号为主键。
 
