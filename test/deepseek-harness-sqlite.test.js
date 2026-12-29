@@ -73,6 +73,26 @@ test('DeepSeek never counts a separate full-text search cache as Session storage
 });
 
 for (const codec of [0, 1]) {
+  test(`DSH SQLite schema 3 History locates a format 4 file by its Raw attachment name (codec=${codec})`, async t => {
+    const f = await fixture(t);
+    f.session('named', 1);
+    const record = user(0, 'see attached');
+    const name = '笔记-note.txt';
+    record.data.content.push({ type: 'file', attachment: { name, bytes: 10, attachmentId: 'sha256:' + sha('attachment') } });
+    f.insert(1, record, codec);
+    f.db.close();
+    const before = await contents(f.dir);
+    const service = await createHistoryService({ source: 'deepseek-harness', repo: f.repoRoot, dshHome: f.sourceHome });
+    t.after(() => service.close());
+    const hits = await service.execute('search', { query: name, layer: 'raw', kind: record.type, presentation: 'full' });
+    assert.equal(hits.items.length, 1);
+    const read = await service.execute('read', { refs: [hits.items[0].ref], parts: ['raw'], presentation: 'full' });
+    const raw = JSON.parse(read.items[0].parts[0].text);
+    assert.equal(raw.sourceLocator.seq, 0);
+    assert.deepEqual(JSON.parse(raw.raw), record);
+    assert.deepEqual(await contents(f.dir), before);
+  });
+
   test(`DSH SQLite schema 3 keeps the format 4 environment ID searchable across a fork (codec=${codec})`, async t => {
     const f = await fixture(t);
     const id = 'saved-env-rc2';

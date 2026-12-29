@@ -624,6 +624,47 @@ function protocolSearchText(type, data) {
   }
 }
 
+// Both pinned format 4 writers keep the display name on the individual
+// reference. Never resolve an attachment or descend into opaque media.
+function attachmentDisplayName(block) {
+  if (block?.type !== 'image' && block?.type !== 'file') return '';
+  const ref = block.attachment;
+  if (!isPlainRecord(ref) || ref.type !== undefined || typeof ref.attachmentId !== 'string'
+      || !/^sha256:[a-f0-9]{64}$/.test(ref.attachmentId) || !nonNegativeSafeInteger(ref.bytes)) return '';
+  const { name } = ref;
+  if (typeof name !== 'string' || name.length > 255 || !name.trim() || name === '.' || name === '..'
+      || /[/\\\x00-\x1f\x7f]/.test(name) || /^\s*data:/i.test(name)) return '';
+  if (block.type === 'file') return Buffer.byteLength(name) <= 255 ? name : '';
+  return ref.bytes > 0 && positiveSafeInteger(ref.width) && positiveSafeInteger(ref.height)
+    && ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(ref.mediaType) ? name : '';
+}
+
+function contentAttachmentNames(message, role) {
+  if (!isPlainRecord(message) || message.type !== undefined || message.role !== role) return '';
+  const names = [];
+  for (const block of textContentBlocks(message.content)) {
+    const name = attachmentDisplayName(block);
+    if (name) names.push(name);
+  }
+  return names.join('\n');
+}
+
+// Only inspect native content slots. Tool arguments, nested metadata and
+// plugin payloads keep their existing search projections.
+function rawAttachmentNames(type, data) {
+  if (data.type !== undefined) return '';
+  switch (type) {
+    case 'user/message': return contentAttachmentNames(data, 'user');
+    case 'tool/result': return contentAttachmentNames(data.message, 'tool');
+    case 'tool/ptc-dispatch': return contentAttachmentNames(data);
+    case 'agent/inbox/spliced':
+      return Array.isArray(data.inserted)
+        ? data.inserted.map(message => contentAttachmentNames(message, 'user')).filter(Boolean).join('\n')
+        : '';
+    default: return '';
+  }
+}
+
 function packedRowSummary(record) {
   const count = Array.isArray(record?.data?.texts)
     ? record.data.texts.length
@@ -650,7 +691,7 @@ function makeSourceLocator(sourceFile, recordOrdinal, seq = null, seqEnd = null)
   };
 }
 
-function makeRawEvent(record, recordOrdinal, sourceFile, sessionId) {
+function makeRawEvent(record, recordOrdinal, sourceFile, sessionId, version) {
   const recordType = typeof record?.type === 'string' ? record.type : '';
   const packed = recordType === 'text-chunks'
     || recordType === 'reasoning-chunks'
@@ -691,6 +732,10 @@ function makeRawEvent(record, recordOrdinal, sourceFile, sessionId) {
   } else {
     preview = protocolPreview(recordType, data, record.ignorable);
     searchText = protocolSearchText(recordType, data);
+    if (version === 4) {
+      const names = rawAttachmentNames(recordType, data);
+      if (names) searchText += '\n' + names;
+    }
   }
   const payloadType = recordType;
   const role = recordType === 'user/message' && isDeepSeekHumanUserMessageSource(data.source)
@@ -3217,7 +3262,7 @@ async function reconstructSessionArtifact(
   );
   session._compression = compression;
   session._torn = prefix.torn === true;
-  const rawHeader = makeRawEvent({ ...header, type: 'session' }, 0, relFile, session.id);
+  const rawHeader = makeRawEvent({ ...header, type: 'session' }, 0, relFile, session.id, header.version);
   rawHeader.sourceLocator.sessionId = session.id;
   session.rawEvents.push(rawHeader);
   let expectedSeq = 0;
@@ -3286,7 +3331,7 @@ async function reconstructSessionArtifact(
     // facts directly from the physical row and never calls the lossless
     // per-member decoder.
     const packed = header.version === 0 ? storage.decodePackedStorageRecordFacts(record) : null;
-    const raw = makeRawEvent(record, index, relFile, session.id);
+    const raw = makeRawEvent(record, index, relFile, session.id, header.version);
     raw.sourceLocator.sessionId = session.id;
     session.rawEvents.push(raw);
     if (packed) {
