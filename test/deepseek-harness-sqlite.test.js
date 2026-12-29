@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { appendFileSync, unlinkSync, writeFileSync } = require('node:fs');
 const fs = require('node:fs/promises');
+const { DatabaseSync } = require('node:sqlite');
 const path = require('node:path');
 const { zstdCompressSync } = require('node:zlib');
 const { buildDeepSeekIndex, discoverDeepSeekProjects, deepSeekAdapter, readDeepSeekRawRecord } = require('../src/deepseek-harness');
@@ -47,6 +48,72 @@ for (const version of [2, 3]) {
     await assert.rejects(readDeepSeekRawRecord(index, session, raw), { code: 'INDEXED_SOURCE_STALE' });
     await assert.rejects(buildEventDetailForSession(index, session, raw.rawId, 'raw'), { code: 'INDEXED_SOURCE_STALE' });
     await assert.rejects(materializeSessionForIndex(index, indexed), { code: 'INDEXED_SOURCE_STALE' });
+  });
+}
+
+test('DeepSeek never counts a separate full-text search cache as Session storage', async t => {
+  const f = await fixture(t);
+  f.session('live', 1);
+  f.insert(1, user(0, 'readable'));
+  f.db.close();
+  // A custom search index path can be inside the sessions root.
+  const cache = path.join(f.sourceHome, 'session-search', sha('cache') + '.sqlite');
+  await fs.mkdir(path.dirname(cache));
+  const db = new DatabaseSync(cache);
+  try {
+    db.exec('CREATE TABLE sessions(session_key INTEGER PRIMARY KEY, session_id TEXT UNIQUE, cwd TEXT, created_at INTEGER)');
+    db.prepare('INSERT INTO sessions VALUES (1, ?, ?, 1)').run('cache-only', f.repoRoot);
+  } finally {
+    db.close();
+  }
+  assert.equal((await discoverDeepSeekProjects(f))[0].sessionCount, 1);
+  const index = await buildDeepSeekIndex(f);
+  assert.deepEqual(index.sessions.map(s => s.sourceSessionId), ['live']);
+  assert.equal(index.sourceDiagnostics.totalCount, 0);
+});
+
+for (const codec of [0, 1]) {
+  test(`DSH SQLite schema 3 keeps the format 4 environment ID searchable across a fork (codec=${codec})`, async t => {
+    const f = await fixture(t);
+    const id = 'saved-env-rc2';
+    const change = { type: 'environment/change', seq: 1, time: 1235, data: { id } };
+    await f.legacy(f.session('parent', 1));
+    f.insert(1, user(0, 'before'), codec);
+    f.insert(1, change, codec);
+    f.insert(1, user(2, 'after'), codec);
+    f.session('child', 2, { isSeeded: true, parentSession: 'parent' }, 2);
+    f.insert(2, { type: 'session/end-seed', time: 1237, seq: 2, data: { inherited: true } }, codec);
+    f.insert(2, user(3, 'child'), codec);
+    f.db.close();
+    const before = await contents(f.dir);
+    const index = await buildDeepSeekIndex(f);
+    assert.equal(index.sourceDiagnostics.totalCount, 0);
+    assert.equal(index.sessions.length, 2);
+    for (const indexed of index.sessions) {
+      const session = await materializeSessionForIndex(index, indexed);
+      const raw = session.rawEvents[2];
+      assert.equal(session.projectAssociation, f.repoRoot);
+      assert.deepEqual(JSON.parse((await readDeepSeekRawRecord(index, session, raw)).raw), change);
+      const event = session.logicalEvents.find(item => item.subtype === change.type);
+      if (session.id === 'deepseek-harness:child') {
+        assert.equal(raw.forkSegment, 'inherited_context');
+        assert.equal(session.inheritedContext.protocolEventCount, 1);
+        assert.equal(event, undefined);
+      } else {
+        assert.equal(event.layer, 'protocol');
+        assert.equal(event.severity, 'normal');
+        assert.deepEqual(event.sourceLocator, raw.sourceLocator);
+      }
+    }
+    const service = await createHistoryService({ source: 'deepseek-harness', repo: f.repoRoot, dshHome: f.sourceHome });
+    t.after(() => service.close());
+    const hits = await service.execute('search', { query: id, layer: 'protocol', kind: change.type, presentation: 'full' });
+    assert.equal(hits.items.length, 1);
+    assert.equal(hits.items[0].sessionId, 'deepseek-harness:parent');
+    const read = await service.execute('read', { refs: [hits.items[0].ref], parts: ['raw'], presentation: 'full' });
+    const raw = await service.execute('read', { refs: read.items[0].rawRefs, parts: ['raw'], presentation: 'full' });
+    assert.match(raw.items[0].parts[0].text, /saved-env-rc2/);
+    assert.deepEqual(await contents(f.dir), before);
   });
 }
 

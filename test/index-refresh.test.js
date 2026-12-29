@@ -419,6 +419,31 @@ test('an unreadable saved Claude tool output hides no Session and prevents index
   assert.deepEqual(sessionIds(await refresh(next)), sessionIds(full));
 });
 
+// DSH 0.4.0-rc.2 (29eacede), session-persistence-jsonl/src/deletion.ts.
+test('DeepSeek refresh ignores deletion residue even if the Session ID is reused', async t => {
+  const project = await jsonlProject(t, 'deepseek-harness');
+  const target = path.join(project.home, 'project', 'old', 'session.v4.jsonl');
+  await project.write('old', project.repo, target);
+  const refresh = refresher(t, project.source, project);
+  const full = await refresh();
+  assert.equal(full.index.sessions.length, 3);
+  const residue = path.dirname(target) + '~deleting-0123456789ab';
+  await fsp.rename(path.dirname(target), residue);
+  const remaining = await refresh(full);
+  assert.equal(remaining.code, undefined);
+  assert.equal(remaining.index.sessionsById.has('deepseek-harness:old'), false);
+  assert.equal(remaining.index.sessions.length, 2);
+  await project.write('old', project.repo, target);
+  const reused = await refresh(remaining);
+  assert.equal(reused.code, undefined);
+  assert.deepEqual(sessionIds(reused), sessionIds(full));
+  assert.equal(reused.index.sourceDiagnostics.totalCount, 0);
+  const adapter = requireSourceAdapter(project.source);
+  const projects = await adapter.discoverProjects({ sourceHome: project.home });
+  assert.equal(projects.find(p => p.repoRoot === project.repo).sessionCount, 3);
+  assert.deepEqual(await fsp.readdir(residue), ['session.v4.jsonl']);
+});
+
 test('a leftover JSONL copy of an imported DeepSeek Session does not stop a refresh', async (t) => {
   const f = await deepseekSqlite.fixture(t);
   const header = { version: 4, id: 'moved', cwd: f.repoRoot, createdAt: 1234, isSeeded: false, delegationDepth: 0 };

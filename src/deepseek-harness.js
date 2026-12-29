@@ -65,8 +65,8 @@ const DSH_FORK_SEGMENTS = Object.freeze([
 ]);
 
 
-// Union of accepted v0 and v4 event vocabularies through DSH 0.3.0-rc.5
-// (42235f1263, packages/core/session/src/known-event-types.ts).
+// Union of accepted v0 and v4 event vocabularies through DSH 0.4.0-rc.2
+// (29eacede0b, packages/core/session/src/known-event-types.ts).
 // Known but unmodeled events stay in Protocol. Preserve unknown records with
 // a warning so new and third-party events remain visible.
 const KNOWN_DS_EVENT_TYPES = new Set([
@@ -90,6 +90,7 @@ const KNOWN_DS_EVENT_TYPES = new Set([
   'feedback/message-put',
   'deliverables/presented',
   'developer/message',
+  'environment/change',
   'system/message',
   'image/offload',
   'model/selection',
@@ -3754,7 +3755,9 @@ async function reconstructSessionArtifact(
       session.logicalEvents.push(logical);
       pruneRows.push({ event, raw, logical });
     } else {
-      const knownUnmodeled = KNOWN_DS_EVENT_TYPES.has(event.type);
+      const knownUnmodeled = KNOWN_DS_EVENT_TYPES.has(event.type)
+        && (event.type !== 'environment/change'
+          || (header.version === 4 && typeof data.id === 'string' && data.id.trim().length > 0));
       const subtype = knownUnmodeled ? event.type : 'unknown_event';
       session.logicalEvents.push(makeProtocolEvent(session.id, event, raw, subtype, {
         label: knownUnmodeled ? i18n.eventKindLabel(event.type) : `Unknown event type: ${event.type}`,
@@ -3904,7 +3907,7 @@ async function collectArtifactFiles(root, signal, onDiagnostic, onAccessFailure)
   const out = [];
   let fileCount = 0;
   let excludedFileCount = 0;
-  async function walk(dir) {
+  async function walk(dir, depth) {
     throwIfAborted(signal);
     let entries;
     try {
@@ -3934,10 +3937,15 @@ async function collectArtifactFiles(root, signal, onDiagnostic, onAccessFailure)
         message: `DeepSeek session directory contains both encodings for format ${highestVersion}; keep only one encoding of the selected generation.` });
     } else if (selected.length) out.push(path.join(dir, selected[0].entry.name));
     for (const entry of entries) {
-      if (entry.isDirectory() && !(dir === root && entry.name === '.segments')) await walk(path.join(dir, entry.name));
+      if (!entry.isDirectory()) continue;
+      if (depth === 0 && (entry.name === '.segments' || entry.name.startsWith('.dsh-mkdir-'))) continue;
+      // DSH 0.4.0-rc.2 removes a Session from lookup by renaming it inside
+      // its project. Only the writer cleans up the residual directory.
+      if (depth === 1 && entry.name.includes('~deleting-')) continue;
+      await walk(path.join(dir, entry.name), depth + 1);
     }
   }
-  await walk(root);
+  await walk(root, 0);
   throwIfAborted(signal);
   return { files: out, fileCount, excludedFileCount };
 }
