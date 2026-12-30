@@ -45,6 +45,109 @@ async function matchBoth(f, needle, layer, count = 1) {
   }
 }
 
+// A plugin can supply an opaque environment ID. Both project and session
+// Raw search also match previews, independently of the searchText field.
+for (const [version, compressed] of [[0, false], [4, false], [4, true]]) {
+  test(`DeepSeek v${version} environment previews exclude data URLs while Raw preserves the ID (compressed=${compressed})`, async t => {
+    const ids = ['data:text/plain,private-marker', 'data:image/png;base64,U0VDUkVUTUFSS0VS', 'saved-environment'];
+    const records = ids.map((id, seq) => row('environment/change', seq, { id }));
+    const f = await fixture(t, records, version, compressed);
+    for (const layer of ['raw', 'protocol']) {
+      await matchBoth(f, 'private-marker', layer, 0);
+      await matchBoth(f, 'U0VDUkVUTUFSS0VS', layer, 0);
+      await matchBoth(f, 'saved-environment', layer);
+    }
+    for (const record of records) {
+      const raw = f.session.rawEvents[record.seq + 1];
+      const expected = record.data.id.startsWith('data:') ? '[data URL omitted]' : record.data.id;
+      assert.equal(raw.preview, expected);
+      const original = await deepSeekAdapter.readRawRecord(f.index, f.session, raw);
+      assert.deepEqual(JSON.parse(original.raw), record);
+    }
+  });
+}
+
+// DSH 0.3.0-rc.5 and 0.4.0-rc.2 store names on individual content blocks.
+// A tool may return an image without mentioning its name anywhere else.
+function imageBlock(name) {
+  return { type: 'image', attachment: {
+    attachmentId: 'sha256:' + 'a'.repeat(64), name, mediaType: 'image/png', width: 12, height: 9, bytes: 98,
+  } };
+}
+
+for (const compressed of [false, true]) {
+  test(`DeepSeek format 4 Raw search finds tool attachment names without changing the result (compressed=${compressed})`, async t => {
+    const image = imageBlock('视图 final.png');
+    const result = row('tool/result', 1, { turn: 1, step: 1, message: {
+      id: 'receipt', role: 'tool', source: { kind: 'tool', callId: 'capture' }, toolCallId: 'capture',
+      content: [...text('capture complete'), image, imageBlock('other-name.png')],
+    } }, { sourceEventSeqs: [0], surfaceOp: 'append' });
+    const f = await fixture(t, [
+      row('tool/call', 0, { turn: 1, step: 1, callId: 'capture', name: 'screenshot', arguments: '{}' }),
+      result,
+    ], 4, compressed);
+    for (const name of ['视图 FINAL.png', 'other-name.png']) {
+      await matchBoth(f, name, 'raw');
+      await matchBoth(f, name, 'main', 0);
+      await matchBoth(f, name, 'protocol', 0);
+    }
+    await matchBoth(f, 'capture complete', 'main');
+    await matchBoth(f, 'capture complete', 'raw');
+    await matchBoth(f, image.attachment.attachmentId, 'raw', 0);
+    await matchBoth(f, 'image/png', 'raw', 0);
+    const [operation] = f.session.logicalEvents.filter(e => e.layer === 'main');
+    assert.deepEqual(operation.rawRefs.map(ref => ref.sourceLocator.seq), [0, 1]);
+    const raw = await deepSeekAdapter.readRawRecord(f.index, f.session, f.session.rawEvents[2]);
+    assert.equal(raw.rawId, operation.rawRefs[1].rawId);
+    assert.deepEqual(JSON.parse(raw.raw), result);
+  });
+}
+
+test('DeepSeek Raw search uses only durable attachment names on native format 4 content', async t => {
+  const file = { type: 'file', attachment: { name: 'empty-note.txt', bytes: 0, attachmentId: 'sha256:' + 'b'.repeat(64) } };
+  const message = { id: 'prompt', role: 'user', source: { kind: 'user' }, content: [...text('caption'), file, imageBlock('upload.png')] };
+  const f = await fixture(t, [
+    row('agent/inbox/spliced', 0, { target: 'next-turn', start: 0, inserted: [message] }),
+    row('user/message', 1, message, { surfaceOp: 'append' }),
+    row('tool/ptc-dispatch', 2, { rootCallId: 'outer', parentCallId: 'outer', subCallId: 'child', name: 'read_image',
+      arguments: { nested: imageBlock('argument.png') }, isError: false, content: [imageBlock('returned.png')] }),
+  ]);
+  for (const name of ['empty-note.txt', 'upload.png']) {
+    await matchBoth(f, name, 'raw', 2);
+    await matchBoth(f, name, 'main', 0);
+    await matchBoth(f, name, 'protocol', 0);
+  }
+  await matchBoth(f, 'returned.png', 'raw');
+  await matchBoth(f, 'returned.png', 'protocol', 0);
+  await matchBoth(f, 'argument.png', 'raw', 0);
+  const v0 = await fixture(t, [row('user/message', 0, message, { surfaceOp: 'append' })], 0);
+  await matchBoth(v0, 'upload.png', 'raw', 0);
+});
+
+test('DeepSeek Raw search keeps media, malformed references and nested imitations opaque', async t => {
+  const content = [
+    ...text('visible caption'), imageBlock('data:plot.png'),
+    ...[undefined, {}, 'folder/hidden.png', 'folder\\hidden.png', 'data:,hidden', 'DaTa:;base64,hidden', 'hidden\n.png',
+      'hidden' + 'x'.repeat(250)].map(imageBlock),
+    { type: 'image', data: 'hiddenData', text: 'hiddenText', attachment: { name: 'hiddenIncomplete.png' } },
+    { type: 'image', attachment: { ...imageBlock('hiddenInvalid.png').attachment, attachmentId: 'not-a-digest' } },
+    { type: 'image', attachment: { ...imageBlock('hiddenSize.png').attachment, width: 0 } },
+    { type: 'image', attachment: { ...imageBlock('hiddenNested.png').attachment, type: 'redacted_thinking' } },
+    { type: 'file', attachment: { name: 'hidden' + '字'.repeat(84), bytes: 1, attachmentId: 'sha256:' + 'f'.repeat(64) } },
+    { type: 'image', attachment: { ...imageBlock('safe.png').attachment, signature: 'hiddenSignature' }, data: 'hiddenBytes' },
+    { type: 'audio', attachment: imageBlock('hiddenAudio.png').attachment },
+  ];
+  const f = await fixture(t, [
+    row('user/message', 0, { id: 'u', role: 'user', source: { kind: 'user' }, content }, { surfaceOp: 'append' }),
+    row('hook/result', 1, { content: [imageBlock('hiddenHook.png')] }),
+    row('tool/call', 2, { turn: 1, step: 1, name: 'read', callId: 'c', arguments: JSON.stringify(imageBlock('hiddenArg.png')) }),
+  ]);
+  await matchBoth(f, 'visible caption', 'raw');
+  await matchBoth(f, 'safe.png', 'raw');
+  await matchBoth(f, 'data:plot.png', 'raw');
+  for (const layer of ['main', 'protocol', 'raw']) await matchBoth(f, 'hidden', layer, 0);
+});
+
 for (const version of [0, 4]) for (const compressed of [false, true]) {
   test(`DeepSeek full text and independent result search (v${version}, compressed=${compressed})`, async t => {
     const user = row('user/message', 0, { id: 'u', role: 'user', source: { kind: 'user' },

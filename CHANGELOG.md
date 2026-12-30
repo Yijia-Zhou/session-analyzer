@@ -4,6 +4,10 @@
 
 ### English
 
+- Raw search in the viewer and History now finds DeepSeek Harness format 4 records by image or file name without opening the attachment.
+
+- Show the saved environment ID from DeepSeek Harness 0.4.0-rc.2 in Protocol and keep the session in its original project. Refresh now skips JSONL folders left behind during deletion.
+
 - Read fresh and upgraded OpenCode 2.6.5–2.6.7 databases with the new `session_v2.doorbell` column. Earlier sessions remain searchable after OpenCode migrates the database.
 
 - When an indexing status check fails, the viewer retries temporary errors and lets you continue checking the same job. If the result cannot be loaded, the viewer tells you that indexing finished.
@@ -57,6 +61,10 @@
 - Skip browser CI for narrowly classified documentation-only pull requests while retaining Node and package checks; execute publish-workflow release checks once through the guarded directory dry-run.
 
 ### 中文
+
+- 在查看器和 History 的 Raw 搜索中，可按图片或文件名找到对应的 DeepSeek Harness 格式 4 记录。搜索时不打开附件。
+
+- 在 Protocol 中显示 DeepSeek Harness 0.4.0-rc.2 记录的已保存环境 ID，保留会话原有的项目归属。刷新时跳过删除过程中残留的 JSONL 目录。
 
 - 支持读取带有 `session_v2.doorbell` 列的 OpenCode 2.6.5–2.6.7 新建库和升级库。OpenCode 迁移数据库后，仍可搜索早期会话。
 
