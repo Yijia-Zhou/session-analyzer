@@ -161,6 +161,65 @@ test('exported viewer runs from a subpath with only static files', { timeout: 12
   assert.equal(await page.locator('#timeline .event.selected').count(), 0);
 });
 
+test('manual folds stay isolated across two same-origin Codex exports and the live viewer', { timeout: 120000 }, async (t) => {
+  const fixture = await createStaticExportFixture();
+  t.after(() => fs.rm(fixture.directory, { recursive: true, force: true }));
+  const { id: sessionId, relativeFile } = fixture.sessions[0];
+  const first = await startStaticSite(t, fixture, { locales: ['en'] });
+  const rollout = path.join(fixture.codexHome, relativeFile);
+  await fs.writeFile(rollout, (await fs.readFile(rollout, 'utf8')).replace('Synthetic work in', 'Revised work in'));
+  const second = await startStaticSite(t, fixture, { locales: ['en'], out: path.join(fixture.directory, 'revised') });
+  assert.notEqual(first.transport.config.dataVersion, second.transport.config.dataVersion);
+  const { events } = await first.transport.request(`/api/sessions/${sessionId}/timeline?limit=10`);
+  const user = events.find((event) => event.kind === 'user_message');
+  assert.ok(user);
+
+  const live = await createHistoryService({ source: 'codex', codexHome: fixture.codexHome,
+    repo: fixture.repo, projectPathSemantics: 'posix' });
+  t.after(() => live.close());
+  const server = live.createViewerServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ locale: 'en-US' });
+  page.setDefaultTimeout(15000);
+  // Republish at one URL so neither origin nor pathname distinguishes the exports.
+  let published = first;
+  await page.route(`${origin}/viewer/**`, async (route) => {
+    const url = route.request().url().replace(origin, published.origin);
+    await route.fulfill({ response: await route.fetch({ url }) });
+  });
+  const toggle = page.locator(`#timeline .kind-user-message[data-event-id="${user.id}"] .eventToggle`);
+  const reset = page.locator('#resetFoldsBtn');
+  async function assertFolded(folded) {
+    assert.equal(await toggle.getAttribute('aria-expanded'), String(!folded));
+    assert.equal(await reset.isVisible(), folded);
+  }
+  async function openSession(site, folded) {
+    if (site) published = site;
+    await page.goto(site ? `${origin}/viewer/` : origin);
+    await page.locator(`.sessionItem[data-session-id="${sessionId}"]`).click();
+    const { indexRevision } = await page.evaluate(() => window.sessionAnalyzer.getSnapshot());
+    if (site) assert.equal(indexRevision, site.transport.config.dataVersion);
+    else assert.equal(typeof indexRevision, 'number');
+    await assertFolded(folded);
+  }
+
+  for (const site of [first, second, null]) {
+    await openSession(site, false);
+    await toggle.click();
+    await assertFolded(true);
+  }
+  await openSession(first, true);
+  await reset.click();
+  await assertFolded(false);
+  await openSession(second, true);
+  await openSession(null, true);
+  await openSession(first, false);
+});
+
 test('the browser exposes export locale options and hides omitted raw actions', { timeout: 120000 }, async (t) => {
   const fixture = await createStaticExportFixture();
   t.after(() => fs.rm(fixture.directory, { recursive: true, force: true }));

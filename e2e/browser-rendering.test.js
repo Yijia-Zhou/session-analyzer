@@ -436,14 +436,13 @@ test('browser Wave 1C M2 append preserves the active prefix context reveal slot 
   assert.ok(operation && nested);
   const { page } = await openWave1cM2App(t, index, {
     locale: 'en',
+    foldOverrides: { [fixture.sessionId]: { [operation.id]: 'hidden' } },
     localStorage: {
       'sessionAnalyzer.customProfiles': JSON.stringify([collapsedProfile]),
       'sessionAnalyzer.profile': collapsedProfile.id,
-      'sessionAnalyzer.overrides': JSON.stringify({
-        [fixture.sessionId]: { [operation.id]: 'hidden' },
-      }),
     },
   });
+  await page.locator('#resetFoldsBtn').waitFor();
   const nestedCard = page.locator(`#timeline .event[data-event-id="${nested.id}"]`);
   await nestedCard.click();
   const affordance = nestedCard.locator('[data-action="reveal-context-parent"]');

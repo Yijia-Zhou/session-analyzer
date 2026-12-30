@@ -43,7 +43,7 @@ function portableProjection(value, { indexRevision, imageUrl, sourceHome } = {})
   return visit(value);
 }
 
-function portableStatePayload({ snapshotId, ...payload }, config, sourceHome, rules) {
+function portableStatePayload({ snapshotId, foldScope, ...payload }, config, sourceHome, rules) {
   const sourceConfigs = Object.fromEntries(Object.entries(payload.sourceConfigs || {}).map(([kind, value]) => [kind,
     kind === 'codex' ? { home: '.', projectPathRules: rules || (value.projectPathRules || []).map((rule) => ({
       ...rule, path: portableSourcePath(rule.path, sourceHome),

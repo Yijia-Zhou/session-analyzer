@@ -422,7 +422,8 @@ test('conversation profile keeps plan updates and user input requests expanded',
 
 test('override normalization drops malformed branches and retains valid manual states', () => {
   assert.deepEqual(plain(folding.normalizeOverrides({
-    sessionA: { event1: 'expanded', event2: 'invalid', event3: 'collapsed' },
+    '': { event1: 'hidden' },
+    sessionA: { event1: 'expanded', event2: 'invalid', event3: 'collapsed', '': 'summary' },
     sessionB: 'malformed',
     sessionC: null,
   })), {

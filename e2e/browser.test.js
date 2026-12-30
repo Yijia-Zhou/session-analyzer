@@ -24,6 +24,7 @@ const {
   buildFixtureIndex,
   materializeIndexedSession,
   openApp,
+  readLiveFolds,
   openWave1cM1App,
   latestWave1cM1Lifecycle,
   switchHiddenLocale,
@@ -1381,10 +1382,10 @@ test('browser fork-point navigation temporarily reveals a profile-hidden target 
   const { page } = await openWave1cM1App(t, fixture.index, {
     locale: 'en',
     skipProjectReindex: true,
+    foldOverrides: savedOverrides,
     localStorage: {
       'sessionAnalyzer.customProfiles': JSON.stringify([hiddenAssistantProfile]),
       'sessionAnalyzer.profile': hiddenAssistantProfile.id,
-      'sessionAnalyzer.overrides': JSON.stringify(savedOverrides),
     },
   });
 
@@ -1403,11 +1404,10 @@ test('browser fork-point navigation temporarily reveals a profile-hidden target 
     false,
     'fork-point navigation reveal is not a temporaryEventReveal membership probe',
   );
-  assert.equal(
-    await page.evaluate(({ sessionId, eventId }) => (
-      JSON.parse(localStorage.getItem('sessionAnalyzer.overrides'))?.[sessionId]?.[eventId]
-    ), { sessionId: fixture.parentId, eventId: targetEventId }),
-    'hidden',
+  await page.locator('#resetFoldsBtn').waitFor();
+  assert.deepEqual(
+    JSON.parse(await readLiveFolds(page)),
+    savedOverrides,
     'fork-point reveal must not overwrite the saved folding override',
   );
   assert.equal(await page.evaluate(() => window.__wave1cM1.evidence.revisions.some(
@@ -2148,7 +2148,7 @@ test('browser projects source-backed Cache Observation evidence and navigates Ma
     document.querySelector(`#timeline .event[data-event-id="${CSS.escape(eventId)}"] .cacheDiscontinuityAffordance`)
   ), mainEventId);
   await page.keyboard.press('Escape');
-  const overridesBeforeNavigation = await page.evaluate(() => localStorage.getItem('sessionAnalyzer.overrides'));
+  const overridesBeforeNavigation = await readLiveFolds(page);
 
   await affordance.click();
   await page.waitForFunction(({ eventId }) => (
@@ -2194,10 +2194,7 @@ test('browser projects source-backed Cache Observation evidence and navigates Ma
   ), { eventId: mainEventId });
   await expectInputValue(page, '#searchKindSelect', 'assistant_message');
   assert.equal(await page.locator('#timeline .temporaryReferenceReveal').count(), 0);
-  assert.equal(
-    await page.evaluate(() => localStorage.getItem('sessionAnalyzer.overrides')),
-    overridesBeforeNavigation,
-  );
+  assert.equal(await readLiveFolds(page), overridesBeforeNavigation);
   assert.equal(await page.locator(`#timeline .event[data-event-id="${mainEventId}"] .cacheDiscontinuityAffordance`).count(), 1);
 
   await switchHiddenLocale(page, 'zh-CN');

@@ -120,14 +120,14 @@ const DETAIL_VIEW_ORIGIN_SEARCH = 'searchTransient';
 const DETAIL_VIEW_ORIGIN_USER = 'userConfirmed';
 const LEGACY_REPO_STORAGE_KEY = 'sessionAnalyzer.repoRoot';
 const CUSTOM_PROFILES_KEY = 'sessionAnalyzer.customProfiles';
-const OVERRIDES_KEY = 'sessionAnalyzer.overrides';
+const preferenceStorage = require('./preference-storage');
+const folds = require('./fold-preferences').createFoldPreferences(preferenceStorage);
 const LOCALE_STORAGE_KEY = 'sessionAnalyzer.locale';
 const DISPLAY_STATES = foldingApi.DISPLAY_STATES;
 const CONDITION_DISPLAY_STATES = foldingApi.CONDITION_DISPLAY_STATES;
 const EDITABLE_KIND_GROUPS = foldingApi.EDITABLE_KIND_GROUPS;
 const CONDITION_DEFINITIONS = foldingApi.CONDITION_DEFINITIONS;
 const normalizeRules = foldingApi.normalizeRules;
-const normalizeOverrides = foldingApi.normalizeOverrides;
 const evaluateDisplayStateFromRules = foldingApi.displayStateFromRules;
 const inheritedCodeModeRequestState = foldingApi.inheritedCodeModeRequestState;
 const inspectorChipValues = eventChipsApi.inspectorChipValues;
@@ -172,7 +172,7 @@ const initialTimelineEventState = timelineEventStateApi.createTimelineEventState
 const timelineCardLifecycle = timelineCardLifecycleApi.createTimelineCardLifecycle();
 
 function browserLocale() {
-  const saved = localStorage.getItem(LOCALE_STORAGE_KEY);
+  const saved = preferenceStorage.getItem(LOCALE_STORAGE_KEY);
   if (saved) return i18n.resolveLocale(saved);
   return i18n.resolveLocale(navigator.languages?.[0] || navigator.language || '');
 }
@@ -329,12 +329,12 @@ const state = {
   profiles: [],
   builtinProfiles: [],
   customProfiles: readJsonStorage(CUSTOM_PROFILES_KEY, []),
-  profileId: localStorage.getItem('sessionAnalyzer.profile') || 'narrative',
+  profileId: preferenceStorage.getItem('sessionAnalyzer.profile') || 'narrative',
   previousProfileBeforeMetric: '',
   previousLayerBeforeProtocol: '',
   dirtyProfileDecisionPending: null,
   profileDraft: null,
-  layerId: localStorage.getItem('sessionAnalyzer.layer') || 'main',
+  layerId: preferenceStorage.getItem('sessionAnalyzer.layer') || 'main',
   mainPresentationId: 'timeline',
   trajectoryPresentationState: {
     context: '',
@@ -343,7 +343,6 @@ const state = {
     scrollLeft: 0,
   },
   trajectorySearchRefreshFrame: 0,
-  overrides: normalizeOverrides(readJsonStorage(OVERRIDES_KEY, {})),
   detailCache: {},
   detailErrors: {},
   detailPending: {},
@@ -788,7 +787,7 @@ function applyStaticLocale() {
 
 function readJsonStorage(key, fallback) {
   try {
-    const value = JSON.parse(localStorage.getItem(key) || 'null');
+    const value = JSON.parse(preferenceStorage.getItem(key) || 'null');
     return value == null ? fallback : value;
   } catch {
     return fallback;
@@ -796,7 +795,7 @@ function readJsonStorage(key, fallback) {
 }
 
 function writeJsonStorage(key, value) {
-  localStorage.setItem(key, JSON.stringify(value));
+  preferenceStorage.setItem(key, JSON.stringify(value));
 }
 
 function abortableDelay(ms, signal) {
@@ -3181,8 +3180,7 @@ function refreshAppendedSearchHighlights(suffixEvents, owners, baseTimelineIndex
 }
 
 function persistedDisplayOverride(eventId) {
-  const sessionOverrides = state.overrides[state.selectedSessionId] || {};
-  return sessionOverrides[eventId] || '';
+  return folds.get(state.selectedSessionId, eventId);
 }
 
 function waitForTimelineIdle() {
@@ -3786,11 +3784,19 @@ function profileDirty() {
   return JSON.stringify(state.profileDraft?.rules || {}) !== JSON.stringify(base.rules || {});
 }
 
-function saveCustomProfiles() {
-  state.customProfiles = normalizeProfiles(state.customProfiles);
-  writeJsonStorage(CUSTOM_PROFILES_KEY, state.customProfiles);
+function saveCustomProfiles(profiles) {
+  const normalized = normalizeProfiles(profiles);
+  // An explicit Save must succeed before clearing the draft or manual folds.
+  try {
+    localStorage.setItem(CUSTOM_PROFILES_KEY, JSON.stringify(normalized));
+  } catch (error) {
+    showError(error);
+    return false;
+  }
+  state.customProfiles = normalized;
   state.profiles = normalizeProfiles([...state.builtinProfiles, ...state.customProfiles]);
   advancePresentationRevision('foldingPresentationRevision');
+  return true;
 }
 
 function hasOwnRuleForKind(profile, kind) {
@@ -4088,19 +4094,19 @@ function matchingSavedProject(saved, { projects, hiddenProjects = [] }) {
 }
 
 function readLastSelectedRepo(sourceKind) {
-  const namespaced = localStorage.getItem(repoStorageKey(sourceKind));
+  const namespaced = preferenceStorage.getItem(repoStorageKey(sourceKind));
   if (sourceKind !== 'codex') return namespaced || '';
-  const legacy = localStorage.getItem(LEGACY_REPO_STORAGE_KEY);
+  const legacy = preferenceStorage.getItem(LEGACY_REPO_STORAGE_KEY);
   if (namespaced) return namespaced;
   if (legacy) {
-    localStorage.setItem(repoStorageKey('codex'), legacy);
+    preferenceStorage.setItem(repoStorageKey('codex'), legacy);
   }
   return legacy || '';
 }
 
 function writeLastSelectedRepo(sourceKind, repoRoot, appState) {
   if (repoRoot) {
-    localStorage.setItem(repoStorageKey(sourceKind), repoRoot);
+    preferenceStorage.setItem(repoStorageKey(sourceKind), repoRoot);
     const selected = state.projects.find((project) => samePayloadProject(project, appState || { repoRoot }));
     writeJsonStorage(projectPathStorageKey(sourceKind), {
       version: PROJECT_PATH_VERSION, repoRoot, sourceHome: appState?.sourceHome || state.sourceHome,
@@ -5326,21 +5332,9 @@ async function restoreFocus(anchor, options = {}) {
 }
 
 function clearCurrentSessionOverrides() {
-  if (!state.selectedSessionId || !state.overrides[state.selectedSessionId]) return;
-  delete state.overrides[state.selectedSessionId];
-  saveOverrides();
-  updateResetFoldsButton();
-}
-
-function saveOverrides() {
-  state.overrides = normalizeOverrides(state.overrides);
-  writeJsonStorage(OVERRIDES_KEY, state.overrides);
+  if (isAnalyzerInteractionDisabled() || !folds.clear(state.selectedSessionId)) return;
   advancePresentationRevision('overridesRevision');
-}
-
-function hasCurrentSessionOverrides() {
-  const sessionOverrides = state.overrides[state.selectedSessionId] || {};
-  return Object.keys(sessionOverrides).length > 0;
+  updateResetFoldsButton();
 }
 
 function foldingControlsApplicable() {
@@ -5369,7 +5363,7 @@ function updateResetFoldsButton() {
   if (!el.resetFoldsBtn) return;
   const visible = state.searchScope === 'session'
     && Boolean(state.selectedSessionId)
-    && hasCurrentSessionOverrides();
+    && folds.has(state.selectedSessionId);
   el.resetFoldsBtn.hidden = !visible;
   el.resetFoldsBtn.closest('.foldControls')?.toggleAttribute('data-has-reset-folds', visible);
 }
@@ -5489,6 +5483,7 @@ function setProjectMode(selecting) {
 
 function resetProjectViewState() {
   state.readView = null;
+  folds.activate(null);
   state.viewGeneration += 1;
   // Keep the query, but wait for the next list to validate the Session.
   refreshFind.cancel();
@@ -5794,6 +5789,7 @@ function applyAppState(appState, draft = null) {
   }
   state.indexRevision = view.indexRevision;
   state.readView = view;
+  folds.activate(appState);
   completeInitialView({ view });
   updateProjectRefreshControl();
   state.refreshHistoryMayBeIncomplete = appState.refreshFailure?.historyMayBeIncomplete === true;
@@ -5827,7 +5823,7 @@ function applyAppState(appState, draft = null) {
     state.profileId = 'narrative';
     advancePresentationRevision('foldingPresentationRevision');
     el.profileSelect.value = state.profileId;
-    localStorage.setItem('sessionAnalyzer.profile', state.profileId);
+    preferenceStorage.setItem('sessionAnalyzer.profile', state.profileId);
   }
   syncProfileInfoSlot();
   updateProfileApplicabilityUi();
@@ -5882,7 +5878,7 @@ async function changeLocale(locale) {
   advancePresentationRevision('localePresentationRevision');
   clearContextReveal({ render: false });
   beginSearchTargetContextTransition();
-  localStorage.setItem(LOCALE_STORAGE_KEY, state.locale);
+  preferenceStorage.setItem(LOCALE_STORAGE_KEY, state.locale);
   resetSessionDetailCache();
   applyStaticLocale();
   if (state.projectSelected) {
@@ -7948,7 +7944,7 @@ async function openInheritedSourceSession(button) {
   state.searchFilters = { file: '', kind: '', status: '', codeModeRequest: '' };
   state.layerId = targetLayer;
   el.layerSelect.value = targetLayer;
-  localStorage.setItem('sessionAnalyzer.layer', targetLayer);
+  preferenceStorage.setItem('sessionAnalyzer.layer', targetLayer);
   syncSearchInputValue();
   syncSearchAssistControls();
   renderSearchAssistChips();
@@ -8510,7 +8506,7 @@ async function restoreReadingPosition(position, operation, { historyPosition = p
   state.profileId = position.profileId;
   state.profileDraft = cloneProfile(position.profileDraft);
   advancePresentationRevision('foldingPresentationRevision');
-  localStorage.setItem('sessionAnalyzer.profile', state.profileId);
+  preferenceStorage.setItem('sessionAnalyzer.profile', state.profileId);
   state.mainPresentationId = position.mainPresentationId;
   state.projectReturnContext = position.projectReturnContext;
   el.layerSelect.value = position.layerId;
@@ -8866,7 +8862,7 @@ async function changeLayer(layerId, options = {}) {
   state.searchStructureKey = structuredSearchKey();
   beginProjectSearchPendingTransition();
   beginSearchTargetContextTransition();
-  localStorage.setItem('sessionAnalyzer.layer', state.layerId);
+  preferenceStorage.setItem('sessionAnalyzer.layer', state.layerId);
   syncSearchAssistControls();
   renderSearchAssistChips();
   syncTopbarReadingControls();
@@ -9467,10 +9463,10 @@ function displayState(event) {
   if (historyContextEvent(event.id)) return state.historyEvidence.displayOverrides[event.id] || 'summary';
   const reveal = state.navigationEventReveal;
   if (isNavigationEventRevealed(event)) return reveal.expandInline ? 'expanded' : 'summary';
-  const sessionOverrides = state.overrides[state.selectedSessionId] || {};
+  const override = persistedDisplayOverride(event.id);
   const nearby = reveal?.sessionId === state.selectedSessionId && reveal.layerId === activeLayerId()
     && reveal.nearbyIds?.includes(event.id);
-  if (sessionOverrides[event.id]) return nearby && sessionOverrides[event.id] === 'hidden' ? 'collapsed' : sessionOverrides[event.id];
+  if (override) return nearby && override === 'hidden' ? 'collapsed' : override;
   if (currentSearchTransientExpansionIds().includes(event.id)) return 'expanded';
   const natural = naturalDisplayState(event);
   if (natural === 'hidden' && (nearby || (state.searchScope === 'session' && hasActiveStructuredEventFilter()))) {
@@ -10106,6 +10102,7 @@ function renderTimeline({ preserveAttemptDisclosures = false } = {}) {
 }
 
 function setOverride(eventId, value) {
+  if (!state.readView || isAnalyzerInteractionDisabled()) return;
   if (historyContextEvent(eventId)) {
     cancelHistoryNavigation();
     state.historyEvidence.displayOverrides[eventId] = value;
@@ -10115,9 +10112,8 @@ function setOverride(eventId, value) {
   clearContextReveal({ render: false });
   clearNavigationEventReveal(eventId);
   clearSearchTransientExpansion(eventId);
-  if (!state.overrides[state.selectedSessionId]) state.overrides[state.selectedSessionId] = {};
-  state.overrides[state.selectedSessionId][eventId] = value;
-  saveOverrides();
+  if (!folds.set(state.selectedSessionId, eventId, value)) return;
+  advancePresentationRevision('overridesRevision');
   updateResetFoldsButton();
 }
 
@@ -11172,7 +11168,7 @@ async function inspectAndRevealEvent(target, options = {}) {
   if (!current()) return false;
   const loaded = currentTimelineEvent(target.id) || target;
   if (displayState(loaded) === 'hidden') {
-    setOverride(loaded.id, 'summary');
+    setNavigationEventReveal({ sessionId: state.selectedSessionId, layerId: activeLayerId(), eventId: loaded.id });
     renderTimeline();
   }
   showInspector(loaded, { replace: options.replace !== false, origin: DETAIL_VIEW_ORIGIN_USER });
@@ -11465,7 +11461,7 @@ async function readFromSelectedEvent() {
   state.searchFilters = { file: '', kind: '', status: '', codeModeRequest: '' };
   state.layerId = 'main';
   el.layerSelect.value = state.layerId;
-  localStorage.setItem('sessionAnalyzer.layer', state.layerId);
+  preferenceStorage.setItem('sessionAnalyzer.layer', state.layerId);
   syncSearchInputValue();
   state.searchStructureKey = structuredSearchKey();
   syncSearchAssistControls();
@@ -11995,7 +11991,7 @@ function setProfileId(profileId, options = {}) {
   clearNavigationEventReveal();
   state.profileId = profileId;
   advancePresentationRevision('foldingPresentationRevision');
-  localStorage.setItem('sessionAnalyzer.profile', state.profileId);
+  preferenceStorage.setItem('sessionAnalyzer.profile', state.profileId);
   el.profileSelect.value = state.profileId;
   resetSearchTransientExpansions();
   resetProfileDraft();
@@ -12008,34 +12004,27 @@ function setProfileId(profileId, options = {}) {
 }
 
 async function changeProfile(profileId) {
-  if (!state.profiles.some((profile) => profile.id === profileId)) return false;
+  if (isAnalyzerInteractionDisabled() || !state.profiles.some(profile => profile.id === profileId)) return false;
   if (profileId === state.profileId) return true;
   const selectionCurrent = captureSelectionGuard();
   const focusAnchor = captureFocusAnchor();
-  if (profileDirty() && !(await resolveDirtyProfileBeforeSwitch(profileId))) {
-    el.profileSelect.value = state.profileId;
-    if (state.detailView.type === 'profileRules') renderProfileRulesPane();
-    else syncTopbarReadingControls();
-    return false;
+  if (profileDirty()) {
+    const { choice, name } = await dirtyProfileSwitchChoice();
+    if (!selectionCurrent() || isAnalyzerInteractionDisabled()) return false;
+    const confirmed = choice === 'save' ? saveProfileDraft(name) : choice === 'discard';
+    if (!confirmed) {
+      el.profileSelect.value = state.profileId;
+      if (state.detailView.type === 'profileRules') renderProfileRulesPane();
+      else syncTopbarReadingControls();
+      return false;
+    }
   }
   setProfileId(profileId, { keepScroll: true });
   if (selectionCurrent()) await restoreFocus(focusAnchor);
   return true;
 }
 
-async function resolveDirtyProfileBeforeSwitch(targetProfileId) {
-  const result = await dirtyProfileSwitchChoice(targetProfileId);
-  const choice = result.choice;
-  if (choice === 'cancel') return false;
-  if (choice === 'discard') return true;
-  if (choice === 'save') {
-    saveProfileDraft(result.name);
-    return true;
-  }
-  return false;
-}
-
-function dirtyProfileSwitchChoice(targetProfileId) {
+function dirtyProfileSwitchChoice() {
   if (state.dirtyProfileDecisionPending) return state.dirtyProfileDecisionPending;
   if (!el.dirtyProfileDialog) return Promise.resolve({ choice: 'cancel', name: '' });
 
@@ -12101,19 +12090,18 @@ function saveProfileDraft(name = '') {
       name: String(name || '').trim() || nextCustomProfileName(baseProfileId),
       description: `Custom strategy based on ${activeProfile().name}`,
     };
-    state.customProfiles.push(saved);
-    saveCustomProfiles();
+    if (!saveCustomProfiles([...state.customProfiles, saved])) return false;
     state.profileId = saved.id;
     advancePresentationRevision('foldingPresentationRevision');
   } else {
-    state.customProfiles = state.customProfiles.map((profile) => (
+    const profiles = state.customProfiles.map((profile) => (
       profile.id === state.profileId
         ? { ...draft, id: state.profileId, name: String(name || '').trim() || profile.name, baseProfileId: profile.baseProfileId }
         : profile
     ));
-    saveCustomProfiles();
+    if (!saveCustomProfiles(profiles)) return false;
   }
-  localStorage.setItem('sessionAnalyzer.profile', state.profileId);
+  preferenceStorage.setItem('sessionAnalyzer.profile', state.profileId);
   el.profileSelect.innerHTML = renderProfileOptions();
   el.profileSelect.value = state.profileId;
   resetProfileDraft();
@@ -12121,6 +12109,7 @@ function saveProfileDraft(name = '') {
   syncTopbarReadingControls();
   renderTimeline();
   renderProfileRulesPane();
+  return true;
 }
 
 function cancelProfileDraft() {
@@ -12668,9 +12657,7 @@ for (const button of el.mainPresentationButtons) {
 
 el.resetFoldsBtn.addEventListener('click', () => {
   clearContextReveal({ render: false });
-  delete state.overrides[state.selectedSessionId];
-  saveOverrides();
-  updateResetFoldsButton();
+  clearCurrentSessionOverrides();
   renderTimeline();
 });
 el.unavailableSessions?.addEventListener('click', (event) => {

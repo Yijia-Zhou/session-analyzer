@@ -2,7 +2,7 @@
 'use strict';
 
 const http = require('node:http');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { createSourceDiagnostics } = require('./src/source-diagnostics');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -160,9 +160,23 @@ async function readJsonBody(req, limit = 64 * 1024) {
   }
 }
 
+function liveFoldScope(index, projectPathPolicyId) {
+  // The verified policy binds source kind, native home and path rules. Use
+  // the installed root too, since pi can read a separate session directory.
+  const root = index.sourceRoot;
+  if (!Object.hasOwn(index, 'projectPathContext') || typeof root !== 'string'
+      || !path.isAbsolute(root) || root.includes('\0')) return undefined;
+  const project = projectSelection(index.repoRoot);
+  if (index.projectPath?.key !== project.key) return undefined;
+  return createHash('sha256').update(JSON.stringify([
+    'live-folds:v1', projectPathPolicyId, nativeScopePath(root), project.key,
+  ])).digest('hex');
+}
+
 function statePayload(state, locale = i18n.DEFAULT_LOCALE) {
   const resolvedLocale = i18n.resolveLocale(locale);
   const query = queryForIndex(state.index);
+  const source = sourceConfigurationPayload(state);
   const localizeEventKindOptions = (items, labelForValue) => items
     .map((item) => ({ ...item, label: labelForValue(item.value, resolvedLocale) }))
     .sort((left, right) => i18n.compareEventKindOptions(left, right, resolvedLocale));
@@ -178,7 +192,7 @@ function statePayload(state, locale = i18n.DEFAULT_LOCALE) {
       dataMayBeStale: true }
     : null;
   return {
-    ...sourceConfigurationPayload(state),
+    ...source,
     ...(state.adapter?.sourceRootForHome ? { sourceRoot: state.index.sourceRoot } : {}),
     locale: resolvedLocale,
     supportedLocales: i18n.SUPPORTED_LOCALES,
@@ -187,6 +201,7 @@ function statePayload(state, locale = i18n.DEFAULT_LOCALE) {
     generatedAt: state.index.generatedAt,
     indexRevision: state.indexRevision,
     snapshotId: state.revisionLease.snapshotId,
+    foldScope: liveFoldScope(state.index, source.projectPathPolicyId),
     buildMs: state.buildMs,
     totals: state.index.totals,
     capabilities: { legacyRawLookup: legacyRawLookupCapabilityForIndex(state.index) },
