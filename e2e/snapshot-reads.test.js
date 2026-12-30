@@ -708,15 +708,18 @@ test('a profile switch decided after recovery does not reopen the old Raw select
   await page.locator('#profileSelect').selectOption('conversation', { force: true });
   const discard = page.locator('[data-dirty-profile-choice="discard"]');
   await discard.waitFor();
+  assert.equal(await page.locator('#profileSelect').inputValue(), 'narrative');
   await reader.write('B');
   await rebuild();
   hold.release();
   await page.locator('#timeline .event').filter({ hasText: 'SNAPSHOT_B' }).first().waitFor();
   await page.waitForLoadState('networkidle');
+  assert.equal(await page.locator('#resetFoldsBtn').isVisible(), true);
   await discard.click();
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.waitForLoadState('networkidle');
   assert.equal(await page.locator('#profileSelect').inputValue(), 'conversation');
+  assert.equal(await page.locator('#resetFoldsBtn').isVisible(), false);
   assert.deepEqual(requests.filter(url => rawRoute.test(url.href)).map(url => url.searchParams.get('indexRevision')), ['1']);
   assert.equal(await page.locator('#detail .rawRefsView').count(), 0);
 });

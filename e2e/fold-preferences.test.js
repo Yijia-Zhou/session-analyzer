@@ -174,3 +174,23 @@ test('Inspector Next reveals a hidden row without replacing its saved fold', asy
   await page.locator('#timeline .event.selected').filter({ hasText: 'Next user' }).waitFor();
   assert.deepEqual(JSON.parse(await readLiveFolds(page)), overrides);
 });
+
+test('browser Back restoring a different draft in the same Session invalidates a pending Save', async t => {
+  const reader = await startReader(t, 'codex');
+  const { input } = await locators(reader.base);
+  const page = await openPage(t, reader.base);
+  const rule = page.locator('#detail [data-profile-kind="user_message"]');
+  await rule.selectOption('summary');
+  await page.evaluate(sessionId => window.sessionAnalyzer.showSearch({ sessionId, q: 'SNAPSHOT' }), input.sessionId);
+  await page.locator('#profileRulesBtn').click();
+  await rule.selectOption('collapsed');
+  await page.locator('#profileSelect:visible, #detail [data-profile-picker]:visible').selectOption('conversation');
+  const save = page.locator('[data-dirty-profile-choice="save"]');
+  await save.waitFor();
+  await page.goBack();
+  await page.waitForFunction(() => document.querySelector('#detail [data-profile-kind="user_message"]')?.value === 'summary');
+  await save.click();
+  assert.equal(await page.evaluate(() => localStorage.getItem('sessionAnalyzer.customProfiles')), null);
+  assert.equal(await page.locator('#profileSelect').inputValue(), 'narrative');
+  assert.equal(await rule.inputValue(), 'summary');
+});

@@ -12008,12 +12008,20 @@ async function changeProfile(profileId) {
   if (profileId === state.profileId) return true;
   const selectionCurrent = captureSelectionGuard();
   const focusAnchor = captureFocusAnchor();
-  if (profileDirty()) {
+  const draft = unsavedProfileDraft();
+  if (draft) {
+    const { readView, selectedSessionId, projectChooserRequestId } = state;
+    // A native select shows its proposed value even if the decision later expires.
+    el.profileSelect.value = state.profileId;
     const { choice, name } = await dirtyProfileSwitchChoice();
-    if (!selectionCurrent() || isAnalyzerInteractionDisabled()) return false;
+    // Recovery can carry the same draft to a new snapshot. Browser Back can
+    // replace it even in the same Session. Only the original selection owns focus.
+    const recovered = readView && readView !== state.readView && readView.scope === state.readView?.scope
+      && projectChooserRequestId === state.projectChooserRequestId && selectedSessionId === state.selectedSessionId;
+    if (isAnalyzerInteractionDisabled() || (!selectionCurrent() && !recovered)
+        || JSON.stringify(unsavedProfileDraft()) !== JSON.stringify(draft)) return false;
     const confirmed = choice === 'save' ? saveProfileDraft(name) : choice === 'discard';
     if (!confirmed) {
-      el.profileSelect.value = state.profileId;
       if (state.detailView.type === 'profileRules') renderProfileRulesPane();
       else syncTopbarReadingControls();
       return false;
