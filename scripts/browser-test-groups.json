@@ -22,6 +22,7 @@
     "browser-pagination.test.js",
     "browser-search.test.js",
     "browser-source-switching.test.js",
+    "fold-preferences.test.js",
     "project-path-policy.test.js",
     "static-export.test.js"
   ],

@@ -9,6 +9,7 @@ const { chromium } = require('playwright');
 const esbuild = require('esbuild');
 const { createHistoryService } = require('../src/history-service');
 const { withNavigationDiagnostics } = require('./browser-diagnostics');
+const { readLiveFolds, seedLiveFolds } = require('./browser-helpers');
 
 async function fixture(t, options = {}) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'history-browser-'));
@@ -471,16 +472,17 @@ test('cancelling the reopen inside Continue never starts prefix loading', async 
 
 test('reference temporarily uses Timeline and expands a saved hidden event; mobile landing remains readable', async (t) => {
   const { page, url, hit } = await fixture(t, { viewport: { width: 390, height: 844 } });
-  const saved = JSON.stringify({ 'history-browser-session': { [hit.eventId]: 'hidden' } });
-  await page.addInitScript((value) => localStorage.setItem('sessionAnalyzer.overrides', value), saved);
+  const saved = { 'history-browser-session': { [hit.eventId]: 'hidden' } };
+  await seedLiveFolds(page, url, saved);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await page.locator('[data-session-id="history-browser-session"]').click();
+  await page.locator('#resetFoldsBtn:not([hidden])').waitFor({ state: 'attached' });
   await page.locator('[data-main-presentation="trajectory"]').click();
   await page.evaluate((ref) => { location.hash = `ref=${encodeURIComponent(ref)}`; }, hit.ref);
   await selected(page, hit.eventId);
   assert.equal(await page.locator('body').getAttribute('data-main-presentation'), 'timeline');
   assert.equal(await page.locator('body').getAttribute('data-mobile-view'), 'events');
-  assert.equal(await page.evaluate(() => localStorage.getItem('sessionAnalyzer.overrides')), saved);
+  assert.equal(await readLiveFolds(page), JSON.stringify(saved));
   await page.locator('#timeline article.selected.expanded .eventBody').waitFor();
   assert.equal(await page.locator('#timeline article.selected').isVisible(), true);
   const landing = await page.locator('#historyEvidence').boundingBox();
@@ -926,11 +928,11 @@ test('context cards preserve exact gaps, local folds and selection while prefix 
   gaps.forEach((gap, index) => assert.match(gap.text, new RegExp(`${context.gaps[index].count} records? omitted`)));
   const near = context.events.find((event) => event.excerpt.text.includes('NEARBY_REPLY'));
   const card = page.locator(`#timeline article[data-event-id="${near.eventId}"]`);
-  const stored = await page.evaluate(() => localStorage.getItem('sessionAnalyzer.overrides'));
+  const stored = await readLiveFolds(page);
   await card.locator('.eventKind').click();
   await selected(page, near.eventId);
   await card.locator('.eventBody .mdBlock').waitFor();
-  assert.equal(await page.evaluate(() => localStorage.getItem('sessionAnalyzer.overrides')), stored);
+  assert.equal(await readLiveFolds(page), stored);
   assert.equal(await page.locator('.historyLinkedRecord').evaluate((node) => node.closest('article').dataset.eventId), hit.eventId);
   await page.locator('.timelinePane').evaluate((node) => { node.scrollTop = node.scrollHeight; });
   await page.mouse.wheel(0, 1000);
@@ -1091,9 +1093,8 @@ test('continuation and return keep the linked record readable across inserted ex
   const overrides = Object.fromEntries(Array.from({ length: 12 }, (_, n) => [
     `history-browser-session:logical:call:before-gap${n ? `-${n}` : ''}`, 'expanded',
   ]));
-  await page.addInitScript((values) => localStorage.setItem('sessionAnalyzer.overrides', JSON.stringify({
-    'history-browser-session': values,
-  })), overrides);
+  const saved = { 'history-browser-session': overrides };
+  await seedLiveFolds(page, url, saved);
   const assertReadable = async () => {
     await selected(page, hit.eventId);
     await page.waitForFunction(() => {
@@ -1123,6 +1124,8 @@ test('continuation and return keep the linked record readable across inserted ex
     await page.locator('[data-history-action="continue"]').click();
     await page.locator('.historyReadingDock').waitFor();
     assert.ok(await page.locator('#timeline article').count() > context.events.length);
+    const expanded = await page.locator('#timeline article.expanded').evaluateAll((cards) => cards.map((card) => card.dataset.eventId));
+    for (const id of Object.keys(overrides)) assert.ok(expanded.includes(id), `expected saved expansion for ${id}`);
     await assertReadable();
     // Returning must restore visible evidence, not merely keep the same selected ID.
     await page.locator('.timelinePane').evaluate((pane) => { pane.scrollTop = 0; window.scrollTo(0, 0); });
@@ -1130,7 +1133,7 @@ test('continuation and return keep the linked record readable across inserted ex
     await page.locator('#timeline article.historyContextRecord.selected').waitFor();
     await assertReadable();
     assert.equal(await page.locator('#timeline article').count(), context.events.length);
-    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('sessionAnalyzer.overrides'))['history-browser-session']), overrides);
+    assert.deepEqual(JSON.parse(await readLiveFolds(page)), saved);
   }
 });
 

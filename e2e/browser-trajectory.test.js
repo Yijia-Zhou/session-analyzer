@@ -11,6 +11,7 @@ const {
   buildFixtureIndex,
   materializeIndexedSession,
   openApp,
+  readLiveFolds,
   openWave1bM2App,
   openWave1cM1App,
   openWave1cM2App,
@@ -1337,9 +1338,7 @@ test('browser Trajectory search reveals a collapsed Tool Activity Group and stru
 
   await clearAllSearch(page);
   await page.waitForFunction(() => document.querySelector('.trajectoryPresentation')?.dataset.eventCount === '29');
-  const savedOverrides = await page.evaluate(() => JSON.parse(
-    localStorage.getItem('sessionAnalyzer.overrides') || '{}',
-  ));
+  const savedOverrides = JSON.parse(await readLiveFolds(page) ?? '{}');
   assert.equal(savedOverrides[primaryFixtureSessionId]?.[failedCommand.id], undefined);
   await page.locator('[data-main-presentation="timeline"]').click();
   await page.locator(

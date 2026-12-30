@@ -17,6 +17,7 @@ const {
 const { materializeSessionForIndex } = require('../src/source-adapters');
 const { createServer } = require('../server');
 const { createTimelineProfileFixture } = require('../scripts/timeline-profile-fixture');
+const { json, waitForJob } = require('../test/helpers/snapshot-reader');
 const { measurePhase } = require('./browser-profile');
 
 const fixtureCodexHome = path.join(__dirname, '..', 'test', 'fixtures', 'codex-home');
@@ -220,6 +221,39 @@ async function startServer(t, index, options = {}) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
+async function liveFoldKey(baseUrl) {
+  const base = new URL(baseUrl).origin;
+  const data = await json(base, '/api/state');
+  // The startup rebuild may still be running when a fixture seeds its first page.
+  const state = data.job ? (await waitForJob(base, data.job.id)).state : data;
+  assert.equal(state.projectSelected, true);
+  assert.match(state.foldScope, /^[a-f0-9]{64}$/);
+  return `sessionAnalyzer.overrides.v2.live.${state.foldScope}`;
+}
+
+async function seedLiveFolds(page, baseUrl, overrides) {
+  const scope = await liveFoldKey(baseUrl);
+  const entries = Object.entries(overrides).map(([id, events]) => [
+    scope + '.' + Buffer.from(JSON.stringify(id)).toString('base64url'),
+    JSON.stringify({ [id]: events }),
+  ]);
+  await page.addInitScript(({ entries, origin }) => {
+    if (location.origin === origin) {
+      for (const [key, value] of entries) localStorage.setItem(key, value);
+    }
+  }, { entries, origin: new URL(baseUrl).origin });
+}
+
+async function readLiveFolds(page) {
+  const scope = await liveFoldKey(page.url());
+  return page.evaluate(prefix => {
+    const entries = Object.entries(localStorage)
+      .filter(([key]) => key.startsWith(prefix))
+      .flatMap(([, value]) => Object.entries(JSON.parse(value)));
+    return entries.length ? JSON.stringify(Object.fromEntries(entries)) : null;
+  }, scope + '.');
+}
+
 async function openApp(t, index, options = {}) {
   const baseUrl = await startServer(t, index, options);
   const browser = await measurePhase(t, 'browser-launch', () => chromium.launch());
@@ -252,6 +286,7 @@ async function openApp(t, index, options = {}) {
     await browser.close();
   }));
   await measurePhase(t, 'page-ready', async () => {
+    if (options.foldOverrides) await seedLiveFolds(page, baseUrl, options.foldOverrides);
     if (options.beforeGoto) await options.beforeGoto(page);
     await page.goto(baseUrl);
     assert.ok(requestedPaths.includes('/assets/app.js'), 'browser should load the generated app bundle');
@@ -1030,8 +1065,10 @@ module.exports = {
   openWave1cM1App,
   openWave1cM2App,
   primaryFixtureSessionId,
+  readLiveFolds,
   repoRoot,
   searchNavigationSnapshot,
+  seedLiveFolds,
   selectPrimarySession,
   settledWave1cM2OperationRows,
   switchHiddenLocale,
