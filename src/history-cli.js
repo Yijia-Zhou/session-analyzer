@@ -53,6 +53,7 @@ function formatHistoryHelp() {
     '  --raw-offset <number> Logical event Raw-link index; separate from text --offset.',
     '  --mode <auto|content>  Read mode; content is the default, auto follows a stored hit when available.',
     '  --layer <layer> --kind <kind> --status <status> --tool <tool> --file <file>',
+    '    --tool matches the full name, ignoring case and normalizing whitespace. Use bash or BASH for bash.',
     '  --from <timestamp> --to <timestamp>',
     '  --view <outline|full>  Context view; full includes bounded transcript content.',
     '  --text-format <structured|text> Read text format; structured is the default.',
