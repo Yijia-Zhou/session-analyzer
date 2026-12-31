@@ -1255,3 +1255,101 @@ test('cancelled return feedback cannot clear a newer action and failed resolutio
   await selected(page, hit.eventId);
   assert.equal(count, 3);
 });
+
+test('mobile project search reveals the selected Trajectory row when its terminal label omits the hit', async t => {
+  const { page, url, hit } = await fixture(t, {
+    prefixCount: 40, backgroundTerminalRefs: true, output: 'DEEP_OUTPUT_HIT: synthetic running poll.',
+    viewport: { width: 390, height: 844 },
+  });
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.locator('.mobileViewTab[data-mobile-view="events"]').click();
+  await page.locator('#mainPresentationControl [data-main-presentation="trajectory"]').click();
+  await page.locator('.trajectoryPresentation').waitFor();
+  await page.locator('#searchHudScope').click();
+  await page.locator('#searchAssist').getByRole('button', { name: 'Entire project' }).click();
+  await page.locator('#searchInput').fill('DEEP_OUTPUT_HIT');
+  await page.locator('#sessionList .projectResultCard').click();
+  await page.waitForFunction(id => {
+    const row = document.querySelector('#timeline [data-trajectory-event-id].selected');
+    if (row?.dataset.trajectoryEventId !== id || document.body.dataset.mobileView !== 'events') return false;
+    const rect = row.getBoundingClientRect();
+    return rect.height > 0 && rect.top >= document.querySelector('.mobileViewTabs').getBoundingClientRect().bottom
+      && rect.bottom <= innerHeight;
+  }, hit.eventId);
+  assert.equal(await page.locator('#timeline [data-trajectory-event-id].selected mark').count(), 0);
+});
+
+for (const [prefixCount, width] of [[12, 1440], [480, 390]]) {
+  test(`project hit keeps a keyboard target through unrelated Detail settlements (${width}px, zh-CN)`, { timeout: 45000 }, async t => {
+    const { page, url, hit, search } = await fixture(t, { prefixCount, viewport: { width, height: 900 } });
+    const nearby = await search('NEARBY_REQUEST');
+    await page.addInitScript(() => localStorage.setItem('sessionAnalyzer.locale', 'zh-CN'));
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.locator('#searchHudScope').click();
+    await page.locator('#searchAssist').getByRole('button', { name: '整个项目' }).click();
+    await page.locator('#searchInput').fill('DEEP_OUTPUT_HIT');
+    const result = page.locator('#sessionList .projectResultCard');
+    await result.waitFor();
+    const detail = `**/events/${encodeURIComponent(nearby.eventId)}/detail?**`;
+    const release = Promise.withResolvers();
+    t.after(() => release.resolve());
+    await page.route(detail, async route => {
+      await release.promise;
+      await route.continue();
+    });
+    await page.evaluate(id => {
+      const counts = window.projectHitCounts = {
+        requests: 0, settlements: 0, localErrors: 0, fallbacks: 0, cards: 0, focusChanges: 0, geometryReads: 0,
+      };
+      window.__sessionAnalyzerTimelineLifecycleObserver = {
+        recordDetailRequest(row) {
+          if (row.phase === 'requestCreated') counts.requests++;
+          if (row.phase !== 'presentationSettlement') return;
+          counts.settlements++;
+          if (row.presentationErrorStage === 'local') counts.localErrors++;
+          if (row.settlementOutcome === 'fullRenderFallback') counts.fallbacks++;
+        },
+        recordVisibleDetailScan(row) {
+          counts.geometryReads += row.articleGeometryReadCount + row.scrollportGeometryReadCount;
+        },
+      };
+      let previous;
+      const timeline = document.querySelector('#timeline');
+      new MutationObserver(() => {
+        const card = timeline.querySelector(`article[data-event-id="${CSS.escape(id)}"]`);
+        if (card && previous !== card) {
+          counts.cards++;
+          previous = card;
+        }
+      }).observe(timeline, { childList: true, subtree: true });
+      document.addEventListener('focusin', () => counts.focusChanges++);
+    }, hit.eventId);
+    await Promise.all([page.waitForRequest(detail), result.click()]);
+    await readableSelectedCard(page, hit.eventId);
+    const card = page.locator(`#timeline article[data-event-id="${hit.eventId}"]`);
+    const toggle = card.locator('.eventToggle');
+    await toggle.focus();
+    const focused = await toggle.elementHandle();
+    const prior = await page.evaluate(() => window.projectHitCounts.settlements);
+    release.resolve();
+    await page.waitForFunction(({ id, prior }) => {
+      const body = document.querySelector(`#timeline article[data-event-id="${CSS.escape(id)}"] .eventBody`);
+      return body?.textContent.includes('NEARBY_REQUEST') && window.projectHitCounts.settlements > prior;
+    }, { id: nearby.eventId, prior });
+    await readableSelectedCard(page, hit.eventId);
+    const counts = await page.evaluate(() => window.projectHitCounts);
+    t.diagnostic(JSON.stringify(counts));
+    assert.equal(counts.localErrors, 0);
+    assert.equal(counts.fallbacks, 0);
+    assert.equal(counts.cards, 1);
+    assert.equal(await focused.evaluate(node => node.isConnected && node === document.activeElement), true);
+    if (await toggle.getAttribute('aria-expanded') !== 'true') await page.keyboard.press('Enter');
+    const supplement = card.locator('.searchSupplement');
+    await supplement.waitFor({ state: 'visible' });
+    await supplement.locator('summary').press('Enter');
+    assert.match(await supplement.locator('pre').innerText(), /DEEP_OUTPUT_HIT/);
+    await page.locator('#sessionHeader [data-search-back-to-project]').click();
+    await result.waitFor();
+    assert.equal(await page.locator('.searchSupplement:not([hidden])').count(), 0);
+  });
+}

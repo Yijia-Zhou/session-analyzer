@@ -12,6 +12,8 @@
 
 - When search results arrive, the focused collaboration button stays ready for Enter in Timeline and Trajectory.
 
+- Jump straight to a project match. Loading other details keeps the match readable and respects a new scroll or selection.
+
 - When an indexing status check fails, the viewer retries temporary errors and lets you continue checking the same job. If the result cannot be loaded, the viewer tells you that indexing finished.
 
 - Manual folds now stay with their project and transcript source. Reopening the same project restores your choices. Older choices with no project information start fresh. Each static export version keeps its own folds.
@@ -77,6 +79,8 @@
 - 支持读取带有 `session_v2.doorbell` 列的 OpenCode 2.6.5–2.6.7 新建库和升级库。OpenCode 迁移数据库后，仍可搜索早期会话。
 
 - 在时间线或轨迹视图中，搜索结果返回后仍可按回车键打开已聚焦的协作会话。
+
+- 打开项目搜索结果时直接定位命中项。其他详情加载时保持命中项可读，用户重新滚动或选择后不再自动跳回。
 
 - 查看器会对临时的索引状态查询错误进行重试，并允许继续查询同一任务。如果索引已完成但结果无法加载，查看器会说明这一情况。
 

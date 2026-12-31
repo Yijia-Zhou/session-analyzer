@@ -45,6 +45,29 @@ This repeats the October 13 mechanism; it is not evidence of a newly introduced 
 
 Gating the real find response reproduced focus moving to the document body on the Timeline card and in both Inspectors. In Trajectory, the navigation response could redraw the Inspector a second time. Each commit now captures the current action immediately before replacing its surface. The gated tests exercise Enter on both sides of the response, Back, moving focus, a superseded query and a missing action. They also cover a passive Inspector or Raw refresh on mobile and a transient Inspector closing automatically. Keep the original CI diagnostics and scroll assertions for the independent reading-return cases. / 暂缓真实查找响应后，在时间线卡片和两种检查器中都复现了焦点落到页面主体的现象。轨迹视图的导航响应还可能第二次重绘检查器。现在每次替换界面前都会记录当时聚焦的操作。受控测试覆盖响应前后按回车、返回、主动转移焦点、更新查询和操作消失，也覆盖移动端检查器或 Raw 被动刷新和临时检查器自动关闭。独立的阅读返回场景沿用原 CI 诊断和滚动断言。
 
+### #176 R21 · Reaching a project hit / 到达项目命中项
+
+The 480-message English fixture at `b8598a4` showed a separate failure. Each of 39 concurrent local failures kept the owner nodes and reached the new scroll limit after the body shrank by 18–21 px. A shorter mobile document can clamp `window.scrollY` in the same way. The original full-render fallback rebuilt unrelated controls on every such settlement. An invalid owner still needs that fallback. / 在 `b8598a4` 的英文 480 条前置消息样本中，另一个问题可以独立复现。并发时 39 次局部失败都保留了归属节点，正文缩短 18–21 像素后滚动位置已到达新的底部。移动端文档缩短时也会限制 `window.scrollY`。原先每次都会回退到完整渲染，重建无关控件。归属无效时仍需要这一回退。
+
+Local Playwright 1.60.0 with system Chromium 154. Each run starts at result selection. The concurrent run uses two file workers with the ordinary body-only Detail test. A scratch observer counted request creation and settlement, local errors, fallback renders, distinct target articles including the first, focus-in events and geometry reads reported by visible Detail scans. The observer can affect scheduling. These are observations on one machine. / 本地使用 Playwright 1.60.0 与系统 Chromium 154。从选择项目结果开始计数，并发组同时用两个文件工作进程运行普通详情正文局部更新用例。临时观察器只记录请求创建与结算、局部错误、完整回退、包含初始节点在内的不同目标卡片数、焦点进入事件及可见详情扫描报告的几何读取次数。观察器可能影响调度，以下为单机观测值。
+
+| Run / 运行 | Checkpoint / 检查点 | Requests / settlements 请求与结算 | Errors / fallbacks 错误与回退 | Cards / 卡片 | Focus / 焦点 | Scan reads / 扫描读取 |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| Isolated before / 单独修复前 | Before toggle / 展开前 | 130 / 130 | 29 / 29 | 31 | 1 | 16901 |
+| Isolated after / 单独修复后 | Before toggle / 展开前 | 14 / 14 | 0 / 0 | 1 | 1 | 2410 |
+| Concurrent before / 并发修复前 | Before toggle / 展开前 | 112 / 112 | 39 / 39 | 41 | 1 | 19316 |
+| Concurrent after / 并发修复后 | Before toggle / 展开前 | 14 / 14 | 0 / 0 | 1 | 1 | 2410 |
+| Isolated before / 单独修复前 | Supplement visible / 补充命中可见 | 131 / 131 | 29 / 29 | 32 | 3 | 17385 |
+| Concurrent before / 并发修复前 | Supplement visible / 补充命中可见 | 113 / 113 | 39 / 39 | 42 | 3 | 19800 |
+| Isolated after / 单独修复后 | Supplement visible / 补充命中可见 | 15 / 15 | 0 / 0 | 2 | 3 | 3377 |
+| Concurrent after / 并发修复后 | Supplement visible / 补充命中可见 | 15 / 15 | 0 / 0 | 2 | 3 | 3377 |
+
+The second article after the explicit toggle belongs to the requested expansion. The original pointer test passed without the observer on both builds in this comparison. An earlier run on the base timed out measuring the toggle and passed on isolated retry. Keep its 10-second geometry, 30-second click and 45-second case limits. Chinese keyboard tests cover 12 preceding events at 1440 px and 480 at 390 px. Separate gates cover an unrelated visible patch, an offscreen patch that later grows, user scrolling, changing view, selection and query. The deterministic shrinking-body case retains the focused toggle, article and context slot. The existing broken-body control still exercises full recovery. / 用户主动展开时出现第二个卡片节点。此次对照中，两版未加观察器的原指针测试均通过。基线先前有一次测量按钮时超时，单独重跑通过。保留几何测量 10 秒、点击 30 秒、整例 45 秒的时限。中文键盘测试分别覆盖 1440 像素下的 12 条和 390 像素下的 480 条前置事件。另用受控响应覆盖可见的无关补丁、稍后增长的屏外补丁、用户滚动、切换视图、选择及查询。确定性正文缩短用例保持焦点按钮、卡片和上下文插槽，既有正文结构损坏用例仍验证完整恢复。
+
+The keyboard controls release a neighboring message only after focusing the exact toggle. They check the same focused node after that body appears. A mobile Trajectory control uses a background terminal label that omits the matching output. Its selected row must still be visible. PageDown on a card button or the mobile document, and switching presentations twice, all supersede pending arrival. / 键盘对照在确切的展开按钮获得焦点后才放行相邻消息，并在该正文出现后检查同一焦点节点。移动端轨迹对照使用未显示命中输出的后台终端标签，选中行仍须可见。在卡片按钮或移动端文档上按 PageDown、来回切换呈现模式，都应终止旧请求的自动定位。
+
+Two controlled cases move a pending card across the viewport edge while another body settles. A card that leaves the viewport must stop delaying the jump. A card that enters it must not start a second wait during activation. Another case edits and restores the original query before debounce and checks that the late response cannot scroll. The Trajectory case checks both focus and ArrowLeft after the fallback. A mobile reader who opens Rules while the Timeline prefix loads stays on Rules. A late Code Mode patch exercises the necessary full redraw with a visible hit, an intervening wheel scroll and a focused mobile collapse button. / 两个受控用例让另一段正文加载完成时，一张等待中的卡片移出或进入可视区域。移出的卡片应停止阻塞跳转，移入的卡片也不能在激活目标时发起第二轮等待。另一个用例在防抖期内修改并还原查询，验证迟到的响应不会触发滚动。轨迹视图用例在回退后同时验证焦点和左方向键。移动端在时间线前缀加载期间打开规则页后仍停留在该页。迟到的 Code Mode 补丁会触发必要的完整重绘，分别验证可见命中、用户滚轮操作及移动端折叠按钮焦点。
+
 ## CI optimization boundary / CI 优化边界
 
 The [Browser CI optimization](../completed/2026-10-31-browser-ci-thematic-matrix.md) completed test splitting, profiling and the comparison of two- and three-group matrices. Both three-group hosted samples passed all 423 execution items and all ten CI jobs. This is performance and coverage evidence; it does not repair navigation behavior or complete this investigation. The original keyboard activation and mobile scroll-return failures remain open. / Browser CI 优化已完成测试拆分、量测以及两组与三组矩阵对照。两次三组 hosted 样本均通过全部 423 个执行项与十个 CI job。这些是性能与覆盖依据，不代表导航行为已修复或本调查已完成。原键盘激活与移动端滚动返回失败仍待调查。
