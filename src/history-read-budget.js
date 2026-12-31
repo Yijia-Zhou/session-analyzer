@@ -34,7 +34,7 @@ function fitReadText(item, pieces, fits) {
       const piece = pieces[i];
       widths[i] = -1;
       item.parts[piece.index] = { part: piece.part, available: true, deferred: true,
-        reason: 'output_budget', next: piece.request() };
+        ...(piece.display ? { display: piece.display } : {}), reason: 'output_budget', next: piece.request() };
     }
   }
   if (!fits()) return false;

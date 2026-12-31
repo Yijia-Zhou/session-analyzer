@@ -34,7 +34,7 @@ test('the plain export matches the frozen data and agent text snapshot', async (
     CODEX_HISTORY_HEAD_INFERRED: 5,
   });
   const files = await readTree(out, { snapshot: true });
-  assert.equal(sha256(JSON.stringify(files)), '41eef9920a94fab1e64520a8a2df28918780932462c82ef0e3c5f82822a4e7bf',
+  assert.equal(sha256(JSON.stringify(files)), '1c7e7ed5340ed2da6bfa6a24c9c82121d3e3fa66496d065540b2ce5a1742c67b',
     'Regenerate with node scripts/static-export-tree-hash.js --snapshot');
 });
 

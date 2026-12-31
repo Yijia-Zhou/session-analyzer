@@ -80,6 +80,8 @@ test('tool Detail marks omitted long output while exact-boundary output, branch 
       assert.equal(event.pi.pairing, 'exact_id_ancestor');
       assert.equal(event.rawRefs.length, 2);
       if (session.sourceDerivedId === 'long-result') {
+        const zh = await buildEventDetailForSession(f.index, session, event.id, 'main', { locale: 'zh-CN' });
+        assert.ok(zh.timelineSections.some(section => section.type === 'notice' && /100,000.*原始记录/.test(section.text)));
         assert.ok(displayed.text.includes(LARGE_VALUE_MARKER));
         assert.ok(displayed.text.startsWith(output.slice(0, 100_000).trimEnd()));
         assert.ok(displayed.text.length < output.length);
@@ -170,5 +172,69 @@ test('context-edit sanitization preserves null, text and malformed replacements 
     validateStructuredLogicalDetailDto(detail);
     assert.deepEqual(detail.inspectorSections.find((section) => section.title?.startsWith('Recorded context replacement')).value,
       replacements[index]);
+  }
+});
+
+test('History reports pi display limits separately from source truncation and response paging', async t => {
+  const rows = [];
+  const cases = [];
+  function add(output, sourceTruncated, paired = false) {
+    const n = cases.length;
+    const key = `OMISSION_CASE_${n}_KEY`;
+    const id = 'output-' + n;
+    const parent = rows.at(-1)?.id ?? null;
+    if (paired) {
+      const request = call('request-' + n, parent, key);
+      request.message.content[0].arguments = { key };
+      rows.push(request);
+      const saved = result(id, 'request-' + n, key, output);
+      saved.message.details = { truncation: { truncated: sourceTruncated } };
+      rows.push(saved);
+    } else {
+      rows.push(message(id, parent, 'bashExecution', undefined, { command: key, output, exitCode: 0, truncated: sourceTruncated }));
+    }
+    cases.push({ output, sourceTruncated, paired, key });
+  }
+  for (const n of [99_999, 100_000, 100_001]) add('A'.repeat(n), false);
+  for (const n of [99_998, 99_999, 100_000]) {
+    for (const paired of [false, true]) add('x'.repeat(n) + '🟦TAIL_END', n === 99_999, paired);
+  }
+  add('short recorded', true);
+  add('literal ' + LARGE_VALUE_MARKER, 'false', true);
+  add(' '.repeat(15) + 'kept' + ' '.repeat(100_000) + 'TAIL_END', undefined);
+  const f = await fixture(t, 'history-clipped', rows);
+  for (const { output, sourceTruncated, paired, key } of cases) {
+    const matches = await f.service.execute('search', { layer: 'main', query: key, presentation: 'full' });
+    assert.equal(matches.items.length, 1, key);
+    const refs = [matches.items[0].ref];
+    const clipped = output.length > 100_000;
+    for (const textFormat of ['text', undefined]) {
+      let request = { refs, parts: ['result'], presentation: 'full', length: 100_000, maxBytes: 500_000, textFormat };
+      let joined = '';
+      do {
+        const response = await f.service.execute('read', request);
+        const item = response.items[0];
+        const part = item.parts[0];
+        assert.equal(item.rawRefs.length, paired ? 2 : 1);
+        assert.equal(part.offset, joined.length);
+        assert.equal(part.display.viewerClipped, clipped, key);
+        assert.equal(part.display.reason, clipped ? 'detail_text_limit' : undefined);
+        assert.equal(part.display.sourceTruncated, typeof sourceTruncated === 'boolean' ? sourceTruncated : null);
+        assert.equal(part.display.verifyWith, 'rawRefs');
+        assert.equal(part.truncated, part.offset > 0 || part.endOffset < part.totalLength);
+        assert.equal(response.contentTruncated, part.truncated);
+        joined += part.text;
+        assert.equal(joined.length, part.endOffset);
+        request = part.next;
+        assert.equal(part.nextOffset, request ? joined.length : null);
+      } while (request);
+      assert.ok(joined.isWellFormed(), key);
+      const terminal = textFormat ? joined : JSON.parse(joined).find(section => section.type === 'terminal').text;
+      assert.ok(terminal.isWellFormed(), key);
+      if (clipped) {
+        assert.ok(terminal.includes(LARGE_VALUE_MARKER), key);
+        assert.ok(!joined.includes('TAIL_END'));
+      } else if (!textFormat) assert.equal(terminal, output);
+    }
   }
 });

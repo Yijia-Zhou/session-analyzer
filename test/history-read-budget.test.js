@@ -155,3 +155,107 @@ test('a complete final page is admitted when only a provisional continuation wou
   assert.equal(grouped.groups[0].next, null);
   assert.ok(Buffer.byteLength(JSON.stringify(grouped)) <= 4096);
 });
+
+test('pi compact and full continuations preserve omission facts, original coordinates and Raw access', async t => {
+  const { jsonlProject } = require('./helpers/jsonl-project');
+  const project = await jsonlProject(t, 'pi');
+  const original = '😀' + 'A"\\\n'.repeat(25_100) + 'CHECK_RAW_TAIL';
+  await project.append('A', original);
+  await project.append('B', 'CHECK_SECOND');
+  const service = await createHistoryService({ repo: project.repo, source: 'pi', piHome: project.home });
+  t.after(() => service.close());
+  const { contextRef } = await service.execute('status');
+  const find = async query => (await service.execute('search', { query, presentation: 'full' })).items[0].ref;
+  const refs = [await find('CHECK_RAW_TAIL'), await find('CHECK_SECOND')];
+  let baseline;
+  for (const presentation of ['full', 'compact']) {
+    const input = { refs, contextRef, maxBytes: 32_000, presentation, limit: 1, length: 100_000,
+      parts: ['message'], textFormat: 'text' };
+    const read = async request => {
+      const response = await service.execute('read', JSON.parse(JSON.stringify(request)));
+      assert.ok(Buffer.byteLength(JSON.stringify(response)) <= input.maxBytes);
+      return response;
+    };
+    const first = await read(input);
+    assert.equal(first.hasMore, true);
+    const second = await read(first.next);
+    assert.equal(second.hasMore, false);
+    assert.equal(second.items[0].parts[0].display.viewerClipped, false);
+    const chunks = [];
+    let page = first;
+    let part;
+    do {
+      part = page.items[0].parts[0];
+      assert.deepEqual(part.display, { viewerClipped: true, reason: 'detail_text_limit', sourceTruncated: null, verifyWith: 'rawRefs' });
+      assert.equal(part.offset, chunks.at(-1)?.endOffset ?? 0);
+      assert.ok(part.endOffset > part.offset);
+      chunks.push(part);
+      if (part.next) page = await read(part.next);
+    } while (part.next);
+    assert.equal(part.endOffset, part.totalLength);
+    const text = chunks.map(chunk => chunk.text).join('');
+    assert.equal(text.length, part.totalLength);
+    assert.ok(text.isWellFormed());
+    assert.ok(!text.includes('CHECK_RAW_TAIL'));
+    if (baseline) assert.equal(text, baseline);
+    baseline = text;
+    const beyond = await read({ ...input, rawOffset: 1, length: 1 });
+    assert.deepEqual(beyond.items[0].rawRefs, []);
+    assert.equal(beyond.items[0].parts[0].display.verifyWith, undefined);
+    assert.equal(beyond.items[0].parts[0].display.viewerClipped, true);
+    const rawRef = page.items[0].rawRefs[0];
+    const raw = await read({ ...input, refs: [rawRef], parts: ['raw'], textFormat: undefined, length: 512 });
+    assert.equal(raw.items[0].parts[0].display, undefined);
+    const tail = await read({ ...input, refs: [rawRef], parts: ['raw'], textFormat: undefined, length: 512,
+      endOffset: raw.items[0].parts[0].totalLength });
+    assert.match(tail.items[0].parts[0].text, /CHECK_RAW_TAIL/);
+    while (part.previous) {
+      const earlier = (await read(part.previous)).items[0].parts[0];
+      assert.equal(earlier.endOffset, part.offset);
+      assert.ok(earlier.offset < part.offset);
+      assert.equal(earlier.text, text.slice(earlier.offset, earlier.endOffset));
+      assert.deepEqual(earlier.display, part.display);
+      part = earlier;
+    }
+    assert.equal(part.offset, 0);
+    const one = (await read({ ...input, length: 1 })).items[0].parts[0];
+    const two = (await read(one.next)).items[0].parts[0];
+    assert.equal(one.text + two.text, '😀');
+    const hit = (await read({ ...input, parts: ['projection'], textFormat: undefined, length: undefined,
+      aroundHit: { before: 5, after: 15 } })).items[0].parts[0];
+    assert.equal(hit.display, undefined);
+    assert.match(hit.text, /CHECK_RAW_TAIL/);
+  }
+});
+
+test('a deferred pi result retains display coverage without changing its executable retry', async t => {
+  const { jsonlProject } = require('./helpers/jsonl-project');
+  const project = await jsonlProject(t, 'pi');
+  const timestamp = '2026-11-08T12:00:00Z';
+  const row = { type: 'message', id: 'm2', parentId: 'm1', timestamp,
+    message: { role: 'bashExecution', command: 'DEFER_THIS ' + 'cmd '.repeat(10_000),
+      output: 'out '.repeat(26_000), truncated: true, exitCode: 0 } };
+  await fs.appendFile(project.file('A'), JSON.stringify(row) + '\n');
+  const service = await createHistoryService({ repo: project.repo, source: 'pi', piHome: project.home });
+  t.after(() => service.close());
+  const { contextRef, items } = await service.execute('search', { query: 'DEFER_THIS', presentation: 'full' });
+  const other = await service.execute('search', { query: 'Text B', presentation: 'full' });
+  const input = { contextRef, refs: [items[0].ref, other.items[0].ref], limit: 1, parts: ['request', 'projection', 'result', 'raw'],
+    textFormat: 'text', offset: 500, length: 100_000, maxBytes: 4096, presentation: 'full' };
+  const response = await service.execute('read', input);
+  assert.ok(Buffer.byteLength(JSON.stringify(response)) <= input.maxBytes);
+  const [request, projection, result] = response.items[0].parts;
+  assert.equal(request.display.viewerClipped, false);
+  assert.equal(request.display.sourceTruncated, null);
+  assert.equal(projection.display, undefined);
+  assert.equal(result.deferred, true);
+  assert.equal(result.reason, 'output_budget');
+  assert.equal(result.display.reason, 'detail_text_limit');
+  assert.equal(result.display.sourceTruncated, true);
+  const retry = await service.execute('read', result.next);
+  assert.ok(Buffer.byteLength(JSON.stringify(retry)) <= input.maxBytes);
+  const part = retry.items[0].parts[0];
+  assert.equal(part.offset, 500);
+  assert.ok(part.text.length > 0);
+  assert.deepEqual(part.display, result.display);
+});

@@ -16,6 +16,8 @@
 
 - Manual folds now stay with their project and transcript source. Reopening the same project restores your choices. Older choices with no project information start fresh. Each static export version keeps its own folds.
 
+- History now distinguishes a pi result shortened by the viewer from a result marked as truncated in the saved record. Shared Detail limits preserve whole characters at an emoji boundary.
+
 - Keep readable sessions available when another JSONL file is in use, denied or unreadable. This covers Codex, Claude Code, DeepSeek Harness JSONL, pi, Qoder and WorkBuddy. A reindex names the sessions it could not read and keeps the warning until they return or are confirmed as removed. If the open session is affected, the viewer waits for your choice. The previous index stays in use when nothing can be read or a missing session cannot be explained.
 
 - Reading a session now tells you whether its source file is in use, denied or changed. A file in use or denied offers a retry that keeps the current index; a changed or missing file asks for a reindex. DeepSeek Harness JSONL files can also need a reindex after a permission change. This covers sessions, Timeline, Detail, Raw and image previews from every source, and Codex jumps to a parent or root turn. History reports `INDEXED_SOURCE_UNAVAILABLE` with a reason, and keeps `STALE_REFERENCE` for evidence that changed. A reindex button from an older view no longer affects a project you opened since.
@@ -81,6 +83,8 @@
 - 查看器会对临时的索引状态查询错误进行重试，并允许继续查询同一任务。如果索引已完成但结果无法加载，查看器会说明这一情况。
 
 - 手动折叠状态现在按项目和转录来源分别保存，重新打开同一项目时会恢复。旧记录缺少项目归属，升级后需要重新设置。每个版本的静态导出也会单独保存折叠状态。
+
+- History 现在分别标明 pi 结果是否被查看器截短，以及保存时是否已经标记为截断。共享详情上限恰好落在表情符号中间时，会保留完整字符。
 
 - 某个 JSONL 文件被占用、拒绝访问或无法读取时，其他可读会话仍可使用。适用于 Codex、Claude Code、DeepSeek Harness JSONL、pi、Qoder 和 WorkBuddy。重新索引会列出无法读取的会话，并保留警告，直到会话恢复可读或确认已删除。当前打开的会话受影响时，查看器等待你选择。若没有任何会话可读，或无法确定会话为何缺失，则继续使用原索引。
 
