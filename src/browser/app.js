@@ -8296,7 +8296,7 @@ function captureCollaborationAction(button) {
   };
 }
 
-function restoreCollaborationActionFocus(action) {
+function restoreCollaborationActionFocus(action, original) {
   if (action.selector) {
     const owner = action.header ? el.sessionHeader : action.detail
       ? (state.detailView?.eventId === action.eventId ? el.detail : null)
@@ -8312,9 +8312,40 @@ function restoreCollaborationActionFocus(action) {
   const matches = block?.querySelectorAll(`[data-collaboration-action="${CSS.escape(action.actionId)}"][data-open-collaboration-session="${CSS.escape(action.sessionId)}"]`);
   // Do not substitute another link to the same child if the original action disappeared.
   if (matches?.length === 1) {
-    matches[0].focus({ preventScroll: true });
-    return matches[0];
+    const target = matches[0];
+    if (original && ['navigationSource', 'navigationProject', 'navigationRevision']
+      .some(key => original.dataset[key] !== target.dataset[key])) return;
+    target.focus({ preventScroll: true });
+    return target;
   }
+}
+
+// The find response can replace both surfaces. Capture at commit time, so a
+// Tab, click or navigation during the request always takes precedence.
+function captureCollaborationRefreshFocus() {
+  const button = document.activeElement;
+  if (!button?.dataset.openCollaborationSession
+      || !(el.timeline.contains(button) || el.detail.contains(button))) return;
+  const action = captureCollaborationAction(button);
+  const current = captureFocusRestoreGuard();
+  const { selectedEventId, timelineRequestId } = state;
+  const detailType = state.detailView.type;
+  return () => {
+    if (button.isConnected || document.activeElement !== document.body || !current()
+        || state.timelineRequestId !== timelineRequestId) return;
+    // Either the highlight pass or Inspector convergence can close a transient
+    // selection. An explicit selection invalidates the intent guard above.
+    const closed = selectedEventId && !state.selectedEventId && state.detailView.type === 'profileRules';
+    if (!closed && (state.selectedEventId !== selectedEventId
+        || (action.detail && state.detailView.type !== detailType))) return;
+    restoreCollaborationActionFocus(action, button);
+    if (document.activeElement !== document.body) return;
+    const fallback = action.detail
+      ? el.detail.querySelector('[data-detail-action="close"]')
+      : el.timeline.querySelector(`.event[data-event-id="${CSS.escape(action.eventId)}"] .eventToggle`);
+    fallback?.focus({ preventScroll: true });
+    if (document.activeElement === document.body) el.searchInput.focus({ preventScroll: true });
+  };
 }
 
 function pushReadingPosition(position) {
@@ -9544,6 +9575,7 @@ async function refreshTimelineFindState(options = {}) {
       events.push(...data.events);
       if (!data.events.length || events.length >= total) break;
     }
+    const restoreAction = captureCollaborationRefreshFocus();
     commitTimelineEventReplacement(requestContext, events);
     state.timelineTotal = total;
     state.timelineSearchMatchCount = searchMatchCount;
@@ -9554,6 +9586,7 @@ async function refreshTimelineFindState(options = {}) {
     if (state.detailView.type === 'profileRules') renderProfileRulesPane();
     renderTimeline();
     if (!convergeSelectedEventDetailView({ refreshedHitState: true })) refreshSearchSensitiveDetailView();
+    restoreAction?.();
     resumeDeferredReads();
     renderResultSummary();
     paginationIntents.commitReplacement(replacementEpoch);
@@ -11592,16 +11625,16 @@ function backDetailView() {
   else clearStaticEventLink();
 }
 
-function renderCurrentDetailView() {
+function renderCurrentDetailView(mobileView) {
   if (state.detailView.type === 'inspector') {
     const item = eventForDetailView();
-    if (item) showInspector(item, { replace: true, passive: true });
+    if (item) showInspector(item, { replace: true, passive: true, mobileView });
     else closeDetailView();
     return;
   }
   if (state.detailView.type === 'rawRefs') {
     const item = eventForDetailView();
-    if (item) showRaw(item, { replace: true, passive: true }).catch(showError);
+    if (item) showRaw(item, { replace: true, passive: true, mobileView }).catch(showError);
     else closeDetailView();
     return;
   }
@@ -11610,7 +11643,7 @@ function renderCurrentDetailView() {
 
 function refreshSearchSensitiveDetailView() {
   if (isSelectedEventDetailView()) {
-    renderCurrentDetailView();
+    renderCurrentDetailView(state.mobileView);
   }
 }
 
@@ -11960,7 +11993,11 @@ function renderProfileRulesPane(options = {}) {
 function rerenderCurrentInspectorNavigation() {
   if (state.detailView.type !== 'inspector') return;
   const item = selectedEventInCurrentTimeline();
-  if (item) showInspector(item, { replace: true, mobileView: state.mobileView, passive: true });
+  if (!item) return;
+  // Trajectory can settle its Inspector navigation after the find render.
+  const restoreAction = captureCollaborationRefreshFocus();
+  showInspector(item, { replace: true, mobileView: state.mobileView, passive: true });
+  restoreAction?.();
 }
 
 function renderInspectorPresentation(event, options = {}) {
@@ -12078,7 +12115,7 @@ async function showRaw(event, options = {}) {
     ? replaceDetailView(eventDetailView('rawRefs', event.id, options))
     : pushDetailView(eventDetailView('rawRefs', event.id, options));
   if (clearedTemporaryReveal) renderTimeline();
-  setMobileView('detail');
+  setMobileView(options.mobileView || 'detail');
   updateSelectedTimelineEvent();
   if (!options.passive && options.updateEventLink !== false && state.detailView.origin === DETAIL_VIEW_ORIGIN_USER) syncStaticEventLink(event);
   const selectionContext = detailSelectionContextKey();

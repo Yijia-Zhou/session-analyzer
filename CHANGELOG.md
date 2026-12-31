@@ -10,6 +10,8 @@
 
 - Read fresh and upgraded OpenCode 2.6.5–2.6.7 databases with the new `session_v2.doorbell` column. Earlier sessions remain searchable after OpenCode migrates the database.
 
+- When search results arrive, the focused collaboration button stays ready for Enter in Timeline and Trajectory.
+
 - When an indexing status check fails, the viewer retries temporary errors and lets you continue checking the same job. If the result cannot be loaded, the viewer tells you that indexing finished.
 
 - Manual folds now stay with their project and transcript source. Reopening the same project restores your choices. Older choices with no project information start fresh. Each static export version keeps its own folds.
@@ -73,6 +75,8 @@
 - 在 Protocol 中显示 DeepSeek Harness 0.4.0-rc.2 记录的已保存环境 ID，保留会话原有的项目归属。刷新时跳过删除过程中残留的 JSONL 目录。
 
 - 支持读取带有 `session_v2.doorbell` 列的 OpenCode 2.6.5–2.6.7 新建库和升级库。OpenCode 迁移数据库后，仍可搜索早期会话。
+
+- 在时间线或轨迹视图中，搜索结果返回后仍可按回车键打开已聚焦的协作会话。
 
 - 查看器会对临时的索引状态查询错误进行重试，并允许继续查询同一任务。如果索引已完成但结果无法加载，查看器会说明这一情况。
 

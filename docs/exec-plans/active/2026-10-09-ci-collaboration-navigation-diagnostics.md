@@ -1,6 +1,6 @@
 # Collaboration navigation CI diagnostics / 协作导航 CI 诊断
 
-Status: hosted evidence confirms the keyboard test's search/focus race; its setup now waits for the committed search render, with validation recorded below. Product focus retention during late refreshes and the original mobile scroll failure remain open. / 状态：hosted 证据已确认键盘测试的搜索／焦点竞态；测试准备现等待搜索渲染提交，验证记录见下文。迟到刷新时的产品焦点保持与原移动端滚动失败仍待处理。
+Status: hosted evidence confirms the keyboard test's search/focus race; its setup now waits for the committed search render, with validation recorded below. The #176 change below covers product focus retention during late refreshes. The original mobile scroll failure remains under investigation. / 状态：hosted 证据已确认键盘测试的搜索／焦点竞态；测试准备现等待搜索渲染提交，验证记录见下文。下文的 #176 修复覆盖迟到刷新时的焦点保持。原移动端滚动失败仍待调查。
 
 ## Scope / 范围
 
@@ -40,6 +40,10 @@ This repeats the October 13 mechanism; it is not evidence of a newly introduced 
 - Local validation on Node 24.19.0 / npm 12.0.2 with the locked Playwright driver and system Chromium 154 passed the complete two-worker navigation-evidence group, **111/111**, and the focused keyboard case. The 22 CI scope/assets/browser-profiler contracts, build/build:check, JavaScript syntax, document references and whitespace checks passed. The unmodified baseline also passed 111/111 locally, so ordinary passing runs alone do not demonstrate this timing gap. Other browser groups and the full Node suite were not rerun for this test-only correction; hosted validation of the correction remains pending. / 本地使用所列工具链、锁定 Playwright driver 与系统 Chromium 154，完整双 worker navigation-evidence 分组 **111/111** 及聚焦键盘样例通过。22 项 CI scope／资产／浏览器 profiler 契约、构建及构建一致性、JavaScript 语法、文档引用与空白检查通过。未修改基线在本地也为 111/111，因此普通通过运行本身不能证明此时序缺口。本次仅修正测试，未重跑其他浏览器分组或完整 Node 套件；修正的 hosted 验证仍待完成。
 - A scratch-only controlled replay extended the page's 300 ms timers to 1,800 ms and awaited the ordinary query settlement between the final focus and its original assertion. The baseline lost focus to BODY, recorded removal of the focused action and timed out; the corrected test passed both presentations under the same schedule. This is synthetic scheduling evidence, not a naturally reproduced baseline failure. The harness and captured fixture diagnostics are excluded from this change. / 仅用于排查的受控重放将页面的 300 ms 定时器延长至 1,800 ms，并在末次聚焦与原焦点断言之间等待普通查询提交。基线焦点移到 BODY，记录已聚焦入口移除并超时；修正测试在同一调度下通过两种呈现。此为合成调度依据，不是自然复现的基线失败；脚本与合成 fixture 诊断不纳入本次变更。
 - This correction stabilizes the keyboard test's preparation. It does not establish product focus retention across an ordinary late search render or explain the separate mobile document-scroll failure; keep this investigation active. / 本次修正稳定键盘测试的准备阶段，不证明普通迟到搜索渲染期间产品保持了焦点，也不解释独立的移动端文档滚动失败；本调查继续保持 active。
+
+### #176 R15 · Focus during a delayed find / 延迟查找时的焦点
+
+Gating the real find response reproduced focus moving to the document body on the Timeline card and in both Inspectors. In Trajectory, the navigation response could redraw the Inspector a second time. Each commit now captures the current action immediately before replacing its surface. The gated tests exercise Enter on both sides of the response, Back, moving focus, a superseded query and a missing action. They also cover a passive Inspector or Raw refresh on mobile and a transient Inspector closing automatically. Keep the original CI diagnostics and scroll assertions for the independent reading-return cases. / 暂缓真实查找响应后，在时间线卡片和两种检查器中都复现了焦点落到页面主体的现象。轨迹视图的导航响应还可能第二次重绘检查器。现在每次替换界面前都会记录当时聚焦的操作。受控测试覆盖响应前后按回车、返回、主动转移焦点、更新查询和操作消失，也覆盖移动端检查器或 Raw 被动刷新和临时检查器自动关闭。独立的阅读返回场景沿用原 CI 诊断和滚动断言。
 
 ## CI optimization boundary / CI 优化边界
 
