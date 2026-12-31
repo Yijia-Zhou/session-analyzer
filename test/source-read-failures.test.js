@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -10,7 +10,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { zstdCompressSync } = require('node:zlib');
-const { Readable, Writable } = require('node:stream');
+const { Readable } = require('node:stream');
+const { promisify } = require('node:util');
 const { clearSnapshotsForTests } = require('../src/codex-rollout-snapshots');
 const { createHistoryServer, publicHistoryError, startHistoryServer } = require('../src/history-server');
 const { getSourceAdapter } = require('../src/source-adapters');
@@ -173,10 +174,11 @@ async function assertChanged(readers, { hidden = [], resident = [], cold = true 
 const residentReads = (source) => source === 'claude-code' ? ['detail'] : [];
 
 // Block every reopened path in turn, then remove the fault. The same index and
-// references must work again, because the evidence never changed.
+// references must work again, because the evidence never changed. A file can
+// fail to open, or open and fail to be read.
 async function assertFaults(readers, files, targets, expected, resident = []) {
-  for (const [code, failure] of Object.entries(expected)) {
-    const rules = Object.fromEntries(Object.entries(targets).map(([name, target]) => [name, files.block(target, code)]));
+  for (const [code, failure, operations] of Object.entries(expected).flatMap((fault) => [fault, [...fault, ['read']]])) {
+    const rules = Object.fromEntries(Object.entries(targets).map(([name, target]) => [name, files.block(target, code, { operations })]));
     for (const [name, read] of [['cold', readers.cold], ...Object.entries(readers.reads)]) {
       const rule = (name === 'cold' && rules.B) || rules.A;
       const before = rule.reads;
@@ -331,38 +333,64 @@ test('DeepSeek SQLite keeps its own database errors', async (t) => {
   await assertChanged(readers, { hidden: ['Text X'], cold: false });
 });
 
-// The other tests replace Node.js functions. This one uses what the operating
+// The other tests replace Node.js functions. The next two use what the operating
 // system reports for a file that is really locked or denied.
-test('native file locks and permissions ask for a read retry', {
-  skip: process.platform !== 'win32' && process.getuid?.() === 0 && 'root can read every file',
-}, async (t) => {
-  // On other systems, a permission change also changes the evidence that DeepSeek records.
-  const sources = jsonlSources.filter((source) => process.platform === 'win32' || source !== 'deepseek-harness');
-  const projects = await Promise.all(sources.map((source) => jsonlProject(t, source)));
-  const all = await Promise.all(projects.map((project) => openReaders(t, project)));
-  const targets = projects.flatMap((project) => [project.file('A'), project.file('B')]);
-  let release;
-  if (process.platform === 'win32') {
-    const script = `$locks = @($input | ForEach-Object { [IO.File]::Open($_, 'Open', 'ReadWrite', 'None') })`
-      + `; 'locked'; [Threading.Thread]::Sleep(-1)`;
-    const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true });
-    t.after(() => holder.kill());
-    holder.stdin.end(targets.join('\n') + '\n');
-    const [output] = await once(holder.stdout, 'data');
-    assert.match(output.toString(), /locked/);
-    release = async () => { const exited = once(holder, 'exit'); holder.kill(); await exited; };
-  } else {
-    await Promise.all(targets.map((file) => fsp.chmod(file, 0)));
-    release = () => Promise.all(targets.map((file) => fsp.chmod(file, 0o600)));
-  }
-  const expected = process.platform === 'win32' ? busy : denied;
+async function openNative(t) {
+  const projects = await Promise.all(jsonlSources.map((source) => jsonlProject(t, source)));
+  const all = await Promise.all(projects.map(async (project) => ({ project, ...await openReaders(t, project) })));
+  return { all, files: projects.flatMap((project) => [project.file('A'), project.file('B')]) };
+}
+
+async function assertUnavailable(all, expected) {
   for (const readers of all) {
     assertFailure('cold', await readers.cold(), expected);
     assertFailure('raw', await readers.reads.raw(), expected);
     assertFailure('read', await readers.reads.read(), expected);
   }
-  await release();
+}
+
+test('files locked by another Windows process ask for a read retry', {
+  skip: process.platform !== 'win32' && 'other systems do not lock an open file',
+}, async (t) => {
+  const { all, files } = await openNative(t);
+  const script = `$locks = @($input | ForEach-Object { [IO.File]::Open($_, 'Open', 'ReadWrite', 'None') })`
+    + `; 'locked'; [Threading.Thread]::Sleep(-1)`;
+  const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true });
+  t.after(() => holder.kill());
+  holder.stdin.end(files.join('\n') + '\n');
+  const [output] = await once(holder.stdout, 'data');
+  assert.match(output.toString(), /locked/);
+  await assertUnavailable(all, busy);
+  const exited = once(holder, 'exit');
+  holder.kill();
+  await exited;
   for (const readers of all) await assertReadable(readers);
+});
+
+// Windows ignores the read bits of `chmod`. Deny everyone (S-1-1-0) the file data.
+const setReadable = (file, readable) => process.platform === 'win32'
+  ? promisify(execFile)('icacls', [file, ...(readable ? ['/remove:d', '*S-1-1-0'] : ['/deny', '*S-1-1-0:(RD)'])], { windowsHide: true })
+  : fsp.chmod(file, readable ? 0o600 : 0);
+
+test('files with denied access ask for a read retry', {
+  skip: process.platform !== 'win32' && process.getuid?.() === 0 && 'root can read every file',
+}, async (t) => {
+  const { all, files } = await openNative(t);
+  await Promise.all(files.map((file) => setReadable(file, false)));
+  await assertUnavailable(all, denied);
+  await Promise.all(files.map((file) => setReadable(file, true)));
+  for (const { project, ...readers } of all) {
+    if (project.source !== 'deepseek-harness') {
+      await assertReadable(readers);
+      continue;
+    }
+    // A permission change also changes the file identity that DeepSeek records.
+    await assertChanged(readers);
+    await readers.web.refresh();
+    const { status, text } = await readers.cold();
+    assert.deepEqual([status, text.includes('Text B')], [200, true]);
+    await openHistoryHit(t, project, 'Text A');
+  }
 });
 
 test('pi navigation and entry references report the same read failures', async (t) => {
@@ -445,6 +473,9 @@ for (const [name, code, target] of [
   ['too many open files', 'EMFILE', 'source'],
   ['a decoded copy that cannot be opened', 'EMFILE', 'copy'],
   ['a decoded copy that is gone', 'ENOENT', 'copy'],
+  // Windows errors without a Node.js name.
+  ['an unnamed read error', 'UNKNOWN', 'source'],
+  ['an unnamed error on the decoded copy', 'UNKNOWN', 'copy'],
 ]) {
   test(`codex zstd: ${name} is not reported as a changed source`, async (t) => {
     const project = await transcripts(t, formats.find((format) => format.name === 'codex zstd'));
@@ -452,12 +483,13 @@ for (const [name, code, target] of [
     await clearSnapshotsForTests();
     const isCopy = (file) => String(file).includes('session-analyzer-codex-decoded');
     const failure = (file) => Object.assign(new Error(`${code}: synthetic failure '${file}'`), { code, path: String(file), syscall: 'open' });
-    const { createReadStream, createWriteStream } = fs;
+    const { createReadStream } = fs;
+    const { open } = fsp;
     let failures = 0;
-    t.mock.method(fs, 'createWriteStream', (file, ...rest) => {
-      if (target !== 'write' || !isCopy(file)) return createWriteStream(file, ...rest);
-      failures += 1;
-      return new Writable({ write(chunk, encoding, done) { done(failure(file)); } });
+    t.mock.method(fsp, 'open', async (file, ...rest) => {
+      const handle = await open(file, ...rest);
+      if (target === 'write' && isCopy(file)) handle.writeFile = async () => { failures += 1; throw failure(file); };
+      return handle;
     });
     t.mock.method(fs, 'createReadStream', (file, ...rest) => {
       if (target === 'source' ? !String(file).endsWith('.zst') : target !== 'copy' || !isCopy(file)) return createReadStream(file, ...rest);
@@ -469,6 +501,39 @@ for (const [name, code, target] of [
       assertFailure(read, await run(), { status: 500 });
       assert.ok(failures > before, read);
     }
+    t.mock.restoreAll();
+    await assertReadable(readers);
+  });
+}
+
+for (const [code, status, reason, message] of [
+  ['EBUSY', 503, 'busy', 'The indexed source is in use. Wait a moment, then retry this read.'],
+  ['EACCES', 403, 'permission_denied', 'Access to the indexed source was denied. Restore read permission, then retry this read.'],
+]) {
+  test(`codex zstd: a copy that also fails to close does not hide ${code} of the source`, async (t) => {
+    const project = await transcripts(t, formats.find((format) => format.name === 'codex zstd'));
+    const readers = await openReaders(t, project);
+    await clearSnapshotsForTests();
+    const { createReadStream } = fs;
+    const { open } = fsp;
+    let closes = 0;
+    t.mock.method(fsp, 'open', async (file, ...rest) => {
+      const handle = await open(file, ...rest);
+      if (path.basename(String(file)) === 'snapshot.jsonl') {
+        const { close } = handle;
+        handle.close = async () => {
+          await close.call(handle);
+          closes += 1;
+          throw Object.assign(new Error('ENOSPC: synthetic failure'), { code: 'ENOSPC', syscall: 'close' });
+        };
+      }
+      return handle;
+    });
+    t.mock.method(fs, 'createReadStream', (file, ...rest) => String(file).endsWith('.zst')
+      ? new Readable({ read() { this.destroy(Object.assign(new Error(code), { code, path: String(file), syscall: 'read' })); } })
+      : createReadStream(file, ...rest));
+    assertFailure('cold', await readers.cold(), { status, code: 'INDEXED_SOURCE_UNAVAILABLE', reason, message });
+    assert.ok(closes);
     t.mock.restoreAll();
     await assertReadable(readers);
   });

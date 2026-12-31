@@ -12,7 +12,7 @@ const { isUtf8 } = require('node:buffer');
 const fsp = require('node:fs/promises');
 const fs = require('node:fs');
 const path = require('node:path');
-const { createSnapshotReadStream } = require('./codex-rollout-snapshots');
+const { createSnapshotReadStream, readHandle } = require('./codex-rollout-snapshots');
 const { once } = require('node:events');
 const { Readable, Transform } = require('node:stream');
 const { constants: zlibConstants, createZstdDecompress } = require('node:zlib');
@@ -344,7 +344,9 @@ async function collectCodexRolloutFiles(root, options = {}) {
 
 function mapDecoderError(error, descriptor) {
   if (!error || error.name === 'AbortError' || error.code === 'ABORT_ERR') return error;
-  if (isAccessFailure(error)) return error;
+  // A failed system call says nothing about the content. Report it as for an
+  // uncompressed file.
+  if (isAccessFailure(error) || error.syscall) return error;
   if (descriptor.compression !== 'zstd') return error;
   if (error.code === CODEX_ROLLOUT_ZSTD_UNAVAILABLE || error.code === CODEX_ROLLOUT_STORAGE_INVALID) return error;
   return storageError(
@@ -654,7 +656,7 @@ function createLogicalReadStream(descriptorOrPath, options = {}) {
         });
       } else {
         // The verification caller owns the handle and checks it after reading.
-        decoded = options.fileHandle ? Readable.fromWeb(options.fileHandle.readableWebStream({ type: 'bytes' }), { signal })
+        decoded = options.fileHandle ? Readable.from(readHandle(options.fileHandle, signal))
           : openDecodedStream(descriptor, options);
       }
       for await (const chunk of decoded) {
