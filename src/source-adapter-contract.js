@@ -52,6 +52,7 @@ const REQUIRED_QUERY_OPERATIONS = Object.freeze([
   'filterSessions',
   'filtersFromSearchParams',
   'getEvent',
+  'getFileActivity',
   'getTimeline',
   'getTimelineAsync',
   'indexPresentation',

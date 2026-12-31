@@ -177,6 +177,7 @@ function queryContract() {
     filterSessions() {},
     filtersFromSearchParams() {},
     getEvent() {},
+    getFileActivity() {},
     getTimeline() {},
     async getTimelineAsync() {},
     indexPresentation() {},
