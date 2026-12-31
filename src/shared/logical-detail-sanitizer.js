@@ -221,6 +221,14 @@ function sanitizerState(options) {
   };
 }
 
+// Only irreversible display clipping uses this helper. A paged range keeps
+// its exact UTF-16 offset so the next page can resume at the same boundary.
+function detailPrefix(value, limit) {
+  const splitPair = limit > 0 && limit < value.length
+    && /[\uD800-\uDBFF]/.test(value[limit - 1]) && /[\uDC00-\uDFFF]/.test(value[limit]);
+  return value.slice(0, splitPair ? limit - 1 : limit);
+}
+
 function boundedText(value, state) {
   if (!state) return value;
   const available = Math.min(
@@ -231,7 +239,7 @@ function boundedText(value, state) {
     if (state.remainingStringChars != null) state.remainingStringChars -= value.length;
     return value;
   }
-  const prefix = available > 0 ? value.slice(0, available).trimEnd() : '';
+  const prefix = available > 0 ? detailPrefix(value, available).trimEnd() : '';
   if (state.remainingStringChars != null) state.remainingStringChars = Math.max(0, state.remainingStringChars - Math.max(0, available));
   return prefix ? `${prefix}\n${state.marker}` : state.marker;
 }
@@ -356,6 +364,7 @@ function sanitizeLogicalDetailDto(dto, options = {}) {
 }
 
 module.exports = {
+  detailPrefix,
   DATA_URL_MARKER,
   EMBEDDED_BASE64_MARKER,
   LARGE_VALUE_MARKER,

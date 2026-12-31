@@ -65,6 +65,8 @@ function formatHistoryHelp() {
     'targetVerified, viewerReady and browserOpenRequested are separate; no page-render receipt is implied.',
     'Linux browser invocation requires gio (GLib) and a configured default browser.',
     'Viewer URLs belong to this machine; a remote/container localhost may not be reachable by the user.',
+    'For pi message, request and result parts, check display.viewerClipped and display.sourceTruncated.',
+    'Follow item.rawRefs and rawRefsNext to verify saved evidence even after the last display page.',
     'Read defaults to event content; opt into mode=auto for a valid stored hit, otherwise event content.',
     'Observe uses --limit 1..100 (default 8) and --max-bytes 4096..1048576 (default 24000).',
     'Caller-associated growth alone does not require a refresh; existing evidence still needs strict read checks.',

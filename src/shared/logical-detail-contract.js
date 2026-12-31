@@ -4,6 +4,7 @@ const { setDetailReadback, detailReadback } = require('./detail-readback');
 
 const {
   DATA_URL_MARKER,
+  detailPrefix,
   LARGE_VALUE_MARKER,
   redactEmbeddedDataUrls,
 } = require('./logical-detail-sanitizer');
@@ -898,7 +899,7 @@ function sanitizeLeafString(value, state) {
     return redacted;
   }
   state.truncated = true;
-  const prefix = available > 0 ? redacted.slice(0, available).trimEnd() : '';
+  const prefix = available > 0 ? detailPrefix(redacted, available).trimEnd() : '';
   if (state.remainingStringChars != null) state.remainingStringChars = Math.max(0, state.remainingStringChars - available);
   return prefix ? `${prefix}\n${state.marker}` : state.marker;
 }
@@ -1023,7 +1024,15 @@ function sanitizeStructuredLogicalDetailDto(dto, options = {}) {
     if (!section.sequential) navigation.set(section, sanitizeEventRefsSection(section, linkBudget));
   }
   if (state.remainingStringChars !== null) state.remainingStringChars -= allowance - linkBudget.remainingStringChars;
-  const sanitizeSection = section => navigation.get(section) ?? sanitizeTypedValue(section, state, '', true);
+  const sanitizeSection = section => {
+    if (navigation.has(section)) return navigation.get(section);
+    // Share the remaining text allowance, but attribute a cut only to the
+    // section where it occurred. Readback stays outside the wire DTO.
+    state.truncated = false;
+    const safe = sanitizeTypedValue(section, state, '', true);
+    if (state.truncated) setDetailReadback(safe, { ...detailReadback(safe), viewerTextClipped: true });
+    return safe;
+  };
   const sanitized = {
     id: dto.id,
     schemaVersion: dto.schemaVersion,

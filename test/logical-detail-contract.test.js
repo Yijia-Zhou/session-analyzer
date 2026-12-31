@@ -534,3 +534,16 @@ test('standalone sanitizer enforces output structural limits after adding option
     message: /exceeds maximum object size/,
   });
 });
+
+test('typed terminal clipping preserves whole code points at both Detail limits', () => {
+  const dto = detailDto({
+    title: undefined, meta: {}, inspectorSections: [],
+    timelineSections: ['a', 'x'.repeat(99_999) + '🟦tail', 'z'].map(text => ({ type: 'terminal', purpose: 'result', text })),
+  });
+  for (const limits of [{ maxStringChars: 100_000 }, { maxTotalStringChars: 100_001 }]) {
+    const sections = sanitizeStructuredLogicalDetailDto(dto, limits).timelineSections;
+    assert.equal(sections[1].text.isWellFormed(), true);
+    assert.equal(sections[1].text.split('\n')[0].length, 99_999);
+    assert.equal(sections[2].text === 'z', limits.maxTotalStringChars === undefined);
+  }
+});
