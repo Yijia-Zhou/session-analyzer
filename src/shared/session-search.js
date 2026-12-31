@@ -1,6 +1,7 @@
 'use strict';
 
 const { queryPagination } = require('./query-pagination');
+const { makeSnippet } = require('./search-text-stream');
 
 function normalizeSearchPath(value) {
   return String(value || '').replace(/\\/g, '/').toLowerCase();
@@ -62,20 +63,6 @@ function eventHasSearchHit(event, q) {
   if (event.searchMatch) return event.searchMatch.hit;
   const regex = searchPhraseRegex(q);
   return Boolean(regex && (regex.test(String(event.preview || '')) || regex.test(String(event.searchText || ''))));
-}
-
-function makeSnippet(text, q) {
-  const regex = searchPhraseRegex(q);
-  if (!regex) return '';
-  const source = String(text || '');
-  const match = regex.exec(source);
-  if (!match) return '';
-  const first = match.index;
-  const start = Math.max(0, first - 80);
-  const end = Math.min(source.length, first + 180);
-  const prefix = start > 0 ? '...' : '';
-  const suffix = end < source.length ? '...' : '';
-  return `${prefix}${source.slice(start, end).replace(/\s+/g, ' ').trim()}${suffix}`;
 }
 
 function eventSearchSnippet(event, q) {

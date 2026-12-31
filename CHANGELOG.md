@@ -4,6 +4,8 @@
 
 ### English
 
+- Project and Timeline search now show the same snippet even when long stretches of whitespace separate the words in a match.
+
 - Raw search in the viewer and History now finds DeepSeek Harness format 4 records by image or file name without opening the attachment.
 
 - Show the saved environment ID from DeepSeek Harness 0.4.0-rc.2 in Protocol and keep the session in its original project. Refresh now skips JSONL folders left behind during deletion.
@@ -67,6 +69,8 @@
 - Skip browser CI for narrowly classified documentation-only pull requests while retaining Node and package checks; execute publish-workflow release checks once through the guarded directory dry-run.
 
 ### 中文
+
+- 即使命中词之间有很长的空白，项目搜索和时间线搜索也会显示相同的命中片段。
 
 - 在查看器和 History 的 Raw 搜索中，可按图片或文件名找到对应的 DeepSeek Harness 格式 4 记录。搜索时不打开附件。
 
