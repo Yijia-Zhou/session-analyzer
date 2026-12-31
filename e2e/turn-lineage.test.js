@@ -131,7 +131,7 @@ test('turn lineage same-session and Protocol targets; stale revisions and delete
   await fs.unlink(files.parent);
   assert.notEqual((await fetch(`${endpoint}?${params}`)).status, 200);
   await button.click();
-  await page.waitForFunction(() => document.body.textContent.includes('This reading target is no longer available'));
+  await page.waitForFunction(() => document.body.textContent.includes('this evidence can no longer be verified'));
   assert.equal(await page.locator('#timeline article.selected').getAttribute('data-event-id'), hit.eventId);
 }));
 

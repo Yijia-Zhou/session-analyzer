@@ -328,8 +328,11 @@ body[data-static-export] .projectSwitchControl:hover {
   background: var(--accent);
 }
 
+/* An error can explain how to recover, so show all of it. */
 .projectStateLine[data-state='error'] {
   color: var(--accent-2);
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .projectStateLine[data-state='error']::before {
