@@ -8705,11 +8705,10 @@ function indexedSourceStaleError() {
 }
 
 // Indexed content met every storage and history rule. A later read that
-// breaks one of them shows that the content changed. The decoder also wraps
-// system errors, such as a full disk, that say nothing about the content.
+// breaks one of them shows that the content changed.
 function indexedContentError(error) {
   return /^CODEX_(?:HISTORY_\w+|ROLLOUT_STORAGE_INVALID|ROLLOUT_RECORD_TOO_LARGE)$/.test(error?.code)
-    && !/^E[A-Z0-9]+$/.test(error.cause?.code) ? indexedSourceStaleError() : error;
+    ? indexedSourceStaleError() : error;
 }
 
 function validateIndexedCodexRaw(session, raw, sessionRawIds, historySources = null) {

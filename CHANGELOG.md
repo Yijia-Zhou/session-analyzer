@@ -16,7 +16,11 @@
 
 - Keep readable sessions available when another JSONL file is in use, denied or unreadable. This covers Codex, Claude Code, DeepSeek Harness JSONL, pi, Qoder and WorkBuddy. A reindex names the sessions it could not read and keeps the warning until they return or are confirmed as removed. If the open session is affected, the viewer waits for your choice. The previous index stays in use when nothing can be read or a missing session cannot be explained.
 
-- Reading a session now tells you whether its source file is in use, denied or changed. A file in use or denied offers a retry that keeps the current index; a changed or missing file asks for a reindex. This covers sessions, Timeline, Detail, Raw and image previews from every source. History reports `INDEXED_SOURCE_UNAVAILABLE` with a reason, and keeps `STALE_REFERENCE` for evidence that changed. A reindex button from an older view no longer affects a project you opened since.
+- Reading a session now tells you whether its source file is in use, denied or changed. A file in use or denied offers a retry that keeps the current index; a changed or missing file asks for a reindex. DeepSeek Harness JSONL files can also need a reindex after a permission change. This covers sessions, Timeline, Detail, Raw and image previews from every source, and Codex jumps to a parent or root turn. History reports `INDEXED_SOURCE_UNAVAILABLE` with a reason, and keeps `STALE_REFERENCE` for evidence that changed. A reindex button from an older view no longer affects a project you opened since.
+
+- An unexpected read error on a compressed Codex transcript no longer counts as damaged content. As with uncompressed transcripts, the project list or index then fails to load, and a refresh keeps the previous index instead of dropping the session.
+
+- When a session fails to load for another reason, such as a busy DeepSeek SQLite database, the viewer no longer shows the previous session's statistics or touched files, and a successful retry clears the error. Retrying a project search result also opens its match. Long error messages in the project header are shown in full.
 
 - The project chooser now marks session counts as estimates, because indexing can reject copies or combine files. Progress names what it counts and reaches 100% only when the index is in use.
 
@@ -76,7 +80,11 @@
 
 - 某个 JSONL 文件被占用、拒绝访问或无法读取时，其他可读会话仍可使用。适用于 Codex、Claude Code、DeepSeek Harness JSONL、pi、Qoder 和 WorkBuddy。重新索引会列出无法读取的会话，并保留警告，直到会话恢复可读或确认已删除。当前打开的会话受影响时，查看器等待你选择。若没有任何会话可读，或无法确定会话为何缺失，则继续使用原索引。
 
-- 阅读会话时，界面会说明来源文件是被占用、拒绝访问还是已改变。被占用或拒绝访问时可重试读取，沿用当前索引；文件已改变或消失时提示重新索引。适用于所有来源的会话、时间线、详情、Raw 和图片预览。History 以 `INDEXED_SOURCE_UNAVAILABLE` 及原因报告前一种情况，证据改变时仍使用 `STALE_REFERENCE`。旧视图中的重新索引按钮不再影响之后打开的项目。
+- 阅读会话时，界面会说明来源文件是被占用、拒绝访问还是已改变。被占用或拒绝访问时可重试读取，沿用当前索引；文件已改变或消失时提示重新索引。DeepSeek Harness 的 JSONL 文件在权限变动后也可能需要重新索引。适用于所有来源的会话、时间线、详情、Raw 和图片预览，以及 Codex 中到父级或根 turn 的跳转。History 以 `INDEXED_SOURCE_UNAVAILABLE` 及原因报告前一种情况，证据改变时仍使用 `STALE_REFERENCE`。旧视图中的重新索引按钮不再影响之后打开的项目。
+
+- 读取 Codex 压缩转录时遇到意外错误，不再视为内容损坏。与未压缩转录一样，此时项目列表或索引会加载失败；刷新保留原索引，不再丢掉该会话。
+
+- 因其他原因（例如 DeepSeek SQLite 数据库被占用）未能加载会话时，不再显示上一会话的统计或涉及文件，重试成功后错误提示随之消失。重试项目搜索结果时，也会定位到其命中。项目标题区的长错误信息现在会完整显示。
 
 - 项目选择器现在把会话数标为估计值，因为索引时可能排除副本或合并文件。进度会说明计数单位，只有索引投入使用后才到 100%。
 

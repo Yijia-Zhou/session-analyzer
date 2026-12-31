@@ -273,7 +273,9 @@ const state = {
   refreshHistoryMayBeIncomplete: false,
   // Why the selected Session or its Timeline could not be read.
   sessionReadError: null,
-  summaryBeforeReadError: null,
+  projectSummary: '',
+  // Read errors that the state line reports, by the read that ends each one.
+  readErrors: {},
   failedRefreshGeneration: 0,
   incompleteHistoryIds: new Set(),
   projectChooserRequestId: 0,
@@ -291,6 +293,7 @@ const state = {
   readingHistory: [],
   readingNavigationId: 0,
   readingRestoration: null,
+  pendingReturnReads: null,
   readingPositions: new Map(),
   eventSelectionIntentId: 0,
   inspectorNavigationSettlement: null,
@@ -321,6 +324,8 @@ const state = {
   contextRevealRequestId: 0,
   contextParentCache: Object.create(null),
   fileSuggestions: [],
+  fileSuggestionsContext: '',
+  deferredFileSuggestions: false,
   fileSuggestionRequestId: 0,
   eventKinds: { main: [], protocol: [], raw: [] },
   sessionEventKinds: { main: [], protocol: [], raw: [] },
@@ -989,7 +994,8 @@ function projectName(repoRoot) {
 function setProjectHeader(repoRoot, summary, status = repoRoot ? 'ready' : 'idle') {
   updateProjectSwitchControl({ displayRoot: repoRoot, returnRoot: state.repoRoot });
   if (!el.stateLine) return;
-  state.summaryBeforeReadError = null;
+  state.projectSummary = summary;
+  state.readErrors = {};
   el.stateLine.textContent = summary || '';
   el.stateLine.title = summary || '';
   el.stateLine.dataset.state = status;
@@ -2502,13 +2508,13 @@ function resetCommittedTimelineEventState() {
 }
 
 function commitTimelineEventReplacement(requestContext, events) {
-  if (state.sessionReadError) clearSessionReadError();
+  endTimelineReadError();
   timelineEventStateApi.commitTimelineEventReplacement(state, requestContext, events);
   return recordTimelineEventState(requestContext);
 }
 
 function commitTimelineEventAppend(events) {
-  if (state.sessionReadError) clearSessionReadError();
+  endTimelineReadError();
   timelineEventStateApi.appendTimelineEvents(state, events);
   return recordTimelineEventState(state.timelineDataContext);
 }
@@ -5033,28 +5039,60 @@ async function refreshFileSuggestions(options = {}) {
     });
   };
   state.fileSuggestionRequestId = requestId;
+  state.deferredFileSuggestions = false;
   const owner = requestOwners.fileSuggestions.start(requestContext);
+  // A keyboard Session change leaves the filter open until the next render.
+  if (!fileSuggestionsLoaded()) renderFileSuggestions();
   const params = new URLSearchParams({ layer: activeLayerId() });
   if (state.searchScope === 'session' && state.selectedSessionId) {
     params.set('sessionId', state.selectedSessionId);
   }
+  const isCurrent = () => requestOwners.fileSuggestions.isCurrent(owner)
+    && requestId === state.fileSuggestionRequestId
+    && requestContext === fileSuggestionContextKey();
   try {
     const data = await api(`/api/file-suggestions?${params.toString()}`, { signal: owner.controller.signal });
-    if (!requestOwners.fileSuggestions.isCurrent(owner)
-        || requestId !== state.fileSuggestionRequestId
-        || requestContext !== fileSuggestionContextKey()) return result(false);
+    if (!isCurrent()) return result(false);
     if (!(await acceptRevisionBearingQueryResponse(data))) return result(false);
     if (data.historyMayBeIncomplete && params.has('sessionId')) noteIncompleteHistory(params.get('sessionId'));
     state.fileSuggestions = data.files || [];
+    state.fileSuggestionsContext = requestContext;
+    state.deferredFileSuggestions = false;
+    endReadError('fileSuggestions');
     renderFileSuggestions();
     return result(true);
   } catch (error) {
-    if (isIntentionalAbort(error)) return result(false);
-    if (await recoverRetiredIndexRevision(error)) return result(false);
+    if (isIntentionalAbort(error) || !isCurrent()) return result(false);
+    if (await recoverRetiredIndexRevision(error) || !isCurrent()) return result(false);
+    deferFileSuggestions();
+    error.readOwner = 'fileSuggestions';
     throw error;
   } finally {
     requestOwners.fileSuggestions.finish(owner);
   }
+}
+
+// The next Timeline read, or opening the filter, loads the missing files.
+function deferFileSuggestions() {
+  state.deferredFileSuggestions = true;
+  renderFileSuggestions();
+}
+
+function resumeFileSuggestions() {
+  if (!state.deferredFileSuggestions) return;
+  const promise = refreshFileSuggestions();
+  trackReturnRetry('fileSuggestions', promise);
+  promise.catch(error => showPanelFailure('fileSuggestions', error));
+}
+
+// The files belong to one Session or project and one layer.
+function fileSuggestionsLoaded() {
+  return state.fileSuggestionsContext === fileSuggestionContextKey();
+}
+
+function fileSuggestionsPending() {
+  const request = requestOwners.fileSuggestions.current();
+  return Boolean(request) && !request.controller.signal.aborted && request.context === fileSuggestionContextKey();
 }
 
 function sessionsSuggestionHandoffCurrent({
@@ -5086,6 +5124,7 @@ function recordAutomaticSelectionSettled() {
 }
 
 function visibleFileSuggestions() {
+  if (!fileSuggestionsLoaded()) return [];
   const text = normalizeFileSuggestionText(el.searchFileInput?.value);
   const suggestions = text
     ? state.fileSuggestions.filter((item) => normalizeFileSuggestionText(item.file).includes(text))
@@ -5129,6 +5168,10 @@ function hideFileSuggestions() {
 function renderFileSuggestions() {
   if (!el.searchFileSuggestions) return;
   const suggestions = visibleFileSuggestions();
+  const emptyText = fileSuggestionsLoaded()
+    ? (state.fileSuggestions.length ? 'noMatchingTouchedFiles' : 'noTouchedFilesInScope')
+    : state.deferredFileSuggestions ? 'touchedFilesFailed'
+      : fileSuggestionsPending() ? 'loading' : 'noTouchedFilesInScope';
   el.searchFileSuggestions.innerHTML = suggestions.length
     ? suggestions.map((item) => (
       `<button class="fileSuggestion" type="button" role="option" data-search-file-suggestion="${escapeHtml(item.file)}">
@@ -5136,15 +5179,13 @@ function renderFileSuggestions() {
         <span class="fileSuggestionHits">${escapeHtml(t('suggestionEventCount', { count: item.count }))}</span>
       </button>`
     )).join('')
-    : `<span class="fileSuggestionEmpty" role="status">${escapeHtml(t(
-      state.fileSuggestions.length ? 'noMatchingTouchedFiles' : 'noTouchedFilesInScope',
-    ))}</span>`;
+    : `<span class="fileSuggestionEmpty" role="status">${escapeHtml(t(emptyText))}</span>`;
   setFileSuggestionsOpen(document.activeElement === el.searchFileInput);
 }
 
 function isSuggestedFile(value) {
   const text = String(value || '').trim();
-  return !!text && state.fileSuggestions.some((item) => item.file === text);
+  return !!text && fileSuggestionsLoaded() && state.fileSuggestions.some((item) => item.file === text);
 }
 
 function renderResultSummary() {
@@ -5552,6 +5593,8 @@ function resetProjectViewState() {
   state.searchSurfaceContexts = { sessions: '', timeline: '', detail: '' };
   state.searchTargetPreload = { key: '', pages: 0, pending: false, exhausted: false };
   state.fileSuggestions = [];
+  state.fileSuggestionsContext = '';
+  state.deferredFileSuggestions = false;
   state.fileSuggestionRequestId += 1;
   renderFileSuggestions();
   state.eventKinds = { main: [], protocol: [], raw: [] };
@@ -5906,6 +5949,15 @@ async function changeLocale(locale) {
     if (!applyAppState(current, unsavedProfileDraft())) return;
     await loadSessions({ skipSelection: Boolean(linkedRecord) });
     if (linkedRecord && state.historyEvidence === linkedRecord && linkedRecord.active) {
+      // An earlier notice keeps the old language, and its retry no longer works.
+      // The panel reports this new attempt. Renew the notice only for a Session
+      // that never loaded, because nothing else explains the empty page.
+      const failure = state.sessionReadError;
+      clearSessionReadError();
+      if (failure?.loadFailed) {
+        failure.error.message = readFailureMessage(failure.error);
+        handleSessionLoadError(failure.error, state.readingNavigationId);
+      }
       await openHistoryEvidence(linkedRecord.ref, { originalRef: linkedRecord.originalRef });
     }
   } else {
@@ -6811,7 +6863,7 @@ async function continueHistoryReading() {
     state.historyEvidence.messageKey = '';
     renderTimeline();
     updateLoadMoreButton();
-    restoreDeferredAnalysis();
+    resumeDeferredReads();
     // The same records now belong to the loaded prefix. Keep the reader's
     // existing Inspector (including Raw or a closed pane) and mobile surface.
     // Restoring the first visible excerpt is unsafe: newly inserted events
@@ -7608,20 +7660,30 @@ async function loadProjectResultMatch(returnContext, readingNavigationId, sessio
   const selectionIntent = state.eventSelectionIntentId;
   clearSessionReadError();
   renderSessionHistoryNotice(session);
-  const timeline = loadTimelineThroughIndex(timelineIndex);
+  const retry = () => loadProjectResultMatch(returnContext, readingNavigationId, session);
+  state.deferredAnalysis = false;
+  const timeline = loadTimelineThroughIndex(timelineIndex, () => (isCurrent() ? retry() : loadTimelineThroughIndex(timelineIndex)));
   const timelineIsCurrent = captureTimelineReplacementGuard();
   const isCurrent = () => state.projectReturnContext === returnContext
     && state.readingNavigationId === readingNavigationId
     && state.eventSelectionIntentId === selectionIntent
     && timelineIsCurrent();
+  // A temporary panel failure does not invalidate a verified match. Changed
+  // evidence still follows the Session's reindex path.
+  const panelFailure = (part) => (error) => {
+    if (isIndexedSourceStaleError(error)) throw error;
+    if (!isCurrent()) return;
+    showPanelFailure(part, error);
+  };
   const loaded = await Promise.all([
-    loadAnalysis(sessionId, timelineIsCurrent),
+    loadAnalysis(sessionId, timelineIsCurrent).catch(panelFailure('analysis')),
     timeline,
-    refreshFileSuggestions(),
-  ]).catch(error => handleSessionLoadError(error, readingNavigationId, 'events', {
-    retry: () => loadProjectResultMatch(returnContext, readingNavigationId, session), isCurrent,
-  }));
-  if (!loaded?.[1] || !isCurrent()) return false;
+    refreshFileSuggestions().catch(panelFailure('fileSuggestions')),
+  ]).catch(error => handleSessionLoadError(error, readingNavigationId, 'events', { retry, isCurrent }));
+  // A local retry can discover stale evidence and abort a pending sibling.
+  // Keep the retry guard independent so a blocked card can still be reopened.
+  const canSelect = () => isCurrent() && !state.sessionReadError?.loadFailed;
+  if (!loaded?.[1] || !canSelect()) return false;
   const event = canonicalTimelineEvent(eventId);
   if (!event) return false;
   returnContext.pending = false;
@@ -7630,12 +7692,12 @@ async function loadProjectResultMatch(returnContext, readingNavigationId, sessio
   if (state.searchQuery) {
     const searchKey = searchTargetPreloadKey();
     const target = await materializeSearchEvent(event, 1, { searchKey });
-    if (!searchOperationIsCurrent(searchKey) || !isCurrent()) return false;
+    if (!searchOperationIsCurrent(searchKey) || !canSelect()) return false;
     if (target) await activateSearchTarget(target, { scroll: true, syncDetail: false });
   } else {
     scrollToTimelineEvent(event.id);
   }
-  if (!isCurrent()) return false;
+  if (!canSelect()) return false;
   renderTimeline();
   updateSelectedTimelineEvent();
   if (state.selectedEventId === event.id) syncStaticEventLink(event);
@@ -7675,17 +7737,36 @@ function renderSessionHistoryBadge(session) {
     : '';
 }
 
+function clearSessionReadNotice() {
+  if (!state.sessionReadError) return;
+  state.sessionReadError = null;
+  el.loadMoreBtn.hidden = false;
+  el.sessionHeader.querySelector('[data-session-read-error]')?.remove();
+}
+
 function clearSessionReadError() {
-  if (state.sessionReadError) {
-    state.sessionReadError = null;
-    el.loadMoreBtn.hidden = false;
-    el.sessionHeader.querySelector('[data-session-read-error]')?.remove();
-  }
-  if (state.summaryBeforeReadError !== null) setProjectHeader(state.repoRoot, state.summaryBeforeReadError);
+  clearSessionReadNotice();
+  if (Object.keys(state.readErrors).length) setProjectHeader(state.repoRoot, state.projectSummary);
+}
+
+// A successful read ends only its own error. An older one can still need a retry.
+function endReadError(owner) {
+  if (!state.readErrors[owner]) return;
+  delete state.readErrors[owner];
+  const remaining = Object.values(state.readErrors).at(-1);
+  if (remaining) showError(remaining);
+  else setProjectHeader(state.repoRoot, state.projectSummary);
+}
+
+function endTimelineReadError() {
+  if (!state.sessionReadError) return;
+  clearSessionReadNotice();
+  endReadError('timeline');
 }
 
 function showSessionReadError(error, { loadFailed = false } = {}) {
-  if (!isSourceReadFailure(error)) return;
+  error.readOwner = 'timeline';
+  state.readErrors.timeline = error;
   state.sessionReadError = { error, loadFailed };
   el.sessionHeader.querySelector('[data-session-read-error]')?.remove();
   el.sessionHeader.insertAdjacentHTML('beforeend',
@@ -7693,9 +7774,13 @@ function showSessionReadError(error, { loadFailed = false } = {}) {
 }
 
 function handleSessionLoadError(error, readingNavigationId, mobileView, { retry, isCurrent } = {}) {
-  if (!isSourceReadFailure(error)) throw error;
   if (state.searchScope !== 'session' || state.readingNavigationId !== readingNavigationId
       || (isCurrent && !isCurrent())) return false;
+  if (!isSourceReadFailure(error)) {
+    // A Timeline failure already installed its retry in the Events pane.
+    if (mobileView && state.sessionReadError?.error === error) setMobileView(mobileView);
+    throw error;
+  }
   // One failed request ends the load. The others must not change this state.
   for (const owner of ['timeline', 'analysis', 'fileSuggestions']) requestOwners[owner].abort();
   state.timelineRequestId += 1;
@@ -7703,12 +7788,13 @@ function handleSessionLoadError(error, readingNavigationId, mobileView, { retry,
   const sessionId = state.selectedSessionId;
   setTimelineReplacementRetry(timelineDataContextKey(), sessionId,
     retry || (() => selectSession(sessionId, { preserveReadingHistory: true, mobileView })), isCurrent);
-  showError(error);
   showSessionReadError(error, { loadFailed: true });
+  showError(error);
   el.sessionHeader.querySelector('[data-incomplete-history]')?.remove();
-  // Any later Timeline read that succeeds also fills this panel again.
+  // Any later Timeline read that succeeds also loads these again.
   el.analysisPanel.replaceChildren();
   state.deferredAnalysis = true;
+  deferFileSuggestions();
   el.resultSummary.replaceChildren();
   if (!state.currentEvents.length) replaceTimelineRoot('', 'non-main');
   resetTimelineScroll();
@@ -8033,11 +8119,16 @@ async function selectSession(sessionId, options = {}) {
   renderSearchAssistChips();
   renderTimeline();
   const selectionIntentId = state.eventSelectionIntentId;
+  // The new title must never be paired with the previous Session's statistics.
+  el.analysisPanel.replaceChildren();
+  state.deferredAnalysisRequest = null;
   if (options.historyEvidence) {
     requestOwners.analysis.abort();
     state.analysisRequestId += 1;
-    el.analysisPanel.replaceChildren();
+    requestOwners.fileSuggestions.clear();
+    state.fileSuggestionRequestId += 1;
     state.deferredAnalysis = true;
+    deferFileSuggestions();
     state.timelineTotal = 0;
     commitTimelineEventReplacement(timelineDataContextKey(), []);
     updateLoadMoreButton();
@@ -8045,29 +8136,58 @@ async function selectSession(sessionId, options = {}) {
   }
   state.deferredAnalysis = false;
   const piOverview = loadPiOverview(sessionId);
-  const timeline = loadTimeline(false);
+  // A failed first page can leave the original panel requests outstanding.
+  // A Session retry supersedes those reads as well as the Timeline.
+  const timeline = loadTimeline(false, {
+    settleRequests: options.settleRequests,
+    retry: () => selectSession(sessionId, { preserveReadingHistory: true, mobileView: options.mobileView }),
+  });
   const timelineIsCurrent = captureTimelineReplacementGuard();
-  const requests = [
-    loadAnalysis(sessionId, options.settleRequests ? null : timelineIsCurrent),
-    timeline,
-    refreshFileSuggestions({ returnOutcome: true }),
-  ];
-  // Its disclosures affect the scroll geometry saved by browser history.
-  if (options.piNavigation && options.settleRequests) requests.push(piOverview);
-  else piOverview.catch(showError);
-  // A reading-return retry must not race unfinished sibling requests from its failed attempt.
-  const loaded = options.settleRequests
-    ? (await Promise.allSettled(requests)).map((result) => {
-      if (result.status === 'rejected') throw result.reason;
-      return result.value;
-    })
-    : await Promise.all(requests).catch(error => handleSessionLoadError(error, readingNavigationId, options.mobileView, {
-      isCurrent: timelineIsCurrent,
-    }));
-  if (!loaded) return false;
+  const analysis = loadAnalysis(sessionId, timelineIsCurrent, options.settleRequests);
+  const fileSuggestions = refreshFileSuggestions({ returnOutcome: true });
+  // pi disclosures affect the scroll geometry saved by browser history.
+  if (!options.piNavigation || !options.settleRequests) piOverview.catch(showError);
+  if (options.settleRequests) {
+    const reads = { analysis, timeline, fileSuggestions };
+    if (options.piNavigation) reads.session = piOverview;
+    await settleReturnReads(readingNavigationId, reads);
+  } else {
+    const loaded = await Promise.all([analysis, timeline, fileSuggestions]).catch(error =>
+      handleSessionLoadError(error, readingNavigationId, options.mobileView, { isCurrent: timelineIsCurrent }));
+    if (!loaded) return false;
+  }
   if (readingNavigationId === state.readingNavigationId
       && selectionIntentId === state.eventSelectionIntentId && options.mobileView) setMobileView(options.mobileView);
-  return loaded[2];
+  return options.settleRequests ? true : fileSuggestions;
+}
+
+// A reader can retry a panel while another part of the return is still loading.
+// Restore the saved position only after the latest attempt for each part settles.
+function trackReturnRetry(part, promise) {
+  const pending = state.pendingReturnReads;
+  if (pending?.navigationId === state.readingNavigationId) {
+    pending.reads = { ...pending.reads, [part]: promise };
+  }
+}
+
+async function settleReturnReads(navigationId, reads) {
+  const pending = { navigationId, reads };
+  state.pendingReturnReads = pending;
+  try {
+    let results;
+    do {
+      reads = pending.reads;
+      results = await Promise.allSettled(Object.values(reads));
+    } while (reads !== pending.reads);
+    for (const [index, result] of results.entries()) {
+      if (result.status === 'rejected') {
+        result.reason.readOwner ||= Object.keys(reads)[index];
+        throw result.reason;
+      }
+    }
+  } finally {
+    if (state.pendingReturnReads === pending) state.pendingReturnReads = null;
+  }
 }
 
 function readingScopeKey() {
@@ -8426,10 +8546,17 @@ async function openTurnLineage(button) {
     if (!current()) return false;
     if (target.sessionId !== button.dataset.lineageSession || target.eventId !== button.dataset.lineageEvent
         || target.indexRevision !== state.indexRevision) throw new Error(t('readingTargetUnavailable'));
+    // A jump within this Session does not load it again, so end the message of
+    // an earlier jump here, and load what is still missing.
+    endReadError('jump');
+    if (target.sessionId === state.selectedSessionId) resumeDeferredReads();
     return openReadingEvent({ ...target, id: target.eventId }, button, position);
   } catch (error) {
     if (!current()) return false;
-    throw new Error(t('readingTargetUnavailable'), { cause: error });
+    // A source that cannot be read, or that changed, has its own guidance.
+    const failure = isSourceReadFailure(error) ? error : new Error(t('readingTargetUnavailable'), { cause: error });
+    // The next jump or Session that opens ends this message.
+    throw Object.assign(failure, { readOwner: 'jump' });
   }
 }
 
@@ -8660,47 +8787,84 @@ function restoreDeferredAnalysis() {
   const request = { context };
   state.deferredAnalysisRequest = request;
   const promise = loadAnalysis(state.selectedSessionId);
+  trackReturnRetry('analysis', promise);
   const requestId = state.analysisRequestId;
   promise.catch((error) => {
     if (isIntentionalAbort(error) || requestId !== state.analysisRequestId || state.searchScope !== 'session'
         || context !== JSON.stringify([readingScopeKey(), state.selectedSessionId, state.locale])) return;
-    el.analysisPanel.innerHTML = `<p role="status">${escapeHtml(t('historyAnalysisFailed'))} <button type="button" class="smallBtn" data-analysis-retry>${escapeHtml(t('retryAnalysis'))}</button></p>`;
+    showPanelFailure('analysis', error);
   }).finally(() => {
     if (state.deferredAnalysisRequest === request) state.deferredAnalysisRequest = null;
   });
 }
 
-async function loadAnalysis(sessionId, timelineIsCurrent = null) {
+// A local retry can discover that the previously blocked source changed.
+function showPanelFailure(part, error) {
+  if (isIndexedSourceStaleError(error) && state.searchScope === 'session') {
+    delete state.readErrors[part];
+    handleSessionLoadError(error, state.readingNavigationId, 'events');
+    return;
+  }
+  if (part === 'analysis') {
+    showAnalysisRetry(error);
+    if (!isSourceReadFailure(error) && !state.readErrors.analysis) return;
+  }
+  error.readOwner = part;
+  showError(error);
+}
+
+function showAnalysisRetry(error) {
+  state.deferredAnalysis = true;
+  const message = error?.code === 'INDEXED_SOURCE_UNAVAILABLE' ? readFailureMessage(error) : t('historyAnalysisFailed');
+  el.analysisPanel.innerHTML = `<p role="status">${escapeHtml(message)} <button type="button" class="smallBtn" data-analysis-retry>${escapeHtml(t('retryAnalysis'))}</button></p>`;
+}
+
+function resumeDeferredReads() {
+  restoreDeferredAnalysis();
+  resumeFileSuggestions();
+}
+
+// `required` statistics, as in a reading return, fail with the load they belong to.
+async function loadAnalysis(sessionId, timelineIsCurrent = null, required = false) {
   const requestId = state.analysisRequestId + 1;
   const requestLocale = state.locale;
   const requestScope = state.searchScope;
   state.analysisRequestId = requestId;
   const requestContext = JSON.stringify([sessionId, requestScope, requestLocale]);
   const owner = requestOwners.analysis.start(requestContext);
+  const isCurrent = () => requestId === state.analysisRequestId
+    && sessionId === state.selectedSessionId
+    && requestScope === state.searchScope
+    && state.searchScope === 'session'
+    && requestLocale === state.locale;
   let analysis;
-  let superseded = false;
+  let deferred = false;
   try {
     analysis = await api(`/api/sessions/${encodeURIComponent(sessionId)}/analysis`, { signal: owner.controller.signal });
   } catch (error) {
     if (isIntentionalAbort(error)) return;
-    if (!timelineIsCurrent || timelineIsCurrent() || !isSourceReadFailure(error)) throw error;
-    superseded = true;
+    // Other statistics alone do not end the load, unless their source cannot be read.
+    if (!timelineIsCurrent || (timelineIsCurrent() && (required || isSourceReadFailure(error)))) {
+      if (required && isCurrent()) {
+        showAnalysisRetry(error);
+        error.readOwner = 'analysis';
+      }
+      throw error;
+    }
+    deferred = true;
   } finally {
     requestOwners.analysis.finish(owner);
   }
-  if (requestId !== state.analysisRequestId
-      || sessionId !== state.selectedSessionId
-      || requestScope !== state.searchScope
-      || state.searchScope !== 'session'
-      || requestLocale !== state.locale) return;
-  if (superseded) {
-    // The new Timeline may already be visible. Otherwise its commit resumes analysis.
+  if (!isCurrent()) return;
+  if (deferred) {
+    // The Timeline may already be visible. Otherwise its commit resumes analysis.
     el.analysisPanel.replaceChildren();
     state.deferredAnalysis = true;
     if (state.timelineDataContext === timelineDataContextKey()) restoreDeferredAnalysis();
     return;
   }
   state.deferredAnalysis = false;
+  endReadError('analysis');
   const planCount = analysis.counts.planEvents ?? analysis.counts.planArtifacts;
   const issueCount = analysis.counts.issueEvents ?? analysis.counts.failedCommands;
   el.analysisPanel.innerHTML = [
@@ -9223,7 +9387,8 @@ async function loadTimeline(append, options = {}) {
         : {});
     }
     if (!historyExcerptActive()) {
-      restoreDeferredAnalysis();
+      // A reading return reports a failed part only after all parts settle.
+      if (!options.settleRequests) resumeDeferredReads();
       if (append) presentCommittedTimelineAppend(appendBoundary, data.events);
       else renderTimeline();
       convergeSelectedEventDetailView({ refreshedHitState: true });
@@ -9255,7 +9420,7 @@ async function loadTimeline(append, options = {}) {
           viewportPolicy: options.viewportPolicy,
           allowSearchTargetPreload: options.allowSearchTargetPreload,
         };
-        setTimelineReplacementRetry(requestContext, sessionId, () => loadTimeline(false, retryOptions));
+        setTimelineReplacementRetry(requestContext, sessionId, options.retry || (() => loadTimeline(false, retryOptions)));
       }
       showSessionReadError(error);
     }
@@ -9270,7 +9435,7 @@ async function loadTimeline(append, options = {}) {
   }
 }
 
-async function loadTimelineThroughIndex(timelineIndex) {
+async function loadTimelineThroughIndex(timelineIndex, retry = () => loadTimelineThroughIndex(timelineIndex)) {
   if (!state.selectedSessionId || state.searchScope !== 'session') return false;
   const sessionId = state.selectedSessionId;
   const requestContext = timelineDataContextKey();
@@ -9313,6 +9478,7 @@ async function loadTimelineThroughIndex(timelineIndex) {
     state.sessionEventKinds = eventKinds || { main: [], protocol: [], raw: [] };
     state.sessionCodeModeRequests = Array.isArray(codeModeRequests) ? codeModeRequests : [];
     syncSearchAssistControls();
+    resumeDeferredReads();
     renderTimeline();
     renderResultSummary();
     resetTimelineScroll();
@@ -9324,7 +9490,7 @@ async function loadTimelineThroughIndex(timelineIndex) {
         && requestId === state.timelineRequestId
         && sessionId === state.selectedSessionId
         && requestContext === timelineDataContextKey()) {
-      setTimelineReplacementRetry(requestContext, sessionId, () => loadTimelineThroughIndex(timelineIndex));
+      setTimelineReplacementRetry(requestContext, sessionId, retry);
       showSessionReadError(error);
     }
     throw error;
@@ -9388,7 +9554,7 @@ async function refreshTimelineFindState(options = {}) {
     if (state.detailView.type === 'profileRules') renderProfileRulesPane();
     renderTimeline();
     if (!convergeSelectedEventDetailView({ refreshedHitState: true })) refreshSearchSensitiveDetailView();
-    restoreDeferredAnalysis();
+    resumeDeferredReads();
     renderResultSummary();
     paginationIntents.commitReplacement(replacementEpoch);
     maybePreloadSearchTargets();
@@ -12910,7 +13076,7 @@ el.searchAssist?.addEventListener('click', (event) => {
   }
   const suggestedFile = event.target.closest('[data-search-file-suggestion]')?.dataset.searchFileSuggestion;
   if (suggestedFile) {
-    applySearchFilter('file', suggestedFile);
+    if (isSuggestedFile(suggestedFile)) applySearchFilter('file', suggestedFile);
     hideFileSuggestions();
     return;
   }
@@ -12926,6 +13092,10 @@ el.searchAssist?.addEventListener('focusin', (event) => {
     return;
   }
   if (event.target !== el.searchFileInput) return;
+  if (!fileSuggestionsLoaded() && !fileSuggestionsPending() && (state.searchScope === 'project' || state.selectedSessionId)) {
+    state.deferredFileSuggestions = true;
+  }
+  resumeFileSuggestions();
   renderFileSuggestions();
   setFileSuggestionsOpen(true);
 });
@@ -13057,7 +13227,11 @@ function showError(error) {
   if (state.selectingProject) {
     setProjectHeader('', error.message, 'error');
   } else {
-    if (isSourceReadFailure(error)) state.summaryBeforeReadError ??= el.stateLine.textContent;
+    const owner = error.readOwner || (isSourceReadFailure(error) && 'timeline');
+    if (owner) {
+      delete state.readErrors[owner];
+      state.readErrors[owner] = error;
+    }
     el.stateLine.textContent = error.message;
     el.stateLine.title = error.message;
     el.stateLine.dataset.state = 'error';

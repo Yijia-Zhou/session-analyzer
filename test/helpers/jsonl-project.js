@@ -88,8 +88,9 @@ const readOperations = ['open', 'readFile', 'readdir', 'opendir'];
 
 // Fail reads of selected paths as Node.js does. A target is a path or a
 // pattern. Metadata stays available, as it does for a file that another Windows
-// process holds open, unless `operations` names it. `after` lets that many
-// reads succeed first.
+// process holds open, unless `operations` names it. With `read`, the file
+// opens and reading its content fails. `reads` counts the attempts at the named
+// operations, and `after` lets that many succeed first.
 function blockReads(t) {
   const blocked = new Map();
   const key = (target) => target instanceof RegExp ? target : path.resolve(target).toLowerCase();
@@ -101,20 +102,35 @@ function blockReads(t) {
     if (!rule?.operations.includes(operation)) return null;
     rule.files.add(file);
     if (++rule.reads <= rule.after) return null;
-    return Object.assign(new Error(`${rule.code}: synthetic failure, ${operation} '${target}'`), { code: rule.code, path: target });
+    return Object.assign(new Error(`${rule.code}: synthetic failure, ${operation} '${target}'`), { code: rule.code, path: target, syscall: operation });
   };
   for (const name of [...readOperations, 'realpath']) {
     const original = fsp[name];
     t.mock.method(fsp, name, async (target, ...rest) => {
-      const error = failure(target, name);
+      const error = failure(target, name) || (name === 'readFile' && failure(target, 'read'));
       if (error) throw error;
-      return original.call(fsp, target, ...rest);
+      const result = await original.call(fsp, target, ...rest);
+      if (name === 'open') {
+        const { read } = result;
+        result.read = async (...args) => {
+          const readError = failure(target, 'read');
+          if (readError) throw readError;
+          return read.apply(result, args);
+        };
+      }
+      return result;
     });
   }
   const createReadStream = fs.createReadStream;
-  t.mock.method(fs, 'createReadStream', (target, ...rest) => {
+  t.mock.method(fs, 'createReadStream', (target, options) => {
     const error = failure(target);
-    return error ? new Readable({ read() { this.destroy(error); } }) : createReadStream(target, ...rest);
+    if (error) return new Readable({ read() { this.destroy(error); } });
+    const read = (descriptor, ...args) => {
+      const readError = failure(target, 'read');
+      return readError ? process.nextTick(args.at(-1), readError) : fs.read(descriptor, ...args);
+    };
+    return createReadStream(target, { ...(typeof options === 'string' ? { encoding: options } : options),
+      fs: { open: fs.open, close: fs.close, read } });
   });
   return {
     block(target, code, { after = 0, operations = readOperations } = {}) {

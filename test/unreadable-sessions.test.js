@@ -6,6 +6,8 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const test = require('node:test');
+const { zstdCompressSync } = require('node:zlib');
+const codex = require('../src/codex');
 const { requireSourceAdapter } = require('../src/source-adapters');
 const { blockReads, ids, jsonlProject, jsonlSources, openProject } = require('./helpers/jsonl-project');
 
@@ -263,6 +265,59 @@ for (const source of jsonlSources) {
   });
 }
 
+async function compress(file) {
+  await fsp.writeFile(file + '.zst', zstdCompressSync(await fsp.readFile(file)));
+  await fsp.unlink(file);
+  return file + '.zst';
+}
+
+// A refresh skips a compressed file whose content is invalid. A failed read is
+// not such a verdict, so it must not remove the Session.
+for (const code of ['EMFILE', 'UNKNOWN']) {
+  test(`codex zstd: a read that fails with ${code} still stops the scan`, async (t) => {
+    const project = await jsonlProject(t, 'codex');
+    const file = await compress(project.file('B'));
+    const files = blockReads(t);
+    const reader = await openProject(t, 'codex', project);
+    const before = await reader.state();
+    files.block(file, code);
+    const { job, state } = await reader.refresh('failed');
+    assert.deepEqual([job.unavailableSessions, state.snapshotId], [undefined, before.snapshotId]);
+    assert.deepEqual(await reader.names(), ['A', 'B']);
+  });
+}
+
+// Another program can lock the content of a file that still opens.
+const locked = { operations: ['read'] };
+
+test('codex zstd: a file that opens but cannot be read hides only its own Session', async (t) => {
+  const project = await jsonlProject(t, 'codex');
+  const file = await compress(project.file('B'));
+  const files = blockReads(t);
+  files.block(file, 'EBUSY', locked);
+  const reader = await openProject(t, 'codex', project);
+  assert.deepEqual(await reader.names(), ['A']);
+  const { projects } = await reader.read('/api/projects');
+  assert.deepEqual(projects.map(({ repoRoot }) => repoRoot).sort(), [project.repo, project.other]);
+  files.unblock(file);
+  await reader.refresh();
+  assert.deepEqual(await reader.names(), ['A', 'B']);
+  const { id } = (await reader.sessions()).find(({ name }) => name === 'B');
+  files.block(file, 'EBUSY', locked);
+  const { state } = await reader.refresh();
+  assert.deepEqual(state.unavailableSessions, unavailable('busy', id));
+});
+
+test('codex: a scan that verifies every file skips one that opens but cannot be read', async (t) => {
+  const project = await jsonlProject(t, 'codex');
+  blockReads(t).block(project.file('B'), 'EBUSY', locked);
+  const diagnostics = [];
+  const projects = await codex.discoverProjects({ codexHome: project.home, verifyCwdCoverage: true,
+    onDiagnostic: ({ code }) => diagnostics.push(code) });
+  assert.deepEqual(projects.map(({ repoRoot }) => repoRoot).sort(), [project.repo, project.other]);
+  assert.deepEqual(diagnostics, ['EBUSY']);
+});
+
 test('pi: a Session moved over a previously blocked file keeps the original index', async (t) => {
   const project = await jsonlProject(t, 'pi');
   const from = project.file('B');
@@ -445,22 +500,33 @@ test('Claude rejects a fallback layout with the same IDs when the old root is mi
   assert.match(await fresh.text(a.id), /Fallback A/);
 });
 
-test('Codex isolates a local decoder failure on startup but protects a previously indexed rollout', async (t) => {
+// A full disk can reject the last bytes of the copy only when the file closes.
+for (const [code, operation] of [['EACCES', 'mkdtemp'], ['UNKNOWN', 'mkdtemp'], ['ENOSPC', 'writeFile'], ['ENOSPC', 'close']]) test(`Codex isolates a local decoder failure (${code} in ${operation}) on startup but protects a previously indexed rollout`, async (t) => {
   const project = await jsonlProject(t, 'codex');
-  const file = project.file('B');
-  const compressed = require('node:zlib').zstdCompressSync(await fsp.readFile(file));
-  await fsp.writeFile(file + '.zst', compressed);
-  await fsp.unlink(file);
+  const file = await compress(project.file('B'));
+  const compressed = await fsp.readFile(file);
   const { clearSnapshotsForTests } = require('../src/codex-rollout-snapshots');
-  const { mkdtemp } = fsp;
+  const { mkdtemp, open } = fsp;
   let denied = true;
   let attempts = 0;
+  const fail = () => {
+    attempts++;
+    throw Object.assign(new Error('private temp failure'), { code, syscall: operation === 'writeFile' ? 'write' : operation });
+  };
   t.mock.method(fsp, 'mkdtemp', async (prefix, ...rest) => {
-    if (denied && path.basename(prefix) === 'session-analyzer-codex-decoded-') {
-      attempts++;
-      throw Object.assign(new Error('private temp failure'), { code: 'EACCES' });
-    }
+    if (denied && operation === 'mkdtemp' && path.basename(prefix) === 'session-analyzer-codex-decoded-') fail();
     return mkdtemp(prefix, ...rest);
+  });
+  t.mock.method(fsp, 'open', async (target, ...rest) => {
+    const handle = await open(target, ...rest);
+    if (denied && operation !== 'mkdtemp' && path.basename(target) === 'snapshot.jsonl') {
+      const original = handle[operation];
+      handle[operation] = async () => {
+        if (operation === 'close') await original.call(handle);
+        fail();
+      };
+    }
+    return handle;
   });
   const reader = await openProject(t, project.source, project);
   const first = await reader.state();
@@ -478,7 +544,7 @@ test('Codex isolates a local decoder failure on startup but protects a previousl
   assert.ok(attempts);
   assert.equal(state.snapshotId, full.snapshotId);
   assert.deepEqual(job.unavailableSessions.counts, { dependency_unverified: 1 });
-  assert.deepEqual(await fsp.readFile(file + '.zst'), compressed);
+  assert.deepEqual(await fsp.readFile(file), compressed);
   denied = false;
   await reader.refresh();
   assert.deepEqual(await reader.names(), ['A', 'B']);
