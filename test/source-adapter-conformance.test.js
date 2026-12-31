@@ -20,6 +20,8 @@ const {
 } = require('../src/shared/logical-detail-contract');
 const { CANONICAL_SCHEMA_VERSION } = require('../src/shared/canonical-schema');
 const { disposeIndexResources } = require('../src/index-resources');
+const { ids, jsonlProject, openProject } = require('./helpers/jsonl-project');
+const { createHistoryService } = require('../src/history-service');
 const { createOpenCodeFixture, messageRow, TIME } = require('./helpers/opencode-fixture');
 
 const { checkUnchanged, materializeCheckingReadOnlyCallbacks, validateIndexCheckingReadOnlyCallbacks } = require('./helpers/materialization-read-only');
@@ -528,6 +530,104 @@ async function assertResponsibilityFixture(fixture) {
   }
   await assertConditionalResponsibilityArchetypes(materializedFixture);
   await assertExpectedArchetypeCoverage(materializedFixture);
+}
+
+// Use the production project job and each source's own tool shape. A plain
+// user message supplies a stable cross-check for Detail, Raw and History.
+async function fileActivityProject(t, source, file) {
+  if (source === 'opencode') {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'opencode-activity-'));
+    t.after(() => fsp.rm(root, { recursive: true, force: true }));
+    const project = { home: path.join(root, 'opencode.db'), repo: path.join(root, 'repo'), ids: { A: 'ses_fixture' } };
+    await fsp.mkdir(project.repo);
+    const fixture = createOpenCodeFixture({ dbPath: project.home, repoRoot: project.repo, messages: [
+      messageRow({ data: JSON.stringify({ time: { created: TIME }, text: 'Text A', files: [] }) }),
+      messageRow({ id: 'msg_read', type: 'assistant', seq: 2, data: JSON.stringify({
+        time: { created: TIME + 1, completed: TIME + 4 }, content: [
+          { type: 'tool', name: 'read', id: 'read', time: { created: TIME + 1, ran: TIME + 2, completed: TIME + 3 },
+            state: { status: 'completed', input: { path: file }, content: [{ type: 'text', text: 'ok' }], metadata: {} } },
+        ],
+      }) }),
+    ] });
+    fixture.close();
+    return project;
+  }
+  const project = await jsonlProject(t, source);
+  const timestamp = new Date(1790000002000).toISOString();
+  const patch = '*** Begin Patch\n*** Update File: ' + file + '\n@@\n-before\n+after\n*** End Patch';
+  const assistant = { type: 'assistant', timestamp, sessionId: ids.A, cwd: project.repo, uuid: 'row-2',
+    parentUuid: 'row-1', isSidechain: false, message: { id: 'm2', role: 'assistant',
+      content: [{ type: 'tool_use', id: 'read', name: 'Read', input: { file_path: file } }] } };
+  const records = {
+    'claude-code': assistant,
+    qoder: assistant,
+    workbuddy: { type: 'function_call', id: 'c', parentId: 'm1', callId: 'read', timestamp: Date.parse(timestamp),
+      sessionId: ids.A, cwd: project.repo, name: 'Read', arguments: JSON.stringify({ file_path: file }) },
+    pi: { type: 'message', id: 'm2', parentId: 'm1', timestamp, message: { role: 'assistant',
+      content: [{ type: 'toolCall', id: 'read', name: 'read', arguments: { path: file } }] } },
+    codex: { timestamp, type: 'response_item',
+      payload: { type: 'custom_tool_call', call_id: 'patch', name: 'apply_patch', input: patch } },
+    'deepseek-harness': { type: 'tool/call', seq: 1, time: 3, data: {
+      turn: 1, step: 1, callId: 'patch', name: 'apply_patch', arguments: JSON.stringify({ input: patch }) } },
+  };
+  const rows = [records[source]];
+  if (source === 'deepseek-harness') {
+    rows.push({ type: 'tool/result', seq: 2, time: 4, surfaceOp: 'append', data: { turn: 1, step: 1,
+      message: { id: 'result', role: 'tool', source: { kind: 'tool', callId: 'patch' }, toolCallId: 'patch',
+        isError: false, content: [{ type: 'text', text: 'ok' }] },
+      meta: { stopped: false, diffs: [{ path: file, oldText: 'before', newText: 'after' }] },
+    } });
+  }
+  await fsp.appendFile(project.file('A'), rows.map(row => JSON.stringify(row) + '\n').join(''));
+  return project;
+}
+
+for (const source of supportedSourceKinds()) {
+  test(source + ': file activity and evidence use a committed index', async t => {
+    const file = 'activity.txt';
+    const project = await fileActivityProject(t, source, file);
+    const adapter = getSourceAdapter(source);
+    const projects = await adapter.discoverProjects({ sourceHome: project.home });
+    const web = await openProject(t, source, project);
+    const state = await web.state();
+    assert.ok(projects.some(item => item.projectPath.key === state.projectPath.key));
+    const session = (await web.sessions()).find(item => item.name === 'A');
+    assert.ok(session);
+    const route = '/api/sessions/' + encodeURIComponent(session.id);
+    const { events } = await web.read(route + '/timeline?layer=main');
+    const message = events.find(event => event.preview.includes('Text A'));
+    assert.ok(message);
+    const activity = await web.read(route + '/file-activity?file=' + file);
+    assert.equal(activity.total, 1);
+    assert.deepEqual(activity.events.map(event => event.id),
+      events.filter(event => event.touchedFiles.includes(file)).map(event => event.id));
+    const miss = await web.read(route + '/file-activity?file=unrelated.txt');
+    assert.equal(miss.total, 0);
+    assert.deepEqual(miss.events, []);
+    const detail = await web.read(route + '/events/' + encodeURIComponent(message.id) + '/detail');
+    assert.deepEqual(detail.rawRefs, message.rawRefs);
+    const [ref] = message.rawRefs;
+    const raw = await web.read(route + '/raw/' + encodeURIComponent(ref.rawId));
+    assert.match(raw.raw, /Text A/);
+    const legacy = '/api/raw?file=' + encodeURIComponent(ref.file) + '&line=' + (ref.line || 1);
+    if (source === 'codex') {
+      const line = await web.read(legacy);
+      assert.equal(line.file, ref.file);
+      assert.equal(line.line, ref.line);
+      assert.equal(line.raw, raw.raw);
+    } else {
+      assert.equal(state.capabilities.legacyRawLookup.status, 'unsupported');
+      const response = await fetch(web.base + legacy);
+      assert.equal(response.status, 404);
+      await response.text();
+    }
+    const history = await createHistoryService({ source, repo: project.repo, [adapter.homeOption]: project.home });
+    t.after(() => history.close());
+    const { items } = await history.execute('search', { query: 'Text A', layer: 'main', presentation: 'full' });
+    assert.equal(items.length, 1);
+    const read = await history.execute('read', { refs: [items[0].ref], parts: ['message'], presentation: 'full', textFormat: 'text' });
+    assert.equal(read.items[0].parts[0].text.split('\n').at(-1), 'Text A');
+  });
 }
 
 test('all registered adapters satisfy one source-neutral detail and Raw readback suite', async (t) => {
