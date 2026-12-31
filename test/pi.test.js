@@ -59,6 +59,88 @@ async function history(t, f) {
   return service;
 }
 
+test('pi tool filters preserve viewer substrings and independent exact History pages', async t => {
+  const previous = process.env.PI_CODING_AGENT_SESSION_DIR;
+  delete process.env.PI_CODING_AGENT_SESSION_DIR;
+  t.after(() => { if (previous !== undefined) process.env.PI_CODING_AGENT_SESSION_DIR = previous; });
+  const query = 'TOOL_PAGE_MARKER';
+  const rows = [1, 2].flatMap(n => [
+    message('call' + n, n === 1 ? null : 'result1', 'assistant', [
+      { type: 'toolCall', id: 'id' + n, name: 'bash', arguments: { command: 'printf synthetic' } },
+    ], { stopReason: 'toolUse' }),
+    message('result' + n, 'call' + n, 'toolResult', [{ type: 'text', text: query + '_' + n }],
+      { toolCallId: 'id' + n, toolName: 'bash', isError: false }),
+  ]);
+  const f = await fixture(t, rows);
+  const service = await history(t, f);
+  const search = input => service.execute('search', { maxBytes: 100000, ...input });
+  const index = await indexed(t, f);
+  const session = await materializeSessionForIndex(index, index.sessions[0]);
+  const api = piAdapter.query;
+  const view = params => api.filtersFromSearchParams(new URLSearchParams(params));
+  const expected = (await search({ query })).items;
+  assert.equal(expected.length, 2);
+  assert.ok(expected.every(item => item.tool === 'bash'));
+
+  const cases = [
+    ['bash', 2, 2], ['BASH', 2, 2], ['bas', 2, 0], ['as', 2, 0], ['missing', 0, 0], [' BASH ', 0, 2],
+  ];
+  const groups = cases.map(([tool], i) => ({ id: 'tool-' + i, query, tool, limit: 1 }));
+  const batch = await search({ groups });
+  const resumes = [];
+  for (const [i, [tool, viewerCount, historyCount]] of cases.entries()) {
+    const filters = view({ layer: 'main', tool });
+    const page = await api.getTimelineAsync(index, session, filters);
+    assert.equal(page.total, viewerCount, tool);
+    assert.deepEqual(page.events.map(e => e.id), viewerCount ? expected.map(item => item.eventId) : []);
+    assert.deepEqual(api.getTimeline(index, session, filters).events.map(e => e.id), page.events.map(e => e.id));
+    assert.equal((await api.filterSessions(index, filters)).total, Number(viewerCount > 0));
+    const project = await api.filterSessions(index, view({ layer: 'main', q: query, tool }));
+    assert.equal(project.matchingEventTotal, viewerCount, tool);
+    const single = await search({ tool, query, limit: 1 });
+    const group = batch.groups[i];
+    assert.equal(single.scan.matchedEvents, historyCount, tool);
+    assert.equal(group.scan.matchedEvents, historyCount, tool);
+    assert.deepEqual(group.items, single.items);
+    assert.equal(group.hasMore, historyCount > 1);
+    assert.deepEqual(single.items.map(item => item.ref), historyCount ? [expected[0].ref] : []);
+    if (historyCount) {
+      assert.ok(single.next && group.nextCursor);
+      const next = await search(single.next);
+      assert.deepEqual(next.items.map(item => item.ref), [expected[1].ref]);
+      assert.equal(next.hasMore, false);
+      resumes.push({ ...groups[i], cursor: group.nextCursor });
+    } else {
+      assert.equal(single.hasMore, false);
+      assert.equal(group.state, 'complete');
+      assert.equal(group.nextCursor, null);
+    }
+  }
+  const following = await search({ groups: resumes.reverse() });
+  assert.deepEqual(following.groups.map(g => g.id), resumes.map(g => g.id));
+  for (const group of following.groups) {
+    assert.equal(group.queryIdentity, batch.groups.find(g => g.id === group.id).queryIdentity);
+    assert.deepEqual(group.items.map(item => item.ref), [expected[1].ref]);
+    assert.equal(group.state, 'complete');
+    assert.equal(group.hasMore, false);
+    assert.equal(group.nextCursor, null);
+  }
+  await assert.rejects(search({ groups: [{ ...resumes[0], id: 'another' }] }), { code: 'INVALID_CURSOR' });
+  await assert.rejects(search({ groups: [{ ...resumes[0], tool: 'bas' }] }), { code: 'INVALID_CURSOR' });
+
+  const branch = { layer: 'protocol', kind: 'pi_branch' };
+  const project = await api.filterSessions(index, view(branch));
+  const timeline = await api.getTimelineAsync(index, session, view(branch));
+  const found = await search(branch);
+  assert.deepEqual([project.matchingEventTotal, timeline.total, found.scan.matchedEvents], [1, 1, 1]);
+  assert.equal(found.items[0].eventId, timeline.events[0].id);
+  assert.equal(project.sessions[0].searchMatch.latestEvent.id, timeline.events[0].id);
+  const absent = { ...branch, kind: 'pi_branch_summary' };
+  assert.equal((await api.filterSessions(index, view(absent))).matchingEventTotal, 0);
+  assert.equal((await api.getTimelineAsync(index, session, view(absent))).total, 0);
+  assert.equal((await search(absent)).scan.matchedEvents, 0);
+});
+
 test('pi is native indexed-materialized and project discovery follows header cwd', async (t) => {
   assert.ok(supportedSourceKinds().includes('pi'));
   assert.equal(piAdapter.sessionLifecycle, 'indexed-materialized-v1');

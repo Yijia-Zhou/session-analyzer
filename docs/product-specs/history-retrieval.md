@@ -16,6 +16,19 @@ For Codex artifact classification, a session needs both the existing `session-an
 
 Search may therefore succeed on the fixed projection of a changed or deleted source when the session has no supported classification call, instead of failing during an otherwise fruitless classification materialization. Search success does not verify source validity; selecting that evidence through context/read/open still strictly rejects incompatible source changes. / 因此，当会话没有受支持的分类调用时，即使来源已改写或删除，搜索仍可基于固定投影成功，不再因原本无果的分类物化而失败。搜索成功不证明来源仍有效；通过 context／read／open 选读该依据时，仍严格拒绝不兼容的来源变化。
 
+## Tool filters and search inputs / 工具筛选与搜索输入
+
+For History, `--tool` or JSON `tool` compares the entire recorded name after lowercasing, trimming and collapsing whitespace. The viewer's internal project and Timeline queries compare a case-insensitive substring, preserving whitespace. Neither operation changes returned tool names or machine values. / History 的 `--tool` 或 JSON `tool` 对工具名转小写、去除首尾空白并合并连续空白后比较完整名称。查看器内部的项目和时间线查询按忽略大小写的子串匹配，保留空白。返回的工具名和机器值均保持原样。
+
+| Entry / 入口 | Search fields / 搜索字段 | Recorded `bash` / 记录名为 `bash` |
+| --- | --- | --- |
+| Viewer search controls / 查看器搜索控件 | Free text / 自由文本, `layer`, `kind`, `status`, `file`, Codex Main `codeModeRequest` | No separate tool-name control / 无独立工具名控件 |
+| Internal Timeline / 内部时间线 | `q`, `layer`, `kind`, `status`, `tool`, `file`, Codex Main `codeModeRequest` | `bash`, `BASH`, `bas` |
+| Internal project / 内部项目 | Timeline fields plus Session dates `from`, `to` / 时间线字段及会话日期 `from`、`to` | `bash`, `BASH`, `bas` |
+| History search or each group / History 搜索或每组查询 | `query` or / 或 `queries`, `exclude`, `layer`, `kind`, `status`, `tool`, `file`, `from`, `to`, `session`, `retrievalArtifacts` | `bash`, `BASH`, `" BASH "` |
+
+A viewer project query with only `tool` narrows the Session list. Add a free-text or structured project expression for event counts and result cards. Timeline `q` marks matches within the filtered events. History groups require an `id` and at least one query term. Each group owns its `order`, `limit`, `maxBytes` and `cursor`. Resume with the same group ID and filters. / 查看器的项目查询只有 `tool` 时会缩小会话列表。加入自由文本或结构化项目表达式后才会给出事件计数和结果卡片。时间线的 `q` 在筛选后的事件中标记命中。History 的每组查询需要 `id` 和至少一个查询词，各自使用独立的 `order`、`limit`、`maxBytes` 和 `cursor`。续页时保持原组标识和筛选条件。
+
 ## Source observation / 来源观察
 
 `history observe` (`POST /api/history/observe`) explicitly compares physical Codex candidate/dependency metadata against a startup baseline. `status.capabilities.sourceObservation` advertises support; other sources return `UNSUPPORTED_SOURCE`. Ordinary status/search/context/read do not perform this check. Observation does not refresh the index, validate content or advance a baseline. Keep old evidence validity separate from the question of later historical coverage. / `history observe`（`POST /api/history/observe`）显式比较 Codex 物理候选／依赖的 metadata 与启动基线。`status.capabilities.sourceObservation` 声明支持情况，其他来源返回 `UNSUPPORTED_SOURCE`。普通 status／search／context／read 不执行此检查。观察不刷新索引、不核验内容、不推进基线；旧证据是否有效与是否覆盖后续历史须分开表达。
