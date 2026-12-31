@@ -10,6 +10,7 @@ const { createStaticExportFixture } = require('../scripts/static-export-fixture'
 const { createHistoryService } = require('../src/history-service');
 const { FORMAT: METADATA_FORMAT } = require('../src/shared/static-metadata');
 const { staticReferenceFromEvent } = require('../src/shared/static-reference');
+const { makeProjectHitFixture } = require('./browser-helpers');
 const { startStaticSite } = require('./static-site-helpers');
 
 async function openPage(t, browser, site, locale = 'en-US') {
@@ -245,6 +246,42 @@ test('the browser exposes export locale options and hides omitted raw actions', 
     assert.deepEqual(profile.benchmarks.map(({ cpuRate }) => cpuRate), [1, 1, 4, 4]);
     assert.ok(profile.gates.every(({ passed }) => passed));
   });
+});
+
+test('a static project hit keeps its event link when the reader collapses a card during loading', { timeout: 45000 }, async t => {
+  const fixture = await makeProjectHitFixture(t, [
+    { timestamp: '2026-10-04T10:00:00.500Z', type: 'event_msg', payload: { type: 'user_message', message: 'Earlier card' } },
+  ], 'Message body. '.repeat(400) + 'STATIC_TAIL_742');
+  const { id } = fixture;
+  const site = await startStaticSite(t, fixture);
+  const { events } = await site.transport.request(`/api/sessions/${id}/timeline?limit=10`);
+  const hit = events.at(-1);
+  const ref = staticReferenceFromEvent(id, hit);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await openPage(t, browser, site);
+  assert.notEqual(await page.locator('.sessionItem.active').getAttribute('data-session-id'), id);
+  await page.evaluate(() => window.sessionAnalyzer.showSearch({ q: 'STATIC_TAIL_742' }));
+  const release = Promise.withResolvers();
+  await page.route('**/detail/*.json', async route => {
+    await release.promise;
+    await route.continue();
+  });
+  try {
+    await page.locator(`[data-project-result-session-id="${id}"]`).click();
+    await page.locator('#timeline .event.selected .eventLoadingSnippet').waitFor();
+    const toggle = page.locator('#timeline .event').first().locator('.eventToggle');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    await toggle.press('Enter');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  } finally {
+    release.resolve();
+  }
+  await page.waitForFunction(() => document.querySelector('#timeline .event.selected')?.innerText.length > 5000);
+  await page.waitForLoadState('networkidle');
+  assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('ref'), ref);
+  await page.reload();
+  await waitForSelectedEvent(page, hit.id);
 });
 
 test('static project search displays scan progress and reuses completed queries', { timeout: 120000 }, async (t) => {

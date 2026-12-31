@@ -35,6 +35,7 @@ const {
   clickSearchNavigationAndWait,
   waitForDetailView,
   makeLongCodexHome,
+  makeProjectHitFixture,
   makeTransitionProfileIndex,
 } = require('./browser-helpers');
 
@@ -298,6 +299,7 @@ for (const [scenario, outcome] of [
   ['settled', 'keeps a long-body tail match visible after detail settlement'],
   ['offscreen', 'reaches a tail match while an offscreen detail is pending'],
   ['late scroll', 'respects a wheel scroll before an offscreen detail grows'],
+  ['collapse', 'respects a manual collapse while the hit loads'],
   ['keyboard', 'respects PageDown on a focused button during detail loading'],
   ['document', 'respects PageDown outside the mobile Timeline during detail loading'],
   ['presentation', 'does not resume after switching to Trajectory and back'],
@@ -306,19 +308,9 @@ for (const [scenario, outcome] of [
   test(`project search first arrival ${outcome}`, { timeout: 45000 }, t => checkProjectArrival(t, scenario));
 }
 
-async function openPendingProjectHit(t, {
-  mobile = false, holdEarlier = '', clockStart, holdPrefix = false, codeMode = false,
-} = {}) {
-  const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'project-tail-match-'));
-  t.after(() => fsp.rm(home, { recursive: true, force: true }));
-  const project = path.join(home, 'repo');
-  const id = 'aaaaaaaa-1004-4004-8004-aaaaaaaaaaaa';
+function projectPatchRows(codeMode = false) {
   const patchText = `*** Begin Patch\n${Array.from({ length: 21 }, (_, i) => `*** Update File: src/feature-${i}/a.js\n@@\n-before\n+after\n`).join('')}*** End Patch`;
-  const earlier = holdEarlier === 'long' ? 'Synthetic earlier line of the full message.\n\n'.repeat(100) : 'Earlier independent message';
-  const text = `${'Synthetic long paragraph for search navigation.\n\n'.repeat(700)}TAIL_MATCH_742`;
-  await writeJsonl(path.join(home, 'sessions', 'long.jsonl'), [
-    { timestamp: '2026-10-04T10:00:00Z', type: 'session_meta', payload: { id, cwd: project } },
-    { timestamp: '2026-10-04T10:00:00.500Z', type: 'event_msg', payload: { type: 'user_message', message: earlier } },
+  return [
     { timestamp: '2026-10-04T10:00:00.600Z', type: 'response_item', payload: {
       type: 'custom_tool_call', name: codeMode ? 'exec' : 'apply_patch', call_id: 'patch-origin',
       input: codeMode ? `const value = await tools.apply_patch(${JSON.stringify(patchText)}); text(value);` : patchText,
@@ -326,13 +318,33 @@ async function openPendingProjectHit(t, {
     { timestamp: '2026-10-04T10:00:00.700Z', type: 'response_item', payload: {
       type: 'custom_tool_call_output', call_id: 'patch-origin', output: codeMode ? 'Script completed\nOutput:\nSuccess' : 'Success',
     } },
-    { timestamp: '2026-10-04T10:00:01Z', type: 'event_msg', payload: { type: 'user_message', message: text } },
-  ]);
-  await writeJsonl(path.join(home, 'sessions', 'other.jsonl'), [
-    { timestamp: '2026-10-04T11:00:00Z', type: 'session_meta', payload: { id: 'bbbbbbbb-1004-4004-8004-bbbbbbbbbbbb', cwd: project } },
-    { timestamp: '2026-10-04T11:00:01Z', type: 'event_msg', payload: { type: 'user_message', message: 'Unrelated later session' } },
-  ]);
-  const index = await buildIndex({ repoRoot: project, codexHome: home });
+  ];
+}
+
+async function buildProjectHitIndex(t, neighbors, text) {
+  const { id, repo, codexHome } = await makeProjectHitFixture(t, neighbors, text);
+  const index = await buildIndex({ repoRoot: repo, codexHome });
+  return { index, id };
+}
+
+async function chooseProjectHit(page, id, locale) {
+  assert.notEqual(await page.locator('.sessionItem.active').getAttribute('data-session-id'), id);
+  await switchToProjectScope(page, locale);
+  await fillSearch(page, 'TAIL_MATCH_742');
+  await waitForProjectCards(page);
+  await page.locator('[data-project-result-session-id]').first().focus();
+  await page.keyboard.press('Enter');
+}
+
+async function openPendingProjectHit(t, {
+  mobile = false, holdEarlier = '', clockStart, holdPrefix = false, codeMode = false, scrollbars,
+} = {}) {
+  const earlier = holdEarlier === 'long' ? 'Synthetic earlier line of the full message.\n\n'.repeat(100) : 'Earlier independent message';
+  const text = `${'Synthetic long paragraph for search navigation.\n\n'.repeat(700)}TAIL_MATCH_742`;
+  const { index, id } = await buildProjectHitIndex(t, [
+    { timestamp: '2026-10-04T10:00:00.500Z', type: 'event_msg', payload: { type: 'user_message', message: earlier } },
+    ...projectPatchRows(codeMode),
+  ], text);
   const prefixStarted = deferred();
   const releasePrefix = deferred();
   t.after(() => releasePrefix.resolve());
@@ -346,6 +358,7 @@ async function openPendingProjectHit(t, {
   t.after(() => releasePatch.resolve());
   const { page } = await openApp(t, index, {
     locale: 'en',
+    scrollbars,
     ...(mobile ? { viewport: { width: 390, height: 800 } } : {}),
     beforeGoto: async (p) => {
       if (holdPrefix) {
@@ -375,12 +388,7 @@ async function openPendingProjectHit(t, {
       });
     },
   });
-  assert.notEqual(await page.locator('.sessionItem.active').getAttribute('data-session-id'), id);
-  await switchToProjectScope(page);
-  await fillSearch(page, 'TAIL_MATCH_742');
-  await waitForProjectCards(page);
-  await page.locator('[data-project-result-session-id]').first().focus();
-  await page.keyboard.press('Enter');
+  await chooseProjectHit(page, id);
   if (holdPrefix) {
     await prefixStarted.promise;
     return { page, releasePrefix };
@@ -392,13 +400,197 @@ async function openPendingProjectHit(t, {
 
 function waitForVisibleProjectMatch(page) {
   return page.waitForFunction(() => {
-    const mark = document.querySelector('#timeline mark.activeSearchMark');
-    if (!mark) return false;
+    const mark = document.querySelector('#timeline .event.selected mark.activeSearchMark');
+    if (!mark || mark.closest('.eventLoadingSnippet')) return false;
     const rect = mark.getBoundingClientRect();
     const pane = mark.closest('.timelinePane').getBoundingClientRect();
     return rect.top >= Math.max(0, pane.top) && rect.bottom <= Math.min(innerHeight, pane.bottom);
   });
 }
+
+function projectCommandRows() {
+  const output = Array.from({ length: 155 }, (_, i) => `Synthetic diagnostic line ${i}`).join('\n');
+  return [
+    { timestamp: '2026-10-04T10:00:00.600Z', type: 'response_item', payload: {
+      type: 'function_call', name: 'exec_command', call_id: 'long-command', arguments: JSON.stringify({ cmd: 'printf synthetic' }),
+    } },
+    { timestamp: '2026-10-04T10:00:00.700Z', type: 'response_item', payload: {
+      type: 'function_call_output', call_id: 'long-command',
+      output: `Chunk ID: 123456\nWall time: 0.01 seconds\nProcess exited with code 0\nOutput:\n${output}`,
+    } },
+  ];
+}
+
+for (const action of ['expansion', 'retry']) {
+  for (const [input, viewport, locale] of [
+    ['desktop click', { width: 1440, height: 900 }, 'en'],
+    ['mobile Enter', { width: 390, height: 944 }, 'zh-CN'],
+  ]) test(`project search yields to manual ${action} above a visible hit via ${input}`, { timeout: 45000 }, async t => {
+    const retry = action === 'retry';
+    const { index, id } = await buildProjectHitIndex(t, retry ? projectPatchRows() : projectCommandRows(), 'TAIL_MATCH_742');
+    const started = deferred();
+    const release = deferred();
+    t.after(() => release.resolve());
+    let attempts = 0;
+    const { page } = await openApp(t, index, {
+      locale,
+      viewport,
+      beforeGoto: p => p.route(`**/api/sessions/${id}/events/*/detail*`, async route => {
+        const url = decodeURIComponent(route.request().url());
+        if (!url.includes(retry ? ':logical:call:patch-origin/' : ':logical:call:long-command/')) return route.continue();
+        attempts += 1;
+        if (retry && attempts === 1) return route.fulfill({ status: 500, json: { error: 'Internal server error' } });
+        started.resolve();
+        await release.promise;
+        await route.continue();
+      }),
+    });
+    await chooseProjectHit(page, id, locale);
+    const card = page.locator('#timeline .event').first();
+    const control = card.locator(retry ? '[data-action="retry-detail"]' : '.eventToggle');
+    await control.waitFor();
+    await page.waitForLoadState('networkidle');
+    await waitForVisibleProjectMatch(page);
+    assert.equal(attempts, retry ? 1 : 0);
+    if (input === 'desktop click') await control.click();
+    else await control.press('Enter');
+    await started.promise;
+    const before = await card.boundingBox();
+    release.resolve();
+    await page.waitForFunction(height => document.querySelector('#timeline .event').getBoundingClientRect().height > height + 300, before.height);
+    await page.waitForLoadState('networkidle');
+    const after = await card.boundingBox();
+    assert.ok(Math.abs(after.y - before.y) <= 1, `card top moved from ${before.y} to ${after.y}`);
+    assert.ok(await card.locator('.eventToggle').evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      const pane = button.closest('.timelinePane').getBoundingClientRect();
+      return rect.top >= Math.max(0, pane.top) && rect.bottom <= Math.min(innerHeight, pane.bottom);
+    }));
+    assert.match(await page.locator('#timeline .event.selected').innerText(), /TAIL_MATCH_742/);
+    assert.equal(await page.locator('#searchInput').inputValue(), 'TAIL_MATCH_742');
+    await page.locator('#sessionHeader [data-search-back-to-project]').click();
+    await waitForProjectCards(page);
+  });
+}
+
+async function settleProjectPatch(page, patchStarted, releasePatch) {
+  await patchStarted.promise;
+  const patch = page.locator('#timeline .event.kind-patch');
+  const height = await patch.evaluate(node => node.getBoundingClientRect().height);
+  releasePatch.resolve();
+  await page.waitForFunction(h => document.querySelector('#timeline .event.kind-patch').getBoundingClientRect().height > h + 100, height);
+}
+
+for (const [action, mobile, scrollbars] of [
+  ['thumb drag', false, 'native'], ['track click', false, 'native'],
+  ['thumb drag', true, 'native'], ['track click', true, 'native'],
+  ['thumb drag', false, 'overlay'], ['track click', false, 'overlay'],
+  ['thumb drag', true, 'overlay'], ['track click', true, 'overlay'],
+]) {
+  const surface = mobile ? 'document' : 'Timeline';
+  test(`project search respects a native scrollbar ${action} on the ${surface} (${scrollbars})`, { timeout: 45000 }, async t => {
+    const { page, releaseDetail, patchStarted, releasePatch } = await openPendingProjectHit(t, { mobile, scrollbars });
+    // Grow the scroll range while the matching message is still pending.
+    await settleProjectPatch(page, patchStarted, releasePatch);
+    const scroller = page.locator(mobile ? 'html' : '.timelinePane');
+    const { right, top, gutter, height, scrollTop } = await scroller.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      const right = rect.left + node.clientLeft + node.clientWidth;
+      const gutter = (node === document.scrollingElement ? innerWidth : rect.right) - right;
+      return { right, top: rect.top + node.clientTop, gutter, height: node.clientHeight, scrollTop: node.scrollTop };
+    });
+    assert.equal(scrollTop, 0);
+    // Some builds ignore the overlay flag. Exercise the actual native thumb
+    // and track in either case, and report which geometry the browser used.
+    t.diagnostic(`scrollbar gutter: ${gutter}px`);
+    await scroller.evaluate(node => {
+      const target = node === document.scrollingElement ? document : node;
+      window.userScrollEnded = new Promise(resolve => target.addEventListener('scrollend', () => resolve(true), { once: true }));
+    });
+    const x = gutter > 0 ? right + gutter / 2 : right - 3;
+    if (action === 'thumb drag') {
+      await page.mouse.move(x, top + 40);
+      await page.mouse.down();
+      await page.mouse.move(x, top + 180, { steps: 12 });
+      await page.mouse.up();
+    } else {
+      await page.mouse.click(x, top + height - 55);
+    }
+    await page.waitForFunction(() => window.userScrollEnded);
+    const userTop = await scroller.evaluate(node => node.scrollTop);
+    assert.ok(userTop > 50);
+    releaseDetail.resolve();
+    await page.waitForFunction(() => document.querySelector('.event.selected')?.innerText.length > 30000);
+    await page.waitForLoadState('networkidle');
+    assert.equal(await scroller.evaluate(node => node.scrollTop), userTop);
+  });
+}
+
+async function pressTimelinePadding(page) {
+  const { x, y } = await page.locator('.timelinePane').evaluate(node => {
+    const rect = node.getBoundingClientRect();
+    const x = rect.left + node.clientLeft + 5;
+    const y = rect.top + 40;
+    if (document.elementFromPoint(x, y) !== node) throw new Error('expected to hit the Timeline padding');
+    return { x, y };
+  });
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+}
+
+test('project search still lands after a click in the Timeline padding', { timeout: 45000 }, async t => {
+  const { page, releaseDetail, patchStarted, releasePatch } = await openPendingProjectHit(t, { scrollbars: 'native' });
+  await settleProjectPatch(page, patchStarted, releasePatch);
+  await pressTimelinePadding(page);
+  await page.mouse.up();
+  releaseDetail.resolve();
+  await page.waitForFunction(() => document.querySelector('.event.selected')?.innerText.length > 30000);
+  await waitForVisibleProjectMatch(page);
+});
+
+test('project search keeps the hit through a padding click spanning the jump and a later correction', { timeout: 45000 }, async t => {
+  const neighbors = [1, 2, 3].map(n => ({
+    timestamp: `2026-10-04T10:00:00.${n}00Z`, type: 'event_msg',
+    payload: { type: 'user_message', message: `Independent earlier message ${n} grows after loading.\n\n`.repeat(100) },
+  }));
+  const { index, id } = await buildProjectHitIndex(t, neighbors, 'Another long paragraph.\n\n'.repeat(700) + 'TAIL_MATCH_742');
+  const gates = neighbors.map(() => ({ started: deferred(), release: deferred() }));
+  t.after(() => gates.forEach(gate => gate.release.resolve()));
+  const { page } = await openApp(t, index, {
+    locale: 'en', viewport: { width: 1440, height: 1120 }, scrollbars: 'overlay',
+    beforeGoto: p => p.route(`**/api/sessions/${id}/events/*/detail*`, async route => {
+      const line = /:logical:user:(\d+)\//.exec(decodeURIComponent(route.request().url()))?.[1];
+      const gate = gates[Number(line) - 2];
+      if (gate) {
+        gate.started.resolve();
+        await gate.release.promise;
+      }
+      await route.continue();
+    }),
+  });
+  await chooseProjectHit(page, id);
+  await Promise.all(gates.map(gate => gate.started.promise));
+  await page.waitForFunction(() => document.querySelector('#timeline .event.selected')?.innerText.length > 15000);
+  // The first body pushes the other two out of the initial wait. Hold the
+  // padding while the jump scrolls, then again while the second body grows.
+  const pane = page.locator('.timelinePane');
+  for (const [i, gate] of gates.entries()) {
+    const hold = i < gates.length - 1;
+    if (hold) {
+      await pane.evaluate(node => {
+        window.jumpScrolled = new Promise(resolve => node.addEventListener('scroll', () => resolve(true), { once: true }));
+      });
+      await pressTimelinePadding(page);
+    }
+    gate.release.resolve();
+    await page.waitForFunction(index => document.querySelectorAll('#timeline .event')[index]?.innerText.length > 4000, i);
+    await waitForVisibleProjectMatch(page);
+    if (hold) {
+      await page.waitForFunction(() => window.jumpScrolled);
+      await page.mouse.up();
+    }
+  }
+});
 
 test('project search first arrival keeps mobile Rules open when the Timeline prefix arrives', { timeout: 45000 }, async t => {
   const { page, releasePrefix } = await openPendingProjectHit(t, { mobile: true, holdPrefix: true });
@@ -485,11 +677,7 @@ test('project search first arrival does not start a second wait for a newly visi
 test('project search first arrival stays cancelled after editing the query and undoing it before debounce', { timeout: 45000 }, async t => {
   const clockStart = Date.UTC(2026, 0, 1);
   const { page, releaseDetail, patchStarted, releasePatch } = await openPendingProjectHit(t, { clockStart });
-  await patchStarted.promise;
-  const patch = page.locator('#timeline .event.kind-patch');
-  const height = await patch.evaluate(node => node.getBoundingClientRect().height);
-  releasePatch.resolve();
-  await page.waitForFunction(h => document.querySelector('#timeline .event.kind-patch').getBoundingClientRect().height > h + 100, height);
+  await settleProjectPatch(page, patchStarted, releasePatch);
   await page.clock.pauseAt(clockStart + 60000);
   const pane = page.locator('.timelinePane');
   const original = await pane.evaluate(node => node.scrollTop);
@@ -561,6 +749,14 @@ async function checkProjectArrival(t, scenario) {
     await page.locator('.trajectoryPresentation').waitFor();
     await control.locator('[data-main-presentation="timeline"]').click();
     await page.locator('#timeline .event.selected .eventLoadingSnippet').waitFor();
+    userTop = await page.locator('.timelinePane').evaluate(node => node.scrollTop);
+  }
+  if (supersede === 'collapse') {
+    await patchStarted.promise;
+    const toggle = page.locator('#timeline .event.kind-patch .eventToggle');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    await toggle.press('Enter');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     userTop = await page.locator('.timelinePane').evaluate(node => node.scrollTop);
   }
   if (supersede === 'scroll' || supersede === 'keyboard') {

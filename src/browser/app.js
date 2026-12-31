@@ -383,6 +383,7 @@ const state = {
   timelineUserPaginationHasDownwardScroll: false,
   timelineLastScrollTop: 0,
   timelineScrollIntentId: 0,
+  projectScrollbarPress: null,
   timelineReplacementRetry: null,
   searchHighlightTimer: 0,
   searchTargetPreload: { key: '', pages: 0, pending: false, exhausted: false },
@@ -2989,6 +2990,7 @@ function setActiveSearchTarget(target, options = {}) {
     // A project jump can span hundreds of expanded cards. Animating past
     // them would request Details for each intermediate viewport.
     searchHighlighter.reveal(mark, options.projectArrival ? { behavior: 'instant' } : {});
+    if (options.projectArrival) recordProjectScrollPosition();
   }
   updateSearchMatchControls();
   return Boolean(mark);
@@ -7731,6 +7733,8 @@ async function loadProjectResultMatch(returnContext, readingNavigationId, sessio
   if (scrollIntent === state.timelineScrollIntentId) setMobileView('events');
   state.selectedEventId = event.id;
   updateSelectedTimelineEvent();
+  // The selected event owns the static link even if the reader stops the jump.
+  syncStaticEventLink(event);
   const projectArrival = () => canSelect() && scrollIntent === state.timelineScrollIntentId;
   if (state.searchQuery) {
     const searchKey = searchTargetPreloadKey();
@@ -7758,7 +7762,6 @@ async function loadProjectResultMatch(returnContext, readingNavigationId, sessio
       scrollToTimelineEvent(event.id, { behavior: 'instant' });
     }
   }
-  if (state.selectedEventId === event.id) syncStaticEventLink(event);
   renderResultSummary();
   return true;
 }
@@ -10444,6 +10447,7 @@ function keepProjectHitVisible(hit) {
   const bounds = visibleTimelineBounds();
   if (rect.top < bounds.top || rect.bottom > bounds.bottom) {
     hit.scrollIntoView({ block: 'center', behavior: 'instant' });
+    recordProjectScrollPosition();
   }
 }
 
@@ -11121,6 +11125,44 @@ const TIMELINE_SCROLL_KEYS = new Set([
 ]);
 const TIMELINE_PAGINATION_KEYS = new Set(['ArrowDown', 'End', 'PageDown', ' ']);
 
+// A reader can hold the pane padding across the jump or a later correction.
+// Record the instant scroll synchronously, before its scroll event arrives.
+function recordProjectScrollPosition() {
+  const press = state.projectScrollbarPress;
+  if (press) press.top = press.scroller.scrollTop;
+}
+
+// Native scrollbars can consume the entire drag after pointerdown. Overlay
+// scrollbars share the pane's padding, so confirm the gesture with a vertical
+// scroll. An ordinary click on that same padding leaves the jump active.
+function watchProjectScrollbar(event, scroller) {
+  if (!scroller || event.target !== scroller || event.button !== 0
+      || scroller.scrollHeight <= scroller.clientHeight) return;
+  const context = state.projectReturnContext;
+  const intent = state.timelineScrollIntentId;
+  const press = { scroller, top: scroller.scrollTop };
+  state.projectScrollbarPress = press;
+  const gesture = new AbortController();
+  const stop = () => {
+    gesture.abort();
+    if (state.projectScrollbarPress === press) state.projectScrollbarPress = null;
+  };
+  const options = { signal: gesture.signal, passive: true };
+  const capture = { ...options, capture: true };
+  for (const type of ['click', 'pointercancel', 'pointerdown']) document.addEventListener(type, stop, capture);
+  window.addEventListener('blur', stop, options);
+  // A track click can start scrolling just after pointerup.
+  document.addEventListener('pointerup', () => setTimeout(stop, TIMELINE_USER_INTENT_EXPIRY_MS), { ...capture, once: true });
+  const surface = scroller === document.scrollingElement ? document : scroller;
+  surface.addEventListener('scroll', () => {
+    if (scroller.scrollTop === press.top) return;
+    stop();
+    if (state.projectReturnContext === context && state.timelineScrollIntentId === intent) {
+      state.timelineScrollIntentId += 1;
+    }
+  }, options);
+}
+
 // Mobile scrolls the document and PageDown can scroll a pane even when
 // focus is on a card button. Neither case authorizes automatic pagination.
 function interruptProjectArrival(event) {
@@ -11132,6 +11174,10 @@ function interruptProjectArrival(event) {
     if (event.key === ' ' && event.target.closest?.('button, [role="button"]')) return;
   }
   const mobileEvents = state.mobileView === 'events' && window.matchMedia('(max-width: 760px)').matches;
+  if (event.type === 'pointerdown') {
+    watchProjectScrollbar(event, mobileEvents ? document.scrollingElement : timelinePane);
+    return;
+  }
   if (mobileEvents || timelinePane?.contains(event.target)) state.timelineScrollIntentId += 1;
 }
 
@@ -12669,6 +12715,11 @@ el.timeline.addEventListener('click', (event) => {
   if (!item) return;
   const actionTarget = event.target.closest('[data-action]');
   const action = actionTarget?.dataset.action || 'inspect';
+  // Explicit card actions take over positioning before the card redraws or
+  // starts a new read. Automatic Detail loads can still keep a hit in view.
+  if (state.projectReturnContext && (action === 'toggle' || action === 'retry-detail')) {
+    state.timelineScrollIntentId += 1;
+  }
   if (action === 'reindex-project') {
     reindexFromWarning(actionTarget);
   } else if (action === 'navigate-linked-event') {
@@ -13114,7 +13165,7 @@ el.searchField?.addEventListener('click', (event) => {
   }
 });
 const timelinePane = el.timeline.closest('.timelinePane');
-for (const input of ['wheel', 'touchmove', 'keydown']) {
+for (const input of ['wheel', 'touchmove', 'keydown', 'pointerdown']) {
   document.addEventListener(input, interruptProjectArrival, { capture: true, passive: true });
 }
 timelinePane?.addEventListener('scroll', onTimelinePaneScroll, { passive: true });
