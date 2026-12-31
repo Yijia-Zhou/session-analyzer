@@ -30,8 +30,12 @@ function phrasePattern(query) {
   return { width: phrase.length, regex: new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi') };
 }
 
-async function searchOne(parts, pattern, signal, budget) {
+// The window uses normalized UTF-16 units, never navigation coordinates.
+// A long phrase can borrow the leading context up to the full display cap.
+function fieldMatcher(pattern, snippetOnly = false) {
   const { width, regex } = pattern;
+  const after = Math.min(260, Math.max(180, width));
+  const before = 260 - after;
   let buffer = '';
   let base = 0;
   let nextStart = 0;
@@ -45,41 +49,71 @@ async function searchOne(parts, pattern, signal, budget) {
     const end = base + buffer.length;
     regex.lastIndex = nextStart - base;
     let match;
-    while ((match = regex.exec(buffer))) {
+    while ((!snippetOnly || first < 0) && (match = regex.exec(buffer))) {
       count += 1;
       if (first < 0) first = base + match.index;
       nextStart = base + regex.lastIndex;
     }
     nextStart = Math.max(nextStart, end - width + 1);
-    if (first >= 0 && !snippetComplete && (final || end > first + 180)) {
-      const start = Math.max(0, first - 80);
-      const stop = Math.min(end, first + 180);
-      snippet = `${start > 0 ? '...' : ''}${buffer.slice(start - base, stop - base).trim()}${stop < end ? '...' : ''}`;
+    if (first >= 0 && !snippetComplete && (final || end > first + after)) {
+      let start = Math.max(0, first - before);
+      let stop = Math.min(end, first + after);
+      if (start > 0 && /[\uDC00-\uDFFF]/.test(buffer[start - base])) start++;
+      if (stop < end && /[\uD800-\uDBFF]/.test(buffer[stop - base - 1])) stop--;
+      // A producer preview can itself end mid-pair. Match its UTF-8 store
+      // representation without changing the searched text or match offsets.
+      const visible = buffer.slice(start - base, stop - base).trim().toWellFormed();
+      snippet = `${start > 0 ? '...' : ''}${visible}${stop < end ? '...' : ''}`;
       snippetComplete = true;
     }
-    let retainFrom = Math.max(0, nextStart - 80);
-    if (first >= 0 && !snippetComplete) retainFrom = Math.min(retainFrom, Math.max(0, first - 80));
+    let retainFrom = Math.max(0, nextStart - before);
+    if (first >= 0 && !snippetComplete) retainFrom = Math.min(retainFrom, Math.max(0, first - before));
     buffer = buffer.slice(retainFrom - base);
     base = retainFrom;
   };
 
+  function add(source) {
+    let normalized = source.replace(/\s+/g, ' ');
+    if (endedInWhitespace && normalized.startsWith(' ')) normalized = normalized.slice(1);
+    endedInWhitespace = /\s$/.test(source);
+    buffer += normalized;
+    scan();
+    return snippetComplete;
+  }
+
+  function finish() {
+    scan(true);
+    return { count, hit: count > 0, snippet };
+  }
+
+  return { add, finish };
+}
+
+function makeSnippet(text, query) {
+  const pattern = phrasePattern(query);
+  if (!pattern) return '';
+  const field = fieldMatcher(pattern, true);
+  const source = String(text || '');
+  for (let offset = 0; offset < source.length; offset += PART_CODE_UNITS) {
+    if (field.add(source.slice(offset, offset + PART_CODE_UNITS))) break;
+  }
+  return field.finish().snippet;
+}
+
+async function searchOne(parts, pattern, signal, budget) {
+  const field = fieldMatcher(pattern);
   for await (const part of parts) {
     signal?.throwIfAborted?.();
     if (typeof part !== 'string') throw new TypeError('Search text parts must be decoded strings');
     for (let offset = 0; offset < part.length; offset += PART_CODE_UNITS) {
       const source = part.slice(offset, offset + PART_CODE_UNITS);
-      let normalized = source.replace(/\s+/g, ' ');
-      if (endedInWhitespace && normalized.startsWith(' ')) normalized = normalized.slice(1);
-      endedInWhitespace = /\s$/.test(source);
-      buffer += normalized;
-      scan();
+      field.add(source);
       const handoff = budget.consume(source, signal);
       if (handoff) await handoff;
     }
   }
   signal?.throwIfAborted?.();
-  scan(true);
-  return { count, hit: count > 0, snippet };
+  return field.finish();
 }
 
 async function searchTextParts(previewParts, searchParts, query, signal, budget = createSearchWorkBudget()) {
@@ -95,4 +129,4 @@ async function searchTextParts(previewParts, searchParts, query, signal, budget 
   };
 }
 
-module.exports = { createSearchWorkBudget, searchTextParts };
+module.exports = { createSearchWorkBudget, makeSnippet, searchTextParts };

@@ -2527,3 +2527,26 @@ for (const [name, selectAnotherEvent] of [
   await page.waitForLoadState('networkidle');
   assert.equal(await page.locator('#timeline .event.selected').getAttribute('data-event-id'), expectedId);
 });
+
+test('pi project snippet keeps a spaced phrase and opens the matching Timeline event', async t => {
+  const { jsonlProject } = require('../test/helpers/jsonl-project');
+  const { getSourceAdapter } = require('../src/source-adapters');
+  const project = await jsonlProject(t, 'pi');
+  await project.append('A', 'near '.repeat(65) + 'two' + ' '.repeat(300) + 'terms trailing');
+  const pi = getSourceAdapter('pi');
+  const index = await pi.buildIndex({ repoRoot: project.repo, sourceHome: project.home });
+  const q = 'two terms';
+  const results = await pi.query.filterSessions(index, { q, layer: 'main', locale: 'en' });
+  const hit = results.sessions[0].searchMatch.latestEvent;
+  const { page } = await openApp(t, index, { locale: 'en' });
+  await switchToProjectScope(page);
+  await fillSearch(page, q);
+  await waitForProjectCards(page);
+  const card = page.locator('[data-project-result-session-id]');
+  assert.equal(await card.count(), 1);
+  assert.deepEqual(await card.locator('.projectLatestSnippet mark').allTextContents(), [q]);
+  await card.click();
+  await page.waitForFunction(id => document.querySelector('#timeline .event.selected')?.dataset.eventId === id, hit.id);
+  await assertEventCount(page, 2);
+  assert.equal(await page.locator('#timeline .event.selected').getAttribute('data-event-id'), hit.id);
+});
