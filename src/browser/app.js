@@ -42,6 +42,7 @@ const eventChipsApi = window.sessionEventChips;
 const detailPresentationApi = window.sessionDetailPresentation;
 const codeModePresentationContract = window.sessionCodeModePresentationContract;
 const transitionSafety = require('./transition-safety');
+const { createReadingReturnReads } = require('./reading-return');
 const { JOB_POLL_INTERVAL_MS, isActiveJob, isRetriableJobError, jobMatchesOwner, nextJobRetryDelay } = require('./job-observation');
 const isIntentionalAbort = transitionSafety.isIntentionalAbort;
 const timelineEventStateApi = require('./timeline-event-state');
@@ -89,6 +90,7 @@ async function initializeDataTransport() {
   for (const option of el.localeSelect?.options || []) option.hidden = !locales.includes(option.value);
 }
 
+const returnReads = createReadingReturnReads(() => state.readingNavigationId);
 const requestOwners = {
   timeline: transitionSafety.createRequestOwner(),
   sessions: transitionSafety.createRequestOwner(),
@@ -293,7 +295,6 @@ const state = {
   readingHistory: [],
   readingNavigationId: 0,
   readingRestoration: null,
-  pendingReturnReads: null,
   readingPositions: new Map(),
   eventSelectionIntentId: 0,
   inspectorNavigationSettlement: null,
@@ -5081,7 +5082,7 @@ function deferFileSuggestions() {
 function resumeFileSuggestions() {
   if (!state.deferredFileSuggestions) return;
   const promise = refreshFileSuggestions();
-  trackReturnRetry('fileSuggestions', promise);
+  returnReads.retry('fileSuggestions', promise);
   promise.catch(error => showPanelFailure('fileSuggestions', error));
 }
 
@@ -8150,7 +8151,7 @@ async function selectSession(sessionId, options = {}) {
   if (options.settleRequests) {
     const reads = { analysis, timeline, fileSuggestions };
     if (options.piNavigation) reads.session = piOverview;
-    await settleReturnReads(readingNavigationId, reads);
+    if (!await returnReads.settle(readingNavigationId, reads)) return false;
   } else {
     const loaded = await Promise.all([analysis, timeline, fileSuggestions]).catch(error =>
       handleSessionLoadError(error, readingNavigationId, options.mobileView, { isCurrent: timelineIsCurrent }));
@@ -8159,35 +8160,6 @@ async function selectSession(sessionId, options = {}) {
   if (readingNavigationId === state.readingNavigationId
       && selectionIntentId === state.eventSelectionIntentId && options.mobileView) setMobileView(options.mobileView);
   return options.settleRequests ? true : fileSuggestions;
-}
-
-// A reader can retry a panel while another part of the return is still loading.
-// Restore the saved position only after the latest attempt for each part settles.
-function trackReturnRetry(part, promise) {
-  const pending = state.pendingReturnReads;
-  if (pending?.navigationId === state.readingNavigationId) {
-    pending.reads = { ...pending.reads, [part]: promise };
-  }
-}
-
-async function settleReturnReads(navigationId, reads) {
-  const pending = { navigationId, reads };
-  state.pendingReturnReads = pending;
-  try {
-    let results;
-    do {
-      reads = pending.reads;
-      results = await Promise.allSettled(Object.values(reads));
-    } while (reads !== pending.reads);
-    for (const [index, result] of results.entries()) {
-      if (result.status === 'rejected') {
-        result.reason.readOwner ||= Object.keys(reads)[index];
-        throw result.reason;
-      }
-    }
-  } finally {
-    if (state.pendingReturnReads === pending) state.pendingReturnReads = null;
-  }
 }
 
 function readingScopeKey() {
@@ -8787,7 +8759,7 @@ function restoreDeferredAnalysis() {
   const request = { context };
   state.deferredAnalysisRequest = request;
   const promise = loadAnalysis(state.selectedSessionId);
-  trackReturnRetry('analysis', promise);
+  returnReads.retry('analysis', promise);
   const requestId = state.analysisRequestId;
   promise.catch((error) => {
     if (isIntentionalAbort(error) || requestId !== state.analysisRequestId || state.searchScope !== 'session'
