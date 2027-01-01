@@ -526,6 +526,40 @@ for (const [action, mobile, scrollbars] of [
   });
 }
 
+for (const key of ['Home', 'End']) {
+  test(`project search respects a Timeline scroll with Ctrl+${key}`, { timeout: 45000 }, async t => {
+    const { page, releaseDetail, patchStarted, releasePatch } = await openPendingProjectHit(t);
+    await settleProjectPatch(page, patchStarted, releasePatch);
+    const pane = page.locator('.timelinePane');
+    await pane.focus();
+    // Start Home away from the top without first sending an interrupting gesture.
+    const start = await pane.evaluate((node, key) => {
+      if (key === 'Home') node.scrollTop = node.scrollHeight;
+      return node.scrollTop;
+    }, key);
+    if (key === 'Home') assert.ok(start > 0);
+    await page.keyboard.press('Control+' + key);
+    await page.waitForFunction(key => {
+      const pane = document.querySelector('.timelinePane');
+      return key === 'Home' ? pane.scrollTop === 0 : pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 1;
+    }, key);
+    const chosen = await pane.evaluate(node => node.scrollTop);
+    assert.notEqual(chosen, start);
+    releaseDetail.resolve();
+    await page.waitForFunction(() => document.querySelector('.event.selected')?.innerText.length > 30000);
+    await page.waitForLoadState('networkidle');
+    assert.equal(await pane.evaluate(node => node.scrollTop), chosen);
+  });
+}
+
+test('Ctrl+Home in the search field leaves the pending project jump active', { timeout: 45000 }, async t => {
+  const { page, releaseDetail, patchStarted, releasePatch } = await openPendingProjectHit(t);
+  await settleProjectPatch(page, patchStarted, releasePatch);
+  await page.locator('#searchInput').press('Control+Home');
+  releaseDetail.resolve();
+  await waitForVisibleProjectMatch(page);
+});
+
 async function pressTimelinePadding(page) {
   const { x, y } = await page.locator('.timelinePane').evaluate(node => {
     const rect = node.getBoundingClientRect();

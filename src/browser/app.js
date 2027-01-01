@@ -11166,8 +11166,9 @@ function watchProjectScrollbar(event, scroller) {
 // Mobile scrolls the document and PageDown can scroll a pane even when
 // focus is on a card button. Neither case authorizes automatic pagination.
 function interruptProjectArrival(event) {
-  if (!state.projectReturnContext || state.searchScope !== 'session'
-      || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (!state.projectReturnContext || state.searchScope !== 'session' || event.altKey || event.metaKey) return;
+  // Ctrl+Home and Ctrl+End scroll the Timeline without authorizing pagination.
+  if (event.ctrlKey && !(event.type === 'keydown' && (event.key === 'Home' || event.key === 'End'))) return;
   if (event.type === 'wheel' && !event.deltaY) return;
   if (event.type === 'keydown') {
     if (!TIMELINE_SCROLL_KEYS.has(event.key) || event.target.closest?.('input, select, textarea')) return;
