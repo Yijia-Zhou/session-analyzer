@@ -383,6 +383,8 @@ const state = {
   timelineUserPaginationCheckFrame: 0,
   timelineUserPaginationHasDownwardScroll: false,
   timelineLastScrollTop: 0,
+  timelineScrollIntentId: 0,
+  projectScrollbarPress: null,
   timelineReplacementRetry: null,
   searchHighlightTimer: 0,
   searchTargetPreload: { key: '', pages: 0, pending: false, exhausted: false },
@@ -447,7 +449,7 @@ const el = {
   dirtyProfileDialog: document.getElementById('dirtyProfileDialog'),
   dirtyProfileCurrentName: document.getElementById('dirtyProfileCurrentName'),
   dirtyProfileSaveName: document.getElementById('dirtyProfileSaveName'),
-  mobileViewButtons: document.querySelectorAll('[data-mobile-view]'),
+  mobileViewButtons: document.querySelectorAll('button[data-mobile-view]'),
   projectChooser: document.getElementById('projectChooser'),
   projectStatus: document.getElementById('projectStatus'),
   projectProgress: document.getElementById('projectProgress'),
@@ -640,6 +642,11 @@ function replaceTimelineRoot(markup, mode) {
 }
 
 let profileInfoSlot = null;
+
+function selectMobileView(view) {
+  state.timelineScrollIntentId += 1;
+  setMobileView(view);
+}
 
 function setMobileView(view, options = {}) {
   if (!['sessions', 'events', 'detail'].includes(view)) return;
@@ -2610,6 +2617,9 @@ function syncSearchTargetRegistryKey() {
 function beginSearchTargetContextTransition() {
   const key = searchTargetKey();
   if (state.searchTargetRegistry.key === key) return false;
+  // Undoing a query edit before debounce restores the key, but the old jump
+  // no longer owns the scroll position.
+  if (state.projectReturnContext) state.timelineScrollIntentId += 1;
   clearContextReveal({ render: false });
   requestOwners.navigation.abort();
   clearQueuedSearchNavigations();
@@ -2978,7 +2988,10 @@ function setActiveSearchTarget(target, options = {}) {
 
   if (options.scroll && mark) {
     beginProgrammaticSearchScroll();
-    searchHighlighter.reveal(mark);
+    // A project jump can span hundreds of expanded cards. Animating past
+    // them would request Details for each intermediate viewport.
+    searchHighlighter.reveal(mark, options.projectArrival ? { behavior: 'instant' } : {});
+    if (options.projectArrival) recordProjectScrollPosition();
   }
   updateSearchMatchControls();
   return Boolean(mark);
@@ -3212,23 +3225,48 @@ function searchOperationIsCurrent(searchKey, invocation) {
     && (!invocation || timelineSearchBatchInvocationIsCurrent(invocation));
 }
 
-async function settleSearchTargetDetails(event, searchKey, invocation) {
+function searchTargetIsCurrent(searchKey, options) {
+  return searchOperationIsCurrent(searchKey, options.invocation)
+    && (!options.projectArrival || options.projectArrival());
+}
+
+async function settleSearchTargetDetails(event, searchKey, options) {
   if (displayState(event) === 'expanded') await loadEventDetail(event);
-  if (!searchOperationIsCurrent(searchKey, invocation)) return false;
-  // The target is not the only owner of its position: a visible patch above
-  // it can still be loading. Settle already-requested/visible detail work,
-  // without expanding or fetching the entire preceding transcript.
-  loadVisibleExpandedDetails();
-  await Promise.all(Object.values(state.detailPending));
-  return searchOperationIsCurrent(searchKey, invocation);
+  if (!searchTargetIsCurrent(searchKey, options)) return false;
+  // A visible patch above the hit can still be loading. A project jump
+  // should not wait for the entire preceding transcript.
+  const visible = loadVisibleExpandedDetails();
+  if (!options.projectArrival) {
+    await Promise.all(Object.values(state.detailPending));
+  } else {
+    // A long body can push another pending card out of view. Recheck only
+    // the original visible requests after each completion, without expanding
+    // the wait to newly discovered cards.
+    while (visible.size) {
+      await Promise.race(visible.keys());
+      if (!searchTargetIsCurrent(searchKey, options)) return false;
+      if (visible.size === 1) break;
+      const pending = new Set(Object.values(state.detailPending));
+      const bounds = visibleTimelineBounds();
+      for (const [request, eventId] of visible) {
+        // A necessary fallback can remount the original visible event.
+        const article = pending.has(request)
+          && el.timeline.querySelector(`.event[data-event-id="${CSS.escape(eventId)}"]`);
+        if (!article || !rectIntersectsScrollport(article.getBoundingClientRect(), bounds, true)) {
+          visible.delete(request);
+        }
+      }
+    }
+  }
+  return searchTargetIsCurrent(searchKey, options);
 }
 
 async function materializeSearchEvent(event, direction, options = {}) {
-  if (!searchOperationIsCurrent(options.searchKey, options.invocation)) return false;
+  if (!searchTargetIsCurrent(options.searchKey, options)) return false;
   await ensureEventLoaded(event.id, { allowSearchTargetPreload: false });
-  if (!searchOperationIsCurrent(options.searchKey, options.invocation)) return false;
+  if (!searchTargetIsCurrent(options.searchKey, options)) return false;
   const loaded = canonicalTimelineEvent(event.id) || event;
-  if (!await settleSearchTargetDetails(loaded, options.searchKey, options.invocation)) return false;
+  if (!await settleSearchTargetDetails(loaded, options.searchKey, options)) return false;
   let targets = timelineSearchTargets(loaded.id);
   if (targets.length) return direction < 0 ? targets[targets.length - 1] : targets[0];
 
@@ -3237,22 +3275,24 @@ async function materializeSearchEvent(event, direction, options = {}) {
   const needsTransientExpansion = !override && displayState(loaded) !== 'expanded';
 
   await loadEventDetail(loaded);
-  if (!searchOperationIsCurrent(options.searchKey, options.invocation)) return false;
+  if (!searchTargetIsCurrent(options.searchKey, options)) return false;
   if (needsTransientExpansion) addSearchTransientExpansion(loaded.id);
   renderTimeline();
   targets = timelineSearchTargets(loaded.id);
   return (direction < 0 ? targets[targets.length - 1] : targets[0]) || false;
 }
 
-async function resolveSearchTargetNode(target, searchKey, invocation) {
-  if (!searchOperationIsCurrent(searchKey, invocation)) return null;
+async function resolveSearchTargetNode(target, searchKey, options) {
+  if (!searchTargetIsCurrent(searchKey, options)) return null;
   const loaded = target && canonicalTimelineEvent(target.ownerId);
-  if (loaded && !await settleSearchTargetDetails(loaded, searchKey, invocation)) return null;
+  // A project arrival just settled its original visible set during
+  // materialization. Revalidate the target without adopting new waiters.
+  if (!options.projectArrival && loaded && !await settleSearchTargetDetails(loaded, searchKey, options)) return null;
   let node = liveSearchTargetNode(target);
-  if (node || !target || !searchOperationIsCurrent(searchKey, invocation)) return node;
+  if (node || !target || !searchTargetIsCurrent(searchKey, options)) return node;
 
   await ensureEventLoaded(target.ownerId, { allowSearchTargetPreload: false });
-  if (!searchOperationIsCurrent(searchKey, invocation)) return null;
+  if (!searchTargetIsCurrent(searchKey, options)) return null;
   node = liveSearchTargetNode(target);
 
   const event = canonicalTimelineEvent(target.ownerId);
@@ -3261,14 +3301,14 @@ async function resolveSearchTargetNode(target, searchKey, invocation) {
     const override = persistedDisplayOverride(event.id);
     const needsTransientExpansion = !override && displayState(event) !== 'expanded';
     await loadEventDetail(event);
-    if (!searchOperationIsCurrent(searchKey, invocation)) return null;
+    if (!searchTargetIsCurrent(searchKey, options)) return null;
     if (needsTransientExpansion) addSearchTransientExpansion(event.id);
     renderTimeline();
   }
   if (!liveSearchTargetNode(target) && trajectoryPresentationActive()) {
     showInspector(event, { replace: true, passive: true, origin: DETAIL_VIEW_ORIGIN_SEARCH });
     await loadEventDetail(event);
-    if (!searchOperationIsCurrent(searchKey, invocation)) return null;
+    if (!searchTargetIsCurrent(searchKey, options)) return null;
   }
   return liveSearchTargetNode(target);
 }
@@ -3276,9 +3316,9 @@ async function resolveSearchTargetNode(target, searchKey, invocation) {
 async function activateSearchTarget(target, options = {}) {
   if (!target) return false;
   const searchKey = state.searchTargetRegistry.key;
-  if (!searchOperationIsCurrent(searchKey, options.invocation)) return false;
-  const node = await resolveSearchTargetNode(target, searchKey, options.invocation);
-  if (!searchOperationIsCurrent(searchKey, options.invocation)) return false;
+  if (!searchTargetIsCurrent(searchKey, options)) return false;
+  const node = await resolveSearchTargetNode(target, searchKey, options);
+  if (!searchTargetIsCurrent(searchKey, options)) return false;
   if (!node) {
     setActiveSearchTarget(activeSearchTarget());
     return false;
@@ -7658,6 +7698,7 @@ async function drillDownProjectResult(sessionId) {
 // A card retry needs the same Timeline prefix and selection as the first read.
 async function loadProjectResultMatch(returnContext, readingNavigationId, session) {
   const { sessionId, eventId, timelineIndex } = returnContext;
+  const scrollIntent = state.timelineScrollIntentId;
   const selectionIntent = state.eventSelectionIntentId;
   clearSessionReadError();
   renderSessionHistoryNotice(session);
@@ -7688,21 +7729,40 @@ async function loadProjectResultMatch(returnContext, readingNavigationId, sessio
   const event = canonicalTimelineEvent(eventId);
   if (!event) return false;
   returnContext.pending = false;
+  // Mobile hides the Timeline while choosing a result. Reveal it before
+  // measuring or scrolling so the view switch cannot undo the arrival.
+  if (scrollIntent === state.timelineScrollIntentId) setMobileView('events');
   state.selectedEventId = event.id;
   updateSelectedTimelineEvent();
+  // The selected event owns the static link even if the reader stops the jump.
+  syncStaticEventLink(event);
+  const projectArrival = () => canSelect() && scrollIntent === state.timelineScrollIntentId;
   if (state.searchQuery) {
     const searchKey = searchTargetPreloadKey();
-    const target = await materializeSearchEvent(event, 1, { searchKey });
+    const target = await materializeSearchEvent(event, 1, { searchKey, projectArrival });
     if (!searchOperationIsCurrent(searchKey) || !canSelect()) return false;
-    if (target) await activateSearchTarget(target, { scroll: true, syncDetail: false });
-  } else {
-    scrollToTimelineEvent(event.id);
+    if (target && await activateSearchTarget(target, { scroll: true, syncDetail: false, projectArrival })
+        && projectArrival()) {
+      returnContext.landing = { targetId: target.id, scrollIntent, selectionIntent, readingNavigationId };
+    }
   }
-  if (!canSelect()) return false;
-  renderTimeline();
+  if (!projectArrival()) return false;
+  // The prefix and any transient expansion are already mounted. Replacing
+  // those cards here detaches the just-activated match and its controls.
+  if (trajectoryPresentationActive() || state.searchSurfaceContexts.timeline !== timelineSearchSurfaceContextKey()) {
+    renderTimeline();
+  }
   updateSelectedTimelineEvent();
-  if (state.selectedEventId === event.id) syncStaticEventLink(event);
-  setMobileView('events');
+  // A compact Trajectory label can omit the matching output. Reveal the
+  // selected row when no inline target was available for the first jump.
+  if (!returnContext.landing) {
+    if (trajectoryPresentationActive()) {
+      beginProgrammaticSearchScroll();
+      trajectoryPresentationApi.revealTrajectoryEvent(el.timeline, event.id, { scroll: true, behavior: 'instant' });
+    } else {
+      scrollToTimelineEvent(event.id, { behavior: 'instant' });
+    }
+  }
   renderResultSummary();
   return true;
 }
@@ -8268,7 +8328,7 @@ function captureCollaborationAction(button) {
   };
 }
 
-function restoreCollaborationActionFocus(action) {
+function restoreCollaborationActionFocus(action, original) {
   if (action.selector) {
     const owner = action.header ? el.sessionHeader : action.detail
       ? (state.detailView?.eventId === action.eventId ? el.detail : null)
@@ -8284,9 +8344,40 @@ function restoreCollaborationActionFocus(action) {
   const matches = block?.querySelectorAll(`[data-collaboration-action="${CSS.escape(action.actionId)}"][data-open-collaboration-session="${CSS.escape(action.sessionId)}"]`);
   // Do not substitute another link to the same child if the original action disappeared.
   if (matches?.length === 1) {
-    matches[0].focus({ preventScroll: true });
-    return matches[0];
+    const target = matches[0];
+    if (original && ['navigationSource', 'navigationProject', 'navigationRevision']
+      .some(key => original.dataset[key] !== target.dataset[key])) return;
+    target.focus({ preventScroll: true });
+    return target;
   }
+}
+
+// The find response can replace both surfaces. Capture at commit time, so a
+// Tab, click or navigation during the request always takes precedence.
+function captureCollaborationRefreshFocus() {
+  const button = document.activeElement;
+  if (!button?.dataset.openCollaborationSession
+      || !(el.timeline.contains(button) || el.detail.contains(button))) return;
+  const action = captureCollaborationAction(button);
+  const current = captureFocusRestoreGuard();
+  const { selectedEventId, timelineRequestId } = state;
+  const detailType = state.detailView.type;
+  return () => {
+    if (button.isConnected || document.activeElement !== document.body || !current()
+        || state.timelineRequestId !== timelineRequestId) return;
+    // Either the highlight pass or Inspector convergence can close a transient
+    // selection. An explicit selection invalidates the intent guard above.
+    const closed = selectedEventId && !state.selectedEventId && state.detailView.type === 'profileRules';
+    if (!closed && (state.selectedEventId !== selectedEventId
+        || (action.detail && state.detailView.type !== detailType))) return;
+    restoreCollaborationActionFocus(action, button);
+    if (document.activeElement !== document.body) return;
+    const fallback = action.detail
+      ? el.detail.querySelector('[data-detail-action="close"]')
+      : el.timeline.querySelector(`.event[data-event-id="${CSS.escape(action.eventId)}"] .eventToggle`);
+    fallback?.focus({ preventScroll: true });
+    if (document.activeElement === document.body) el.searchInput.focus({ preventScroll: true });
+  };
 }
 
 function pushReadingPosition(position) {
@@ -8964,6 +9055,7 @@ async function changeMainPresentation(presentationId) {
     setNavigationEventReveal({ sessionId: state.selectedSessionId, layerId: 'main', eventId: evidenceSelection });
   }
   clearContextReveal({ render: false });
+  state.timelineScrollIntentId += 1;
   state.mainPresentationId = presentationId;
   syncMainPresentationUi();
   renderTimeline();
@@ -9516,6 +9608,7 @@ async function refreshTimelineFindState(options = {}) {
       events.push(...data.events);
       if (!data.events.length || events.length >= total) break;
     }
+    const restoreAction = captureCollaborationRefreshFocus();
     commitTimelineEventReplacement(requestContext, events);
     state.timelineTotal = total;
     state.timelineSearchMatchCount = searchMatchCount;
@@ -9526,6 +9619,7 @@ async function refreshTimelineFindState(options = {}) {
     if (state.detailView.type === 'profileRules') renderProfileRulesPane();
     renderTimeline();
     if (!convergeSelectedEventDetailView({ refreshedHitState: true })) refreshSearchSensitiveDetailView();
+    restoreAction?.();
     resumeDeferredReads();
     renderResultSummary();
     paginationIntents.commitReplacement(replacementEpoch);
@@ -10299,6 +10393,36 @@ function captureMobileTimelineFocusAnchor() {
   return { node, article, top: rect.top };
 }
 
+function currentProjectHit() {
+  const context = state.projectReturnContext;
+  const landing = context?.landing;
+  if (!landing || landing.scrollIntent !== state.timelineScrollIntentId
+      || landing.selectionIntent !== state.eventSelectionIntentId
+      || landing.readingNavigationId !== state.readingNavigationId
+      || context.sessionId !== state.selectedSessionId || context.eventId !== state.selectedEventId
+      || landing.targetId !== state.searchTargetRegistry.activeTargetId) return null;
+  return liveSearchTargetBinding(activeSearchTarget(), 'timeline');
+}
+
+function visibleProjectHitBeforePatch(article) {
+  if (!article?.isConnected) return null;
+  const hit = currentProjectHit();
+  if (!hit || !(article.compareDocumentPosition(hit) & Node.DOCUMENT_POSITION_FOLLOWING)
+      || article.contains(hit)) return null;
+  const rect = hit.getBoundingClientRect();
+  const bounds = visibleTimelineBounds();
+  return rect.height > 0 && rect.top >= bounds.top && rect.bottom <= bounds.bottom ? hit : null;
+}
+
+function keepProjectHitVisible(hit) {
+  const rect = hit.getBoundingClientRect();
+  const bounds = visibleTimelineBounds();
+  if (rect.top < bounds.top || rect.bottom > bounds.bottom) {
+    hit.scrollIntoView({ block: 'center', behavior: 'instant' });
+    recordProjectScrollPosition();
+  }
+}
+
 function captureOrdinaryOwnerIdentity(owner) {
   const article = owner.articleNode;
   const timelineScroller = el.timeline.closest('.timelinePane');
@@ -10332,7 +10456,17 @@ function captureOrdinaryOwnerIdentity(owner) {
     windowScrollX: window.scrollX,
     windowScrollY: window.scrollY,
     mobileFocusAnchor: captureMobileTimelineFocusAnchor(),
+    projectHit: visibleProjectHitBeforePatch(article),
   };
+}
+
+function timelineScrollRestored(scroller, savedTop, top = scroller.scrollTop) {
+  if (top === savedTop) return true;
+  // A shorter body can make the old position unreachable. Accept only the
+  // new bottom after restoring it. Avoid layout reads on the normal path.
+  if (!scroller) return false;
+  const maximum = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  return savedTop > maximum && top === maximum;
 }
 
 function restoreAndValidateOrdinaryOwnerIdentity(identity, owner) {
@@ -10381,10 +10515,14 @@ function restoreAndValidateOrdinaryOwnerIdentity(identity, owner) {
     && article.classList.contains('selected') === identity.selected
     && el.timeline.closest('.timelinePane') === identity.timelineScroller
     && identity.timelineScroller.isConnected
-    && identity.timelineScroller.scrollTop === identity.timelineScrollTop
+    && timelineScrollRestored(identity.timelineScroller, identity.timelineScrollTop)
     && window.scrollX === identity.windowScrollX
-    && window.scrollY === expectedWindowScrollY;
+    && timelineScrollRestored(document.scrollingElement, expectedWindowScrollY, window.scrollY);
   if (!exact) throw new Error('Ordinary detail patch changed owner identity or scroll state');
+  // A previously offscreen patch can grow above the arrival. Keep an
+  // already visible match readable without following it after user input.
+  const hit = identity.projectHit;
+  if (!keepMobileFocusOffset && hit && hit === currentProjectHit()) keepProjectHitVisible(hit);
   return facts;
 }
 
@@ -10578,6 +10716,10 @@ function selectedInspectorNeedsDetailFallback(transaction) {
 }
 
 function presentDetailWithFullRenderFallback(transaction) {
+  // A late Code Mode body above the hit needs a full render. Keep its
+  // position only if the same landing has a live binding after the redraw.
+  const landing = state.projectReturnContext?.landing;
+  const preserveHit = landing && visibleProjectHitBeforePatch(timelineCardLifecycle.lookup(transaction.event.id)?.articleNode);
   // A detail settlement replaces Trajectory's DOM, but must not interrupt keyboard reading.
   // Capture focus at settlement time, not request time: the user may have moved elsewhere.
   const restoreOverviewFocus = trajectoryPresentationActive()
@@ -10586,6 +10728,7 @@ function presentDetailWithFullRenderFallback(transaction) {
   const focusedControlSelector = transaction.event.kind === 'code_mode_operation'
     && ['.eventToggle', '.attemptSummary', '.eventCollapseBtn'].find(selector => document.activeElement?.matches(selector));
   const focusedEventId = focusedControlSelector && document.activeElement.closest('.event')?.dataset.eventId;
+  const mobileFocus = preserveHit && focusedEventId && captureMobileTimelineFocusAnchor();
   if (selectedInspectorNeedsDetailFallback(transaction)) {
     const current = currentTimelineEvent(transaction.event.id)
       || detachedContextEvent(transaction.event.id);
@@ -10600,7 +10743,16 @@ function presentDetailWithFullRenderFallback(transaction) {
   if (restoreOverviewFocus && trajectoryPresentationActive() && document.activeElement === document.body) {
     el.timeline.querySelector('.trajectoryOverviewViewport')?.focus({ preventScroll: true });
   } else if (focusedEventId && document.activeElement === document.body) {
-    el.timeline.querySelector(`.event[data-event-id="${CSS.escape(focusedEventId)}"] ${focusedControlSelector}`)?.focus({ preventScroll: true });
+    const control = el.timeline.querySelector(`.event[data-event-id="${CSS.escape(focusedEventId)}"] ${focusedControlSelector}`);
+    control?.focus({ preventScroll: true });
+    if (mobileFocus && control === document.activeElement) {
+      window.scrollBy({ top: control.getBoundingClientRect().top - mobileFocus.top, behavior: 'instant' });
+      return;
+    }
+  }
+  if (preserveHit && landing === state.projectReturnContext?.landing) {
+    const hit = currentProjectHit();
+    if (hit) keepProjectHitVisible(hit);
   }
 }
 
@@ -10810,7 +10962,8 @@ function visibleTimelineBounds(scroller = el.timeline.closest('.timelinePane')) 
 
 function loadVisibleExpandedDetails() {
   state.detailViewportTimer = 0;
-  if (!searchDiscoveryContextReady()) return;
+  const pending = new Map();
+  if (!searchDiscoveryContextReady()) return pending;
   const articles = [...el.timeline.querySelectorAll('.event[data-event-id]')];
   const candidates = [];
   const candidateNodes = new Set();
@@ -10833,7 +10986,8 @@ function loadVisibleExpandedDetails() {
     const rect = article.getBoundingClientRect();
     articleGeometryReadCount += 1;
     if (!rectIntersectsScrollport(rect, bounds, Boolean(scroller))) continue;
-    ensureEventDetail(item, { foldedCodeMode: state.sourceKind === 'codex' && !article.classList.contains('expanded') });
+    const request = ensureEventDetail(item, { foldedCodeMode: state.sourceKind === 'codex' && !article.classList.contains('expanded') });
+    if (request) pending.set(request, item.id);
     ensuredDetailCount += 1;
   }
   recordVisibleDetailScanObservation({
@@ -10843,6 +10997,7 @@ function loadVisibleExpandedDetails() {
     scrollportGeometryReadCount: scroller ? 1 : 0,
     ensuredDetailCount,
   });
+  return pending;
 }
 
 function queueVisibleDetailLoad() {
@@ -10942,6 +11097,63 @@ const TIMELINE_SCROLL_KEYS = new Set([
 ]);
 const TIMELINE_PAGINATION_KEYS = new Set(['ArrowDown', 'End', 'PageDown', ' ']);
 
+// A reader can hold the pane padding across the jump or a later correction.
+// Record the instant scroll synchronously, before its scroll event arrives.
+function recordProjectScrollPosition() {
+  const press = state.projectScrollbarPress;
+  if (press) press.top = press.scroller.scrollTop;
+}
+
+// Native scrollbars can consume the entire drag after pointerdown. Overlay
+// scrollbars share the pane's padding, so confirm the gesture with a vertical
+// scroll. An ordinary click on that same padding leaves the jump active.
+function watchProjectScrollbar(event, scroller) {
+  if (!scroller || event.target !== scroller || event.button !== 0
+      || scroller.scrollHeight <= scroller.clientHeight) return;
+  const context = state.projectReturnContext;
+  const intent = state.timelineScrollIntentId;
+  const press = { scroller, top: scroller.scrollTop };
+  state.projectScrollbarPress = press;
+  const gesture = new AbortController();
+  const stop = () => {
+    gesture.abort();
+    if (state.projectScrollbarPress === press) state.projectScrollbarPress = null;
+  };
+  const options = { signal: gesture.signal, passive: true };
+  const capture = { ...options, capture: true };
+  for (const type of ['click', 'pointercancel', 'pointerdown']) document.addEventListener(type, stop, capture);
+  window.addEventListener('blur', stop, options);
+  // A track click can start scrolling just after pointerup.
+  document.addEventListener('pointerup', () => setTimeout(stop, TIMELINE_USER_INTENT_EXPIRY_MS), { ...capture, once: true });
+  const surface = scroller === document.scrollingElement ? document : scroller;
+  surface.addEventListener('scroll', () => {
+    if (scroller.scrollTop === press.top) return;
+    stop();
+    if (state.projectReturnContext === context && state.timelineScrollIntentId === intent) {
+      state.timelineScrollIntentId += 1;
+    }
+  }, options);
+}
+
+// Mobile scrolls the document and PageDown can scroll a pane even when
+// focus is on a card button. Neither case authorizes automatic pagination.
+function interruptProjectArrival(event) {
+  if (!state.projectReturnContext || state.searchScope !== 'session' || event.altKey || event.metaKey) return;
+  // Ctrl+Home and Ctrl+End scroll the Timeline without authorizing pagination.
+  if (event.ctrlKey && !(event.type === 'keydown' && (event.key === 'Home' || event.key === 'End'))) return;
+  if (event.type === 'wheel' && !event.deltaY) return;
+  if (event.type === 'keydown') {
+    if (!TIMELINE_SCROLL_KEYS.has(event.key) || event.target.closest?.('input, select, textarea')) return;
+    if (event.key === ' ' && event.target.closest?.('button, [role="button"]')) return;
+  }
+  const mobileEvents = state.mobileView === 'events' && window.matchMedia('(max-width: 760px)').matches;
+  if (event.type === 'pointerdown') {
+    watchProjectScrollbar(event, mobileEvents ? document.scrollingElement : timelinePane);
+    return;
+  }
+  if (mobileEvents || timelinePane?.contains(event.target)) state.timelineScrollIntentId += 1;
+}
+
 function onTimelineUserScrollIntent(event) {
   if (event.type === 'keydown' && !TIMELINE_SCROLL_KEYS.has(event.key)) return;
   const scroller = event.currentTarget;
@@ -10964,6 +11176,7 @@ function onTimelineUserScrollIntent(event) {
     return;
   }
   if (event.type === 'pointermove' && !event.buttons) return;
+  if (event.type === 'pointermove') interruptProjectArrival(event);
   clearTimelineUserPaginationIntent();
   const scrollTop = Number(scroller?.scrollTop) || 0;
   const observedScrollDelta = scrollTop - state.timelineLastScrollTop;
@@ -11564,16 +11777,16 @@ function backDetailView() {
   else clearStaticEventLink();
 }
 
-function renderCurrentDetailView() {
+function renderCurrentDetailView(mobileView) {
   if (state.detailView.type === 'inspector') {
     const item = eventForDetailView();
-    if (item) showInspector(item, { replace: true, passive: true });
+    if (item) showInspector(item, { replace: true, passive: true, mobileView });
     else closeDetailView();
     return;
   }
   if (state.detailView.type === 'rawRefs') {
     const item = eventForDetailView();
-    if (item) showRaw(item, { replace: true, passive: true }).catch(showError);
+    if (item) showRaw(item, { replace: true, passive: true, mobileView }).catch(showError);
     else closeDetailView();
     return;
   }
@@ -11582,7 +11795,7 @@ function renderCurrentDetailView() {
 
 function refreshSearchSensitiveDetailView() {
   if (isSelectedEventDetailView()) {
-    renderCurrentDetailView();
+    renderCurrentDetailView(state.mobileView);
   }
 }
 
@@ -11932,7 +12145,11 @@ function renderProfileRulesPane(options = {}) {
 function rerenderCurrentInspectorNavigation() {
   if (state.detailView.type !== 'inspector') return;
   const item = selectedEventInCurrentTimeline();
-  if (item) showInspector(item, { replace: true, mobileView: state.mobileView, passive: true });
+  if (!item) return;
+  // Trajectory can settle its Inspector navigation after the find render.
+  const restoreAction = captureCollaborationRefreshFocus();
+  showInspector(item, { replace: true, mobileView: state.mobileView, passive: true });
+  restoreAction?.();
 }
 
 function renderInspectorPresentation(event, options = {}) {
@@ -12050,7 +12267,7 @@ async function showRaw(event, options = {}) {
     ? replaceDetailView(eventDetailView('rawRefs', event.id, options))
     : pushDetailView(eventDetailView('rawRefs', event.id, options));
   if (clearedTemporaryReveal) renderTimeline();
-  setMobileView('detail');
+  setMobileView(options.mobileView || 'detail');
   updateSelectedTimelineEvent();
   if (!options.passive && options.updateEventLink !== false && state.detailView.origin === DETAIL_VIEW_ORIGIN_USER) syncStaticEventLink(event);
   const selectionContext = detailSelectionContextKey();
@@ -12424,7 +12641,7 @@ el.sessionHeader?.addEventListener('click', (event) => {
 });
 
 for (const button of el.mobileViewButtons) {
-  button.addEventListener('click', () => setMobileView(button.dataset.mobileView));
+  button.addEventListener('click', () => selectMobileView(button.dataset.mobileView));
 }
 
 el.timeline.addEventListener('click', (event) => {
@@ -12471,6 +12688,11 @@ el.timeline.addEventListener('click', (event) => {
   if (!item) return;
   const actionTarget = event.target.closest('[data-action]');
   const action = actionTarget?.dataset.action || 'inspect';
+  // Explicit card actions take over positioning before the card redraws or
+  // starts a new read. Automatic Detail loads can still keep a hit in view.
+  if (state.projectReturnContext && (action === 'toggle' || action === 'retry-detail')) {
+    state.timelineScrollIntentId += 1;
+  }
   if (action === 'reindex-project') {
     reindexFromWarning(actionTarget);
   } else if (action === 'navigate-linked-event') {
@@ -12742,7 +12964,7 @@ el.profileRulesBtn?.addEventListener('click', () => {
       return;
     }
     if (window.matchMedia('(max-width: 760px)').matches) {
-      setMobileView('detail');
+      selectMobileView('detail');
     }
     el.detail?.querySelector('[data-profile-kind], [data-profile-condition], [data-profile-fallback], [data-profile-picker]')?.focus();
     return;
@@ -12916,6 +13138,9 @@ el.searchField?.addEventListener('click', (event) => {
   }
 });
 const timelinePane = el.timeline.closest('.timelinePane');
+for (const input of ['wheel', 'touchmove', 'keydown', 'pointerdown']) {
+  document.addEventListener(input, interruptProjectArrival, { capture: true, passive: true });
+}
 timelinePane?.addEventListener('scroll', onTimelinePaneScroll, { passive: true });
 timelinePane?.addEventListener('wheel', onTimelineUserScrollIntent, { passive: true });
 timelinePane?.addEventListener('touchmove', onTimelineUserScrollIntent, { passive: true });
