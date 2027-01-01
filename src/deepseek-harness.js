@@ -3,6 +3,7 @@
 const { deepSeekShellResult } = require('./deepseek-shell-result');
 
 const { createSourceDiagnostics } = require('./source-diagnostics');
+const { accessFailureReason, createAccessFailureReporter } = require('./source-access');
 
 const path = require('node:path');
 const fsp = require('node:fs/promises');
@@ -64,8 +65,8 @@ const DSH_FORK_SEGMENTS = Object.freeze([
 ]);
 
 
-// Union of accepted v0 and v4 event vocabularies through DSH 0.3.0-rc.5
-// (42235f1263, packages/core/session/src/known-event-types.ts).
+// Union of accepted v0 and v4 event vocabularies through DSH 0.4.0-rc.2
+// (29eacede0b, packages/core/session/src/known-event-types.ts).
 // Known but unmodeled events stay in Protocol. Preserve unknown records with
 // a warning so new and third-party events remain visible.
 const KNOWN_DS_EVENT_TYPES = new Set([
@@ -89,6 +90,7 @@ const KNOWN_DS_EVENT_TYPES = new Set([
   'feedback/message-put',
   'deliverables/presented',
   'developer/message',
+  'environment/change',
   'system/message',
   'image/offload',
   'model/selection',
@@ -622,6 +624,48 @@ function protocolSearchText(type, data) {
   }
 }
 
+// Both pinned format 4 writers keep the display name on the individual
+// reference. Never resolve an attachment or descend into opaque media.
+function attachmentDisplayName(block) {
+  if (block?.type !== 'image' && block?.type !== 'file') return '';
+  const ref = block.attachment;
+  if (!isPlainRecord(ref) || ref.type !== undefined || typeof ref.attachmentId !== 'string'
+      || !/^sha256:[a-f0-9]{64}$/.test(ref.attachmentId) || !nonNegativeSafeInteger(ref.bytes)) return '';
+  const { name } = ref;
+  // An image label may start with 'data:'. A data URL also needs a comma before the payload.
+  if (typeof name !== 'string' || name.length > 255 || !name.trim() || name === '.' || name === '..'
+      || /[/\\\x00-\x1f\x7f]/.test(name) || /^\s*data:[^,]*,/i.test(name)) return '';
+  if (block.type === 'file') return Buffer.byteLength(name) <= 255 ? name : '';
+  return ref.bytes > 0 && positiveSafeInteger(ref.width) && positiveSafeInteger(ref.height)
+    && ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(ref.mediaType) ? name : '';
+}
+
+function contentAttachmentNames(message, role) {
+  if (!isPlainRecord(message) || message.type !== undefined || message.role !== role) return '';
+  const names = [];
+  for (const block of textContentBlocks(message.content)) {
+    const name = attachmentDisplayName(block);
+    if (name) names.push(name);
+  }
+  return names.join('\n');
+}
+
+// Only inspect native content slots. Tool arguments, nested metadata and
+// plugin payloads keep their existing search projections.
+function rawAttachmentNames(type, data) {
+  if (data.type !== undefined) return '';
+  switch (type) {
+    case 'user/message': return contentAttachmentNames(data, 'user');
+    case 'tool/result': return contentAttachmentNames(data.message, 'tool');
+    case 'tool/ptc-dispatch': return contentAttachmentNames(data);
+    case 'agent/inbox/spliced':
+      return Array.isArray(data.inserted)
+        ? data.inserted.map(message => contentAttachmentNames(message, 'user')).filter(Boolean).join('\n')
+        : '';
+    default: return '';
+  }
+}
+
 function packedRowSummary(record) {
   const count = Array.isArray(record?.data?.texts)
     ? record.data.texts.length
@@ -648,7 +692,7 @@ function makeSourceLocator(sourceFile, recordOrdinal, seq = null, seqEnd = null)
   };
 }
 
-function makeRawEvent(record, recordOrdinal, sourceFile, sessionId) {
+function makeRawEvent(record, recordOrdinal, sourceFile, sessionId, version) {
   const recordType = typeof record?.type === 'string' ? record.type : '';
   const packed = recordType === 'text-chunks'
     || recordType === 'reasoning-chunks'
@@ -689,6 +733,10 @@ function makeRawEvent(record, recordOrdinal, sourceFile, sessionId) {
   } else {
     preview = protocolPreview(recordType, data, record.ignorable);
     searchText = protocolSearchText(recordType, data);
+    if (version === 4) {
+      const names = rawAttachmentNames(recordType, data);
+      if (names) searchText += '\n' + names;
+    }
   }
   const payloadType = recordType;
   const role = recordType === 'user/message' && isDeepSeekHumanUserMessageSource(data.source)
@@ -3215,7 +3263,7 @@ async function reconstructSessionArtifact(
   );
   session._compression = compression;
   session._torn = prefix.torn === true;
-  const rawHeader = makeRawEvent({ ...header, type: 'session' }, 0, relFile, session.id);
+  const rawHeader = makeRawEvent({ ...header, type: 'session' }, 0, relFile, session.id, header.version);
   rawHeader.sourceLocator.sessionId = session.id;
   session.rawEvents.push(rawHeader);
   let expectedSeq = 0;
@@ -3284,7 +3332,7 @@ async function reconstructSessionArtifact(
     // facts directly from the physical row and never calls the lossless
     // per-member decoder.
     const packed = header.version === 0 ? storage.decodePackedStorageRecordFacts(record) : null;
-    const raw = makeRawEvent(record, index, relFile, session.id);
+    const raw = makeRawEvent(record, index, relFile, session.id, header.version);
     raw.sourceLocator.sessionId = session.id;
     session.rawEvents.push(raw);
     if (packed) {
@@ -3753,7 +3801,9 @@ async function reconstructSessionArtifact(
       session.logicalEvents.push(logical);
       pruneRows.push({ event, raw, logical });
     } else {
-      const knownUnmodeled = KNOWN_DS_EVENT_TYPES.has(event.type);
+      const knownUnmodeled = KNOWN_DS_EVENT_TYPES.has(event.type)
+        && (event.type !== 'environment/change'
+          || (header.version === 4 && typeof data.id === 'string' && data.id.trim().length > 0));
       const subtype = knownUnmodeled ? event.type : 'unknown_event';
       session.logicalEvents.push(makeProtocolEvent(session.id, event, raw, subtype, {
         label: knownUnmodeled ? i18n.eventKindLabel(event.type) : `Unknown event type: ${event.type}`,
@@ -3827,7 +3877,14 @@ async function discoverConfiguredProjects() {
   return [];
 }
 
-function reportArtifactFailure(error, filePath, onDiagnostic, signal) {
+// Generations share a folder, which often carries the Session ID. Keep the
+// physical file path too, so a moved artifact can be recognized by identity.
+function sessionAccessReporter(root, onAccessFailure) {
+  return createAccessFailureReporter(onAccessFailure, { root,
+    claimedId: (target, directory) => path.basename(directory ? target : path.dirname(target)) });
+}
+
+function reportArtifactFailure(error, filePath, onDiagnostic, signal, onAccessFailure) {
   throwIfAborted(signal);
   if (error?.name === 'AbortError' || error?.sharedDatabase) throw error;
   const expected = new Set(['DEEPSEEK_STORAGE_INVALID', 'DEEPSEEK_FORMAT_VERSION_UNSUPPORTED',
@@ -3836,6 +3893,7 @@ function reportArtifactFailure(error, filePath, onDiagnostic, signal) {
     'DEEPSEEK_SOURCE_UNREADABLE', 'DEEPSEEK_PERMISSION_DENIED',
     'ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'EACCES', 'EPERM', 'EIO', 'EBUSY']);
   if (!expected.has(error?.code)) throw error;
+  onAccessFailure?.(error, filePath, { siblings: true });
   onDiagnostic?.({ code: error.code.startsWith('DEEPSEEK_') ? error.code : 'SOURCE_ARTIFACT_UNREADABLE',
     path: filePath, message: error.message });
 }
@@ -3844,7 +3902,8 @@ async function discoverDeepSeekProjects({ sourceHome, signal, onDiagnostic, ...o
   const context = createProjectPathContext({ ...options, sourceKind: SOURCE_KIND, sourceHome });
   const sessionsRoot = path.resolve(sourceHome);
   return sqlite.withCatalog(sessionsRoot, signal, onDiagnostic, async catalog => {
-    const { records } = await collectSessionHeaders(sessionsRoot, signal, onDiagnostic, catalog);
+    const { records } = await collectSessionHeaders(sessionsRoot, signal, onDiagnostic, catalog, undefined,
+      sessionAccessReporter(sessionsRoot, options.onAccessFailure));
     return projectsFromHeaders(records, context, signal, onDiagnostic);
   });
 }
@@ -3890,18 +3949,19 @@ async function projectsFromHeaders(records, context, signal, onDiagnostic) {
   ));
 }
 
-async function collectArtifactFiles(root, signal, onDiagnostic) {
+async function collectArtifactFiles(root, signal, onDiagnostic, onAccessFailure) {
   const out = [];
   let fileCount = 0;
   let excludedFileCount = 0;
-  async function walk(dir) {
+  async function walk(dir, depth) {
     throwIfAborted(signal);
     let entries;
     try {
       entries = await fsp.readdir(dir, { withFileTypes: true });
     } catch (error) {
       throwIfAborted(signal);
-      if (!['ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'EACCES', 'EPERM', 'EIO'].includes(error?.code)) throw error;
+      if (!accessFailureReason(error)) throw error;
+      onAccessFailure?.(error, dir, { directory: true });
       const code = dir === root
         ? (error.code === 'ENOENT' ? 'SOURCE_ROOT_NOT_FOUND'
           : error.code === 'ENOTDIR' ? 'SOURCE_ROOT_NOT_DIRECTORY' : 'SOURCE_ROOT_UNREADABLE')
@@ -3923,10 +3983,15 @@ async function collectArtifactFiles(root, signal, onDiagnostic) {
         message: `DeepSeek session directory contains both encodings for format ${highestVersion}; keep only one encoding of the selected generation.` });
     } else if (selected.length) out.push(path.join(dir, selected[0].entry.name));
     for (const entry of entries) {
-      if (entry.isDirectory() && !(dir === root && entry.name === '.segments')) await walk(path.join(dir, entry.name));
+      if (!entry.isDirectory()) continue;
+      if (depth === 0 && (entry.name === '.segments' || entry.name.startsWith('.dsh-mkdir-'))) continue;
+      // DSH 0.4.0-rc.2 removes a Session from lookup by renaming it inside
+      // its project. Only the writer cleans up the residual directory.
+      if (depth === 1 && entry.name.includes('~deleting-')) continue;
+      await walk(path.join(dir, entry.name), depth + 1);
     }
   }
-  await walk(root);
+  await walk(root, 0);
   throwIfAborted(signal);
   return { files: out, fileCount, excludedFileCount };
 }
@@ -4075,8 +4140,13 @@ function buildMaterializationState(session, dependencySet, descriptorPayload) {
 // Discovery and indexing share exactly the same routing and header selection.
 // One SQLite Session is one candidate. Never charge every Session for the
 // entire database or inflate discovery by decoding event bodies.
-async function collectSessionHeaders(root, signal, onDiagnostic, catalog, previous) {
-  const { files, fileCount, excludedFileCount } = await collectArtifactFiles(root, signal, onDiagnostic);
+async function collectSessionHeaders(root, signal, onDiagnostic, catalog, previous, onAccessFailure) {
+  // SQLite supplies these Sessions, so a leftover JSONL copy decides nothing.
+  const reportAccess = onAccessFailure && ((error, target, scope) => {
+    const directory = scope.directory ? target : path.dirname(target);
+    if (!catalog.owns(path.basename(directory))) onAccessFailure(error, target, scope);
+  });
+  const { files, fileCount, excludedFileCount } = await collectArtifactFiles(root, signal, onDiagnostic, reportAccess);
   const records = [...catalog.sessions];
   for (const record of records) {
     if (!catalog.moved(record.header.id)) continue;
@@ -4117,7 +4187,7 @@ async function collectSessionHeaders(root, signal, onDiagnostic, catalog, previo
         identity: storage.fileIdentity(stat), sessionsRoot: root, routingDigest: catalog.routingDigest,
       });
     } catch (error) {
-      reportArtifactFailure(error, filePath, onDiagnostic, signal);
+      reportArtifactFailure(error, filePath, onDiagnostic, signal, reportAccess);
       skipped++;
     }
   }
@@ -4160,10 +4230,12 @@ async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, on
   const prior = options.previousIndex;
   const previous = prior?.sourceKind === SOURCE_KIND && prior.sessionsRoot === sessionsRoot
     && projectSelection(prior.repoRoot).key === selectedProject.key ? prior : null;
+  const onAccessFailure = sessionAccessReporter(sessionsRoot, options.onAccessFailure);
   const { index, issue, unverified, losses } = await sqlite.withCatalog(sessionsRoot, signal, diagnostics.add, async catalog => {
-    const headers = await collectSessionHeaders(sessionsRoot, signal, diagnostics.add, catalog, previous);
+    const headers = await collectSessionHeaders(sessionsRoot, signal, diagnostics.add, catalog, previous, onAccessFailure);
     const index = await indexSessionHeaders(headers, {
       resolvedRepo, sessionsRoot, startedAt, diagnostics, signal, onProgress, context, sqliteCatalog: catalog,
+      onAccessFailure,
     });
     try {
       const losses = previous && await collectSqliteLosses(previous, index, catalog, signal);
@@ -4195,7 +4267,7 @@ async function buildDeepSeekIndex({ sourceHome, repoRoot, signal, onProgress, on
   });
 }
 
-async function indexSessionHeaders({ records, fileCount, skipped }, { resolvedRepo, sessionsRoot, startedAt, diagnostics, signal, onProgress, context, sqliteCatalog }) {
+async function indexSessionHeaders({ records, fileCount, skipped }, { resolvedRepo, sessionsRoot, startedAt, diagnostics, signal, onProgress, context, sqliteCatalog, onAccessFailure }) {
   const candidates = [];
   let skippedFileCount = skipped;
   let unknownFileCount = 0;
@@ -4235,7 +4307,11 @@ async function indexSessionHeaders({ records, fileCount, skipped }, { resolvedRe
       skippedFileCount += 1;
       continue;
     }
-    onProgress?.({ phase: 'parsing', sessionId: candidate.header.id });
+    onProgress?.({
+      phase: 'parsing', sessionId: candidate.header.id, filesTotal: fileCount, filesScanned: fileCount,
+      candidateFileCount: candidates.length, skippedFileCount, unknownFileCount, indexedFileCount, indexedBytes,
+      sessionCount: sessions.length, elapsedMs: Date.now() - startedAt,
+    });
     let session;
     try {
       session = await parseSessionArtifact(
@@ -4249,7 +4325,8 @@ async function indexSessionHeaders({ records, fileCount, skipped }, { resolvedRe
       );
     } catch (error) {
       if (candidate.snapshot && error.databaseDamage) sqliteCatalog.issue ||= error;
-      reportArtifactFailure(error, candidate.filePath, diagnostics.add, signal);
+      // SQLite Sessions share one database; collectSqliteLosses accounts for them.
+      reportArtifactFailure(error, candidate.filePath, diagnostics.add, signal, candidate.snapshot ? undefined : onAccessFailure);
       skippedFileCount += 1;
       continue;
     }
@@ -4590,6 +4667,7 @@ const deepSeekAdapter = {
   label: 'DeepSeek Harness',
   homeOption: 'dshHome',
   homeLabel: 'DeepSeek sessions root',
+  countUnits: { input: 'session' },
   sessionLifecycle: 'indexed-materialized-v1',
   defaultHome: () => path.join(require('node:os').homedir(), '.dsh', 'sessions'),
   query: deepSeekQuery,

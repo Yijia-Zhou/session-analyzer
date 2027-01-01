@@ -2,7 +2,7 @@
 
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { createEmptyMaterializedPresentationIndexes, INDEXED_SESSION_COUNT_FIELDS } = require('./canonical-contract');
-const { sanitizeLogicalDetailValue, redactEmbeddedDataUrls, EMBEDDED_BASE64_MARKER } = require('./shared/logical-detail-sanitizer');
+const { detailPrefix, sanitizeLogicalDetailValue, redactEmbeddedDataUrls, EMBEDDED_BASE64_MARKER } = require('./shared/logical-detail-sanitizer');
 const { projectSearchJson } = require('./search-json');
 const { fsPathApi } = require('./shared/fs-path');
 
@@ -10,12 +10,20 @@ const SOURCE_KIND = 'antigravity';
 const string = (value) => (typeof value === 'string' ? value : '');
 const object = (value) => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const identityPart = (value) => string(value).replace(/[^a-zA-Z0-9_-]/g, (c) => `%${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
-const preview = (value) => redactEmbeddedDataUrls(string(value)).trim().slice(0, 240);
+const preview = (value) => detailPrefix(redactEmbeddedDataUrls(string(value)).trim(), 240);
 
 const MEDIA_TYPES = new Set(['image', 'input_image', 'output_image', 'audio', 'input_audio', 'base64']);
 const OMIT_KEYS = new Set(['signature', 'thinking_signature', 'thinkingSignature', 'encrypted_content']);
 const READ_TOOLS = new Set(['read_file', 'view_file', 'view_file_outline', 'view_code_item', 'list_dir']);
-const PATCH_TOOLS = new Set(['edit_file', 'write_file', 'replace_file_content', 'multi_replace_file_content']);
+const EDIT_TOOLS = ['edit_file', 'replace_file_content', 'multi_replace_file_content'];
+const PATCH_TOOLS = new Set([...EDIT_TOOLS, 'write_file']);
+const COMPACT_ARRAY_ARGS = new Map([
+  ['Edits', EDIT_TOOLS],
+  ['ReplacementChunks', EDIT_TOOLS],
+  ['steps', ['update_steps']],
+  ['questions', ['ask_question']],
+  ['ConversationIds', ['manage_subagents']],
+]);
 const WEB_TOOLS = new Set(['search_web', 'read_url_content']);
 const COLLABORATION_TOOLS = new Set(['invoke_subagent', 'send_message', 'manage_subagents', 'define_subagent', 'swarm']);
 const TOKEN_FIELDS = ['input_tokens', 'cache_read_tokens', 'output_tokens'];
@@ -109,24 +117,28 @@ function tryParseStructuredJsonString(value) {
   return { decoded: false, value };
 }
 
-function decodeCompactArgs(args, transcriptVariant) {
+function decodeCompactArgs(args, transcriptVariant, toolName) {
   if (transcriptVariant !== 'compact') {
     return { args: object(args) ? args : (args ?? {}), decodedKeys: [] };
   }
   if (typeof args === 'string') {
     const attempt = tryParseStructuredJsonString(args);
     if (attempt.decoded && object(attempt.value)) {
-      return decodeCompactArgs(attempt.value, 'compact');
+      return decodeCompactArgs(attempt.value, 'compact', toolName);
     }
     return { args, decodedKeys: [] };
   }
   if (!object(args)) return { args: args ?? {}, decodedKeys: [] };
-  const decoded = {};
+  // JSON-shaped text can be literal file content, a command or a message.
+  // Spread preserves own keys such as __proto__ without invoking setters.
+  const decoded = { ...args };
   const decodedKeys = [];
-  for (const [key, value] of Object.entries(args)) {
-    const attempt = tryParseStructuredJsonString(value);
-    decoded[key] = attempt.decoded ? attempt.value : value;
-    if (attempt.decoded) decodedKeys.push(key);
+  for (const [key, tools] of COMPACT_ARRAY_ARGS) {
+    if ((toolName && !tools.includes(toolName)) || !Object.hasOwn(args, key)) continue;
+    const attempt = tryParseStructuredJsonString(args[key]);
+    if (!attempt.decoded || !Array.isArray(attempt.value)) continue;
+    decoded[key] = attempt.value;
+    decodedKeys.push(key);
   }
   return { args: decoded, decodedKeys };
 }
@@ -713,7 +725,8 @@ function makeAntigravitySession(document, sourceFile, sessionMetadata = {}, sele
               id: `${session.id}:event:${gRaw.line}:${genericSubtype}`,
               layer: 'protocol',
               kind: 'protocol',
-              label: genericSubtype === 'antigravity_tool_result' ? `Batch tool result (line ${gRaw.line})` : `Unpaired tool result (line ${gRaw.line})`,
+              resultLine: gRaw.line,
+              resultSubtype: genericSubtype,
               status: gOutcome.status,
             });
           }
@@ -735,7 +748,7 @@ function makeAntigravitySession(document, sourceFile, sessionMetadata = {}, sele
           }
           const toolName = string(call.name);
           const classification = classifyAntigravityTool(toolName);
-          const { args, decodedKeys } = decodeCompactArgs(call.args, transcriptVariant);
+          const { args, decodedKeys } = decodeCompactArgs(call.args, transcriptVariant, toolName);
           const touchedFiles = extractTouchedFiles(toolName, args);
           let pairing = 'no_result';
           let status = plannerFailed ? 'failed' : 'incomplete';
@@ -818,7 +831,7 @@ function makeAntigravitySession(document, sourceFile, sessionMetadata = {}, sele
           severity: 'error',
           preview: message,
           searchText: message,
-          antigravity: { text: safe(message), model, stepIndex, ...truncatedFact },
+          antigravity: { text: safe(message), ...(!responseError ? { generatedText: true } : {}), model, stepIndex, ...truncatedFact },
         }));
       }
 
@@ -829,7 +842,7 @@ function makeAntigravitySession(document, sourceFile, sessionMetadata = {}, sele
           'antigravity_empty_response',
           'antigravity_empty_response',
           'Empty recorded planner response',
-          { model, stepIndex, ...truncatedFact },
+          { generatedText: true, model, stepIndex, ...truncatedFact },
           { role: 'assistant', searchText: raw.searchText },
         ));
       }

@@ -233,7 +233,18 @@ for (const width of [1440, 390]) {
     await page.locator('#timeline article.selected.kind-command').waitFor({ state: 'attached' });
     if (width < 760) await page.locator('button[data-mobile-view="events"]').click();
     await commandCard.locator('.eventBody').getByText('ANTIGRAVITY_COMMAND_OUTPUT', { exact: false }).waitFor();
-    if (width < 760) await page.getByRole('button', { name: 'Detail', exact: true }).click();
+    await commandCard.getByText('Recorded tool result', { exact: true }).waitFor();
+    await page.locator('#localeSelect').selectOption('zh-CN', { force: true });
+    await commandCard.getByText('记录的工具结果', { exact: true }).waitFor();
+    assert.match(await commandCard.locator('.eventBody').innerText(), /ANTIGRAVITY_COMMAND_OUTPUT/);
+    // Changing locale reloads the sessions. Select the command in the newly loaded timeline.
+    await commandCard.locator('> .eventHeader > .eventKind').click();
+    await page.locator('#detail').getByText('记录的工具参数', { exact: true }).waitFor();
+    if (width < 760) await page.locator('button[data-mobile-view="events"]').click();
+    await page.locator('#localeSelect').selectOption('en', { force: true });
+    await commandCard.getByText('Recorded tool result', { exact: true }).waitFor();
+    await commandCard.locator('> .eventHeader > .eventKind').click();
+    await page.locator('#detail').getByText('Recorded tool arguments', { exact: true }).waitFor();
     await page.locator('#detail [data-detail-action="raw"]').click();
     await page.waitForFunction(() => document.querySelector('#detail .rawRefsView')?.textContent.includes('ANTIGRAVITY_COMMAND_OUTPUT'));
     const rawText = await page.locator('#detail .rawRefsView').innerText();

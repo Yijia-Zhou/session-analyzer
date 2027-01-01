@@ -12,7 +12,7 @@ const { hasIndexResources, retainIndexResources, withIndexResourceBuildScope,
   withIndexResources, disposeIndexResources } = require('./index-resources');
 const { createSourceDiagnostics } = require('./source-diagnostics');
 const { classifyRetrievalArtifact, mayContainRetrievalArtifact, mayContainCodexRetrievalCall } = require('./history-artifacts');
-const { createHistoryPresentation, historyDetailPurpose, historyDetailPart, HISTORY_DETAIL_TEXT_REVISION } = require('./history-presentation');
+const { createHistoryPresentation, historyDetailPurpose, historyDetailPart, historyDetailDisplay, HISTORY_DETAIL_TEXT_REVISION } = require('./history-presentation');
 const { fitReadText } = require('./history-read-budget');
 const { groupedSearch, validateGroups } = require('./history-search-groups');
 const { MAX_BODY_BYTES, historyError } = require('./history-server');
@@ -36,7 +36,7 @@ const comparePosition = (left, right) => left[0] - right[0] || left[1] - right[1
 function fail(code, message) { throw Object.assign(new Error(message), { code }); }
 // Raw and Detail can reopen an accepted source after successful materialization.
 function rethrowEvidenceError(error) {
-  if (['INDEXED_SOURCE_STALE', 'OPENCODE_INVALID_SNAPSHOT', 'ESTALE', 'ENOENT'].includes(error?.code)) {
+  if (['INDEXED_SOURCE_STALE', 'OPENCODE_INVALID_SNAPSHOT', 'ESTALE', 'ENOENT'].includes(error?.code) && !error.privateCopy) {
     fail('STALE_REFERENCE', 'Source changed or became unavailable; restart service and search again');
   }
   throw error;
@@ -772,6 +772,7 @@ async function createHistoryService(options = {}) {
       for (const part of parts) {
         let text;
         let representation;
+        let display;
         let window;
         if (part === 'projection') { text = event.searchText || ''; representation = 'search_projection'; }
         else if (part === 'raw') {
@@ -785,18 +786,19 @@ async function createHistoryService(options = {}) {
           }
           detail ||= await buildEventDetailForSession(index, hydrated, eventId(event), r.l).catch(rethrowEvidenceError);
           text = historyDetailPart(detail, purpose, input.textFormat);
+          display = historyDetailDisplay(detail, purpose, input.textFormat, rawRefs);
           if (text === undefined) { values.push({ part, available: false }); continue; }
           representation = input.textFormat === 'text' ? 'detail_text' : 'structured_detail_json';
         }
         const { text: excerpt, from, end, totalLength } = window ?? textWindow(text, hitWindow, r.h);
         const pageLength = hitWindow ? hitWindow.before + hitWindow.after + 1 : length;
         const render = (begin, stop) => ({ part, representation, available: true, offset: begin, endOffset: stop,
-          text: excerpt.slice(begin - from, stop - from), totalLength,
+          ...(display ? { display } : {}), text: excerpt.slice(begin - from, stop - from), totalLength,
           ...(hitWindow ? { hitOffset: r.h } : {}),
           nextOffset: stop < totalLength ? stop : null, truncated: begin > 0 || stop < totalLength,
           previous: begin > 0 ? readRequest(part, { endOffset: begin, length: Math.min(pageLength, begin) }) : null,
           next: stop < totalLength ? readRequest(part, { offset: stop, length: Math.min(pageLength, totalLength - stop) }) : null });
-        pieces.push({ index: values.length, part, from, end, backward: readEnd !== null,
+        pieces.push({ index: values.length, part, display, from, end, backward: readEnd !== null,
           ...(hitWindow ? { hit: r.h } : {}), render,
           request: () => hitWindow ? { ...requestBase, refs: [value], aroundHit: hitWindow }
             : readRequest(part, readEnd !== null ? { endOffset: end, length } : { offset: from, length }) });

@@ -17,6 +17,7 @@ const {
 const { materializeSessionForIndex } = require('../src/source-adapters');
 const { createServer } = require('../server');
 const { createTimelineProfileFixture } = require('../scripts/timeline-profile-fixture');
+const { json, waitForJob } = require('../test/helpers/snapshot-reader');
 const { measurePhase } = require('./browser-profile');
 
 const fixtureCodexHome = path.join(__dirname, '..', 'test', 'fixtures', 'codex-home');
@@ -220,9 +221,46 @@ async function startServer(t, index, options = {}) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
+async function liveFoldKey(baseUrl) {
+  const base = new URL(baseUrl).origin;
+  const data = await json(base, '/api/state');
+  // The startup rebuild may still be running when a fixture seeds its first page.
+  const state = data.job ? (await waitForJob(base, data.job.id)).state : data;
+  assert.equal(state.projectSelected, true);
+  assert.match(state.foldScope, /^[a-f0-9]{64}$/);
+  return `sessionAnalyzer.overrides.v2.live.${state.foldScope}`;
+}
+
+async function seedLiveFolds(page, baseUrl, overrides) {
+  const scope = await liveFoldKey(baseUrl);
+  const entries = Object.entries(overrides).map(([id, events]) => [
+    scope + '.' + Buffer.from(JSON.stringify(id)).toString('base64url'),
+    JSON.stringify({ [id]: events }),
+  ]);
+  await page.addInitScript(({ entries, origin }) => {
+    if (location.origin === origin) {
+      for (const [key, value] of entries) localStorage.setItem(key, value);
+    }
+  }, { entries, origin: new URL(baseUrl).origin });
+}
+
+async function readLiveFolds(page) {
+  const scope = await liveFoldKey(page.url());
+  return page.evaluate(prefix => {
+    const entries = Object.entries(localStorage)
+      .filter(([key]) => key.startsWith(prefix))
+      .flatMap(([, value]) => Object.entries(JSON.parse(value)));
+    return entries.length ? JSON.stringify(Object.fromEntries(entries)) : null;
+  }, scope + '.');
+}
+
 async function openApp(t, index, options = {}) {
   const baseUrl = await startServer(t, index, options);
-  const browser = await measurePhase(t, 'browser-launch', () => chromium.launch());
+  const launchOptions = options.scrollbars ? {
+    ignoreDefaultArgs: ['--hide-scrollbars'],
+    args: options.scrollbars === 'overlay' ? ['--enable-features=OverlayScrollbar'] : [],
+  } : {};
+  const browser = await measurePhase(t, 'browser-launch', () => chromium.launch(launchOptions));
   const context = await measurePhase(t, 'browser-context', () => browser.newContext({ viewport: options.viewport || { width: 1280, height: 900 } }));
   if (options.localStorage) {
     await context.addInitScript((entries) => {
@@ -252,6 +290,7 @@ async function openApp(t, index, options = {}) {
     await browser.close();
   }));
   await measurePhase(t, 'page-ready', async () => {
+    if (options.foldOverrides) await seedLiveFolds(page, baseUrl, options.foldOverrides);
     if (options.beforeGoto) await options.beforeGoto(page);
     await page.goto(baseUrl);
     assert.ok(requestedPaths.includes('/assets/app.js'), 'browser should load the generated app bundle');
@@ -494,11 +533,12 @@ async function clearAllSearch(page) {
   await expectInputValue(page, '#searchInput', '');
 }
 
-async function switchToProjectScope(page) {
+async function switchToProjectScope(page, locale = 'en') {
+  const zh = locale === 'zh-CN';
   await page.locator('#searchHudScope').click();
-  await page.locator('#searchAssist').getByRole('button', { name: 'Entire project' }).click();
+  await page.locator('#searchAssist').getByRole('button', { name: zh ? '整个项目' : 'Entire project' }).click();
   await page.waitForFunction(() => document.body.dataset.searchScope === 'project');
-  assert.equal(await page.locator('#searchInput').getAttribute('placeholder'), 'Search the entire project');
+  assert.equal(await page.locator('#searchInput').getAttribute('placeholder'), zh ? '搜索整个项目' : 'Search the entire project');
 }
 
 async function waitForProjectCards(page, minimum = 1) {
@@ -554,6 +594,24 @@ async function clickSearchNavigationAndWait(page, direction, previousId) {
 
 async function waitForDetailView(page, type) {
   await page.waitForFunction((expected) => document.body.dataset.detailView === expected, type);
+}
+
+async function makeProjectHitFixture(t, neighbors, text) {
+  const directory = await fsp.mkdtemp(path.join(os.tmpdir(), 'project-tail-match-'));
+  t.after(() => fsp.rm(directory, { recursive: true, force: true }));
+  const codexHome = path.join(directory, 'codex');
+  const repo = '/synthetic/project-search';
+  const id = 'aaaaaaaa-1004-4004-8004-aaaaaaaaaaaa';
+  await writeJsonl(path.join(codexHome, 'sessions', 'long.jsonl'), [
+    { timestamp: '2026-10-04T10:00:00Z', type: 'session_meta', payload: { id, cwd: repo } },
+    ...neighbors,
+    { timestamp: '2026-10-04T10:00:01Z', type: 'event_msg', payload: { type: 'user_message', message: text } },
+  ]);
+  await writeJsonl(path.join(codexHome, 'sessions', 'other.jsonl'), [
+    { timestamp: '2026-10-04T11:00:00Z', type: 'session_meta', payload: { id: 'bbbbbbbb-1004-4004-8004-bbbbbbbbbbbb', cwd: repo } },
+    { timestamp: '2026-10-04T11:00:01Z', type: 'event_msg', payload: { type: 'user_message', message: 'Unrelated later session' } },
+  ]);
+  return { directory, codexHome, repo, id };
 }
 
 async function makeLongCodexHome(t, options = {}) {
@@ -1023,6 +1081,7 @@ module.exports = {
   makeCodeModeSearchPreviewCodexHome: (t, ...args) => measurePhase(t, 'fixture', () => makeCodeModeSearchPreviewCodexHome(t, ...args)),
   makeContextCodeModeCodexHome: (t, ...args) => measurePhase(t, 'fixture', () => makeContextCodeModeCodexHome(t, ...args)),
   makeLongCodexHome: (t, ...args) => measurePhase(t, 'fixture', () => makeLongCodexHome(t, ...args)),
+  makeProjectHitFixture: (t, ...args) => measurePhase(t, 'fixture', () => makeProjectHitFixture(t, ...args)),
   makeTransitionProfileIndex: (t, ...args) => measurePhase(t, 'fixture', () => makeTransitionProfileIndex(t, ...args)),
   materializeIndexedSession,
   openApp,
@@ -1031,8 +1090,10 @@ module.exports = {
   openWave1cM1App,
   openWave1cM2App,
   primaryFixtureSessionId,
+  readLiveFolds,
   repoRoot,
   searchNavigationSnapshot,
+  seedLiveFolds,
   selectPrimarySession,
   settledWave1cM2OperationRows,
   switchHiddenLocale,

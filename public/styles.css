@@ -328,8 +328,11 @@ body[data-static-export] .projectSwitchControl:hover {
   background: var(--accent);
 }
 
+/* An error can explain how to recover, so show all of it. */
 .projectStateLine[data-state='error'] {
   color: var(--accent-2);
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .projectStateLine[data-state='error']::before {
@@ -2208,6 +2211,12 @@ body[data-project-mode='selecting'] .searchAssist {
 .projectRefreshStatus .smallBtn {
   display: block;
   margin: 0.4rem 0;
+}
+
+.projectRefreshStatus ul {
+  margin: 0.3rem 0;
+  overflow-wrap: anywhere;
+  padding-left: 1.1rem;
 }
 
 .projectRefreshStatus.success {

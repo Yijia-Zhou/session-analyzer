@@ -12,7 +12,7 @@ const { isUtf8 } = require('node:buffer');
 const fsp = require('node:fs/promises');
 const fs = require('node:fs');
 const path = require('node:path');
-const { createSnapshotReadStream } = require('./codex-rollout-snapshots');
+const { createSnapshotReadStream, readHandle } = require('./codex-rollout-snapshots');
 const { once } = require('node:events');
 const { Readable, Transform } = require('node:stream');
 const { constants: zlibConstants, createZstdDecompress } = require('node:zlib');
@@ -294,7 +294,8 @@ async function collectCodexRolloutFiles(root, options = {}) {
       entries = await fsp.readdir(dir, { withFileTypes: true });
     } catch (error) {
       throwIfAborted(signal);
-      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO'].includes(error?.code)) throw error;
+      if (!isAccessFailure(error)) throw error;
+      options.onAccessFailure?.(error, dir, { directory: true });
       // A fresh Codex home need not contain a sessions directory yet. Preserve
       // the existing empty-source onboarding contract for absent directories.
       if (error.code === 'ENOENT' && (dir === resolvedRoot || !options.verifyCwdCoverage)) return;
@@ -343,7 +344,9 @@ async function collectCodexRolloutFiles(root, options = {}) {
 
 function mapDecoderError(error, descriptor) {
   if (!error || error.name === 'AbortError' || error.code === 'ABORT_ERR') return error;
-  if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', CODEX_ROLLOUT_SOURCE_BUSY].includes(error.code)) return error;
+  // A failed system call says nothing about the content. Report it as for an
+  // uncompressed file.
+  if (isAccessFailure(error) || error.syscall) return error;
   if (descriptor.compression !== 'zstd') return error;
   if (error.code === CODEX_ROLLOUT_ZSTD_UNAVAILABLE || error.code === CODEX_ROLLOUT_STORAGE_INVALID) return error;
   return storageError(
@@ -653,7 +656,7 @@ function createLogicalReadStream(descriptorOrPath, options = {}) {
         });
       } else {
         // The verification caller owns the handle and checks it after reading.
-        decoded = options.fileHandle ? Readable.fromWeb(options.fileHandle.readableWebStream({ type: 'bytes' }), { signal })
+        decoded = options.fileHandle ? Readable.from(readHandle(options.fileHandle, signal))
           : openDecodedStream(descriptor, options);
       }
       for await (const chunk of decoded) {
@@ -895,13 +898,16 @@ function logicalRelativePath(sessionsRoot, descriptorOrPath) {
   return path.relative(path.resolve(sessionsRoot), descriptor.logicalPath);
 }
 
+// The file could not be opened or read, so its contents remain unknown.
+function isAccessFailure(error) {
+  return error?.privateCopy === true || [CODEX_ROLLOUT_SOURCE_BUSY, 'EBUSY', 'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO'].includes(error?.code);
+}
+
 function isStorageFailure(error) {
-  return [
+  return isAccessFailure(error) || [
     CODEX_ROLLOUT_STORAGE_INVALID,
     CODEX_ROLLOUT_ZSTD_UNAVAILABLE,
-    CODEX_ROLLOUT_SOURCE_BUSY,
     CODEX_ROLLOUT_RECORD_TOO_LARGE,
-    'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO',
   ].includes(error?.code);
 }
 
@@ -922,6 +928,7 @@ module.exports = {
   descriptorForRelativePath,
   hasBuiltInZstd,
   hashLogicalPrefix,
+  isAccessFailure,
   isCodexRolloutArtifactName,
   isStorageFailure,
   isHistoryRelativePath,

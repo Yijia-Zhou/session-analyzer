@@ -3,7 +3,7 @@
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { createEmptyMaterializedPresentationIndexes } = require('./canonical-contract');
 const { sanitizeLogicalDetailValue, redactEmbeddedDataUrls } = require('./shared/logical-detail-sanitizer');
-const { projectSearchJson } = require('./search-json');
+const { createResourceSearch, projectEncodedResourceField } = require('./search-json');
 
 const SOURCE_KIND = 'opencode';
 const MAPPER_VERSION = '5';
@@ -12,14 +12,13 @@ const finite = (value) => typeof value === 'number' && Number.isFinite(value) ? 
 const nonnegative = (value) => finite(value) !== null && value >= 0 ? value : 0;
 const safe = (value) => sanitizeLogicalDetailValue(value, { maxDepth: 32 });
 const preview = (value) => redactEmbeddedDataUrls(string(value)).trim().slice(0, 240);
-const searchPolicy = {
+const search = createResourceSearch({
   opaqueTypes: new Set(['image', 'audio', 'image_url', 'input_image', 'output_image']),
   excludedKeys: new Set(['native', 'signature', 'thoughtSignature', 'thinkingSignature',
     'textSignature', 'encrypted_content', 'base64']),
   omitEntry: (key, parent) => key === 'data' && isNativeAttachment(parent),
   redactString: redactEmbeddedDataUrls,
-};
-const search = (value) => projectSearchJson(value, searchPolicy);
+});
 const identityPart = (value) => string(value).replace(/[^a-zA-Z0-9_-]/g,
   (character) => '%' + character.charCodeAt(0).toString(16).padStart(4, '0'));
 const sessionIdFor = (id, databaseId = '') => 'opencode:'
@@ -76,7 +75,8 @@ function makeRaw(row, session, source, snapshotId, ordinal, metadata = false) {
   const locator = { type: 'sqlite_row', databaseId: source.identity,
     table: metadata ? 'session_v2' : 'session_message', sessionID: session.sourceSessionId,
     ...(metadata ? {} : { messageID: row.id }), pointer: '', snapshotId };
-  const readable = valid ? search(parsed) : 'Malformed message JSON (content available in Raw)';
+  const searchable = metadata ? projectEncodedResourceField(parsed, 'metadata') : parsed;
+  const readable = valid ? search(searchable) : 'Malformed message JSON (content available in Raw)';
   return {
     rawId: session.id + ':raw:' + (metadata ? 'session' : 'message:' + identityPart(row.id)),
     sessionId: session.id, sourceKind: SOURCE_KIND, sourceSessionId: session.sourceSessionId,

@@ -56,6 +56,103 @@ async function read(f) {
   return { index, indexed, session };
 }
 
+// DSH 0.4.0-rc.2 (29eacede), session-environment/src/index.ts.
+for (const compressed of [false, true]) {
+  test(`DeepSeek saved environment stays in Protocol with exact evidence (compressed=${compressed})`, async t => {
+    const id = '/synthetic/opaque-environment';
+    const change = row('environment/change', 1, { id });
+    const rows = [user(0, 'before'), change, assistant(2, 'after')];
+    const f = await fixture(t, rows);
+    if (compressed) {
+      await fsp.writeFile(f.file + '.zstd', Buffer.concat([f.head, ...rows].map(record => zstdCompressSync(JSON.stringify(record) + '\n'))));
+      await fsp.unlink(f.file);
+    }
+    const { index, indexed, session } = await read(f);
+    assert.equal(indexed.projectAssociation, f.repoRoot);
+    assert.equal(session.projectAssociation, f.repoRoot);
+    assert.deepEqual(session.cwdSet, [f.repoRoot]);
+    assert.deepEqual(deepSeekAdapter.query.getTimeline(index, session, { layer: 'main' })
+      .events.map(event => event.preview), ['before', 'after']);
+    const [event] = session.logicalEvents.filter(item => item.layer === 'protocol');
+    assert.equal(event.subtype, 'environment/change');
+    assert.equal(event.severity, 'normal');
+    const raw = session.rawEvents[2];
+    assert.deepEqual(event.rawRefs.map(ref => ref.rawId), [raw.rawId]);
+    assert.deepEqual(event.sourceLocator, raw.sourceLocator);
+    assert.equal((await readDeepSeekRawRecord(index, session, raw)).raw, JSON.stringify(change));
+    for (const [locale, title, key] of [
+      ['en-US', 'Session environment recorded', 'Environment ID'],
+      ['zh-CN', '已记录会话环境', '环境 ID'],
+    ]) {
+      const detail = await buildEventDetailForSession(index, session, event.id, 'protocol', { locale });
+      validateStructuredLogicalDetailDto(detail);
+      assert.equal(detail.title, title);
+      assert.equal(detail.timelineSections[0].title, title);
+      assert.deepEqual(detail.timelineSections[0].entries, [{ key, value: id }]);
+      assert.deepEqual(detail.rawRefs, event.rawRefs);
+      assert.deepEqual(detail.sourceLocator, raw.sourceLocator);
+    }
+    const hits = await deepSeekAdapter.query.filterSessions(index, { q: id, layer: 'protocol', kind: change.type });
+    assert.equal(hits.matchingEventTotal, 1);
+  });
+}
+
+test('DeepSeek malformed environment IDs and unknown types keep warning and Raw evidence', async t => {
+  const rows = [{}, { id: '' }, { id: '  ' }, { id: null }, { id: 12 }, { id: { cwd: '/other' } }]
+    .map((data, seq) => row('environment/change', seq, data));
+  rows.push(row('environment/future', rows.length, { id: 'unknown' }));
+  const f = await fixture(t, [...rows, user(rows.length, 'still readable')]);
+  const { index, session } = await read(f);
+  assert.deepEqual(session.cwdSet, [f.repoRoot]);
+  assert.equal(session.counts.userMessages, 1);
+  for (const record of rows) {
+    const event = session.logicalEvents.find(item => item.sourceLocator.seq === record.seq);
+    assert.equal(event.layer, 'protocol');
+    assert.equal(event.subtype, 'unknown_event');
+    assert.equal(event.severity, 'warning');
+    const raw = await buildEventDetailForSession(index, session, event.rawRefs[0].rawId, 'raw');
+    assert.deepEqual(raw.timelineSections[0].value, record);
+  }
+});
+
+test('DeepSeek RC.2 summary request limits and response metadata preserve the original evidence', async t => {
+  const output = 'original result '.repeat(200);
+  const receipt = result(3, 'read', output, false, { sourceEventSeqs: [2] });
+  receipt.data.message.content.push({ type: 'image', attachment: {
+    attachmentId: 'screenshot', mediaType: 'image/png', bytes: 20, width: 720, height: 450,
+    coordinateSpace: { width: 1440, height: 900 },
+  } });
+  const rows = [
+    user(0, 'earlier prompt'), user(1, 'read the file'), call(2, 'read'), receipt,
+    row('assistant/attempt', 4, { turn: 1, step: 1, stream: [
+      { type: 'chunk', time: 1004, chunk: { type: 'finish', requestId: 'read', traceId: 'trace',
+        reason: { kind: 'max-tokens', maxTokens: 2754 } } },
+    ] }),
+    row('compaction/start', 5, { compactionId: 'compact' }),
+    row('compaction/summary', 6, {
+      compactionId: 'compact', summary: text('short summary'), shadowedRange: { start: 0, end: 3 },
+      shadowedSeqs: [0, 1, 3], omittedSeqs: [0], shadowedTokenCount: 1000,
+      toolResultLimits: { thresholdChars: 2048, headChars: 1536, tailChars: 448 },
+    }),
+    row('user/message', 7, { role: 'user', source: { kind: 'compact-checkpoint', compactionId: 'compact' },
+      content: text('checkpoint') }, { surfaceOp: { op: 'replace', startSeq: 0, endSeq: 3 },
+      sourceEventSeqs: [[0, 1], 3, [5, 6]] }),
+    row('compaction/end', 8, { compactionId: 'compact' }), assistant(9, 'complete answer'),
+  ];
+  const { index, session } = await read(await fixture(t, rows));
+  assert.equal(session.counts.userMessages, 2);
+  assert.equal(session.counts.assistantMessages, 1);
+  assert.equal(session.logicalEvents.find(e => e.subtype === 'assistant/attempt').layer, 'protocol');
+  assert.equal(session.logicalEvents.find(e => e.kind === 'compaction').status, 'success');
+  const operation = session.logicalEvents.find(e => e.toolName === 'read');
+  assert.deepEqual(operation.rawRefs.map(ref => ref.sourceLocator.seq), [2, 3]);
+  assert.ok(operation.searchText.includes(output.trim()));
+  for (const seq of [3, 4, 6]) {
+    const raw = await readDeepSeekRawRecord(index, session, session.rawEvents[seq + 1]);
+    assert.deepEqual(JSON.parse(raw.raw), rows[seq]);
+  }
+});
+
 // Synthetic source extension from DSH 0.2.0-rc.2 (639ed015),
 // packages/interaction/user-questions/src/{types,index}.ts. No real transcript.
 const replySource = { kind: 'user-question-reply', callId: 'question-call', outcome: 'answered' };

@@ -18,6 +18,7 @@ const {
   deferred,
   materializeIndexedSession,
   openApp,
+  readLiveFolds,
   switchHiddenLocale,
   writeJsonl,
   fillSearch,
@@ -935,13 +936,13 @@ test('browser nested Code Mode context reveals a distinct parent row without cha
   assert.equal(await page.locator('#resultSummary').textContent(), beforeSearch.result);
   const afterOwners = await page.locator('[data-search-target-owner]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-search-target-owner')));
   assert.deepEqual(afterOwners, beforeSearch.owners);
-  const overridesBefore = await page.evaluate(() => localStorage.getItem('sessionAnalyzer.overrides'));
+  const overridesBefore = await readLiveFolds(page);
 
   await page.locator('.contextRevealAction').click();
   await page.waitForSelector('#detail .detailView');
   assert.equal(await page.locator('.contextRevealRow').count(), 0);
   assert.equal(await page.locator(`#timeline .event[data-event-id="${operation.id}"]`).count(), 0);
-  assert.equal(await page.evaluate(() => localStorage.getItem('sessionAnalyzer.overrides')), overridesBefore);
+  assert.equal(await readLiveFolds(page), overridesBefore);
 
   const inspectorTitle = await page.locator('#detail .detailViewTitle h2').textContent();
   for (const back of ['#detail [data-detail-action="back"]', '#profileRulesBtn']) {
@@ -1376,7 +1377,7 @@ test('browser search-hit snippets stay navigable ahead of every folded Code Mode
   };
   const { page } = await openApp(t, index, {
     locale: 'en',
-    localStorage: { 'sessionAnalyzer.overrides': JSON.stringify(overrides) },
+    foldOverrides: overrides,
   });
   const cases = [
     { event: single, state: 'collapsed', query: 'single result navigation needle', preview: '.codeModeRequestSummaryPreview' },

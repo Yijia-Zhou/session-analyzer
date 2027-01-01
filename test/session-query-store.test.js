@@ -714,3 +714,45 @@ test('legacy production projections do not read retained complete arrays for lis
     codeModeRequests: [],
   });
 });
+
+test('pi project hits and both Timeline readers keep normalized phrases and the same event coordinates', async t => {
+  const { jsonlProject } = require('./helpers/jsonl-project');
+  const { materializeSessionForIndex } = require('../src/source-adapters');
+  const { disposeProjectQueryStore } = require('../src/project-query-store');
+  const pi = getSourceAdapter('pi');
+  const project = await jsonlProject(t, 'pi');
+  const phrase = 'two' + ' '.repeat(300) + 'terms';
+  await project.append('A', 'near '.repeat(65) + phrase + ' trailing ' + phrase);
+  // The 240-unit pi preview ends in the first half of the emoji.
+  await project.append('B', 'two terms' + ' '.repeat(230) + '🟦', 2);
+  const index = await pi.buildIndex({ repoRoot: project.repo, sourceHome: project.home });
+  t.after(() => disposeProjectQueryStore(index.projectQueryStore));
+  const sessions = [];
+  for (const session of index.sessions) sessions.push(await materializeSessionForIndex(index, session));
+  const disk = buildProjectQueryStore(sessions, { memoryRows: 0, presentationForEvent: pi.query.projectQueryPresentation });
+  t.after(() => disposeProjectQueryStore(disk));
+  const filters = { q: 'TWO terms', layer: 'main', locale: 'en', offset: 0, limit: 10 };
+  let baseline;
+  for (const projectQueryStore of [index.projectQueryStore, disk]) {
+    const view = { ...index, projectQueryStore };
+    const hits = await pi.query.filterSessions(view, filters);
+    assert.equal(hits.matchingEventTotal, 2);
+    const positions = hits.sessions.map(hit => [hit.id, hit.searchMatch.latestEvent]);
+    if (baseline) assert.deepEqual(positions, baseline);
+    baseline = positions;
+    for (const [id, hit] of positions) {
+      const session = sessions.find(item => item.id === id);
+      const sync = pi.query.getTimeline(view, session, filters);
+      const asyncPage = await pi.query.getTimelineAsync(view, session, filters);
+      assert.deepEqual(asyncPage, sync);
+      assert.equal(sync.total, 2, 'find keeps the unmatching message');
+      assert.equal(sync.searchEventCount, 1);
+      assert.equal(sync.searchMatchCount, session.sourceSessionId === project.ids.A ? 2 : 1);
+      assert.equal(hit.timelineIndex, 1);
+      assert.equal(sync.events[hit.timelineIndex].id, hit.id);
+      assert.match(hit.snippet, /two terms/);
+      assert.ok(hit.snippet.isWellFormed());
+      assert.equal(sync.events[hit.timelineIndex].snippet, hit.snippet);
+    }
+  }
+});

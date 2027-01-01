@@ -895,6 +895,7 @@ module.exports = {
   isPackageStatePayload,
   normalizePackManifest,
   packageRegistry,
+  verifyPackageReading,
   verifyPackagedHistorySkill,
   waitForPackageState,
 };

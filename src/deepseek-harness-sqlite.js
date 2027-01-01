@@ -10,6 +10,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { setImmediate: yieldImmediate } = require('node:timers/promises');
 const { zstdDecompressSync } = require('node:zlib');
 const storage = require('./deepseek-harness-storage');
+const { indexedReadError } = require('./source-access');
 const { deepSeekSqliteError, sqliteFailureKind } = require('./sqlite-errors');
 const { invalidLayout, statFile, databaseRevision, openSnapshot } = require('./deepseek-sqlite-snapshots');
 
@@ -320,10 +321,9 @@ async function verifySessionRead(index, session, signal) {
       if (!await storage.isSelectedGeneration(target, signal)) throw storage.indexedSourceStaleError();
     } catch (error) {
       storage.throwIfAborted(signal);
-      if (['ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'SOURCE_ARTIFACT_UNREADABLE'].includes(error.code)) {
-        throw storage.indexedSourceStaleError();
-      }
-      throw deepSeekSqliteError(error);
+      if (error.code === 'SOURCE_ARTIFACT_UNREADABLE') throw storage.indexedSourceStaleError();
+      // This Session is a JSONL file, so advice about the database would not help.
+      throw indexedReadError(error);
     }
     await assertNotImported(acceptedSnapshot, signal);
   }

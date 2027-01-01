@@ -8,14 +8,13 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { isPathInsideOrSame } = require('./shared/fs-path');
+const { accessFailureReason } = require('./source-access');
 
 const SOURCE_KIND = 'antigravity';
 const MAX_ANNOTATION_BYTES = 64 * 1024;
 const MAX_TITLE_CHARS = 4096;
 const NATIVE_TYPES = new Set(['USER_INPUT', 'PLANNER_RESPONSE', 'GENERIC', 'SYSTEM_MESSAGE']);
 const READ_CHUNK_BYTES = 256 * 1024;
-const IGNORED_FS_ERRORS = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ELOOP']);
-const STALE_FS_ERRORS = new Set(['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM']);
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const INVALID_WIN_ROOT_RE = /[\\/<>:"|?*\u0000-\u001f\u007f]/;
 const INVALID_PERCENT_RE = /%(?![0-9A-Fa-f]{2})/;
@@ -23,7 +22,10 @@ const FORBIDDEN_ENCODED_RE = /%(?:00|2f)/i;
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 function failure(code, message) { return Object.assign(new Error(message), { code }); }
-function stale() { return failure('INDEXED_SOURCE_STALE', 'The indexed Antigravity transcript changed; reindex this project.'); }
+function stale(cause) {
+  return Object.assign(failure('INDEXED_SOURCE_STALE', 'The indexed Antigravity transcript changed; reindex this project.'),
+    { statusCode: 409 }, cause && { cause });
+}
 function abort(signal) { signal?.throwIfAborted(); }
 function identity(stat) { return { device: String(stat.dev), inode: String(stat.ino) }; }
 function compareCodePoints(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
@@ -240,18 +242,17 @@ function parseAnnotationTitle(text) {
   return trimmed;
 }
 
-async function ensureNoSymlinkSegments(filePath, sessionsRoot) {
+// lstat follows links in parent paths. Reject each linked directory before
+// probing its children, even if the new target would deny the leaf lookup.
+async function checkTranscriptParents(filePath, sessionsRoot) {
   const resolvedFile = path.resolve(filePath);
   const resolvedRoot = path.resolve(sessionsRoot);
-  if (!isPathInsideOrSame(resolvedFile, resolvedRoot)) return;
-  if ((await fsp.lstat(resolvedRoot)).isSymbolicLink()) throw stale();
+  if (!isPathInsideOrSame(resolvedFile, resolvedRoot)) throw stale();
   const relative = path.relative(resolvedRoot, resolvedFile);
-  if (!relative) return;
   let current = resolvedRoot;
   for (const part of relative.split(path.sep)) {
+    if ((await fsp.lstat(current)).isSymbolicLink()) throw stale();
     current = path.join(current, part);
-    const stat = await fsp.lstat(current, { bigint: true });
-    if (stat.isSymbolicLink()) throw stale();
   }
 }
 
@@ -259,10 +260,10 @@ async function readAntigravitySnapshot(filePath, { sessionsRoot, acceptedSnapsho
   abort(signal);
   let handle;
   try {
+    if (sessionsRoot) await checkTranscriptParents(filePath, sessionsRoot);
     const leaf = await fsp.lstat(filePath, { bigint: true });
     if (leaf.isSymbolicLink() || !leaf.isFile()) throw stale();
     if (sessionsRoot) {
-      await ensureNoSymlinkSegments(filePath, sessionsRoot);
       const [root, target] = await Promise.all([fsp.realpath(sessionsRoot), fsp.realpath(filePath)]);
       if (!isPathInsideOrSame(target, root)) throw stale();
     }
@@ -304,7 +305,7 @@ async function readAntigravitySnapshot(filePath, { sessionsRoot, acceptedSnapsho
     return { lines, acceptedBytes: committedBytes, digest, torn, fileIdentity: identity(before) };
   } catch (error) {
     abort(signal);
-    if (acceptedSnapshot && STALE_FS_ERRORS.has(error.code)) throw stale();
+    if (acceptedSnapshot && accessFailureReason(error) === 'missing') throw stale(error);
     throw error;
   } finally {
     await handle?.close();
@@ -331,20 +332,20 @@ function parseAntigravityDocument(snapshot, sourceFile, { conversationId, transc
   return { ...snapshot, rows, id: resolvedId, conversationId: resolvedId, transcriptVariant: resolvedVariant };
 }
 
-async function collectAntigravityFiles(sessionsRoot, signal, onDiagnostic) {
+async function collectAntigravityFiles(sessionsRoot, signal, onDiagnostic, onAccessFailure) {
   const results = [];
-  async function readDirectory(directory, { reportMissing = false } = {}) {
+  async function readDirectory(directory) {
     abort(signal);
     try {
       if (directory === sessionsRoot && (await fsp.lstat(directory)).isSymbolicLink()) {
-        onDiagnostic?.({ code: 'SOURCE_ROOT_UNREADABLE', path: directory, message: 'Linked Antigravity sessions root' });
-        return [];
+        throw failure('ELOOP', 'Linked Antigravity sessions root');
       }
       const entries = await fsp.readdir(directory, { withFileTypes: true });
       return entries.sort((a, b) => compareCodePoints(a.name, b.name));
     } catch (error) {
       abort(signal);
-      if (!IGNORED_FS_ERRORS.has(error.code)) throw error;
+      if (error?.name === 'AbortError' || !accessFailureReason(error)) throw error;
+      onAccessFailure?.(error, directory, { directory: true });
       if (directory === sessionsRoot) {
         onDiagnostic?.({
           code: error.code === 'ENOENT' ? 'SOURCE_ROOT_NOT_FOUND'
@@ -352,7 +353,7 @@ async function collectAntigravityFiles(sessionsRoot, signal, onDiagnostic) {
           path: directory,
           message: error.message,
         });
-      } else if (reportMissing || error.code !== 'ENOENT') {
+      } else {
         onDiagnostic?.({ code: 'SOURCE_ARTIFACT_UNREADABLE', path: directory, message: error.message });
       }
       return [];

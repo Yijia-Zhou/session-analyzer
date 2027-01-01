@@ -16,6 +16,7 @@ const workbuddy = require('./workbuddy');
 const qoder = require('./qoder');
 const antigravity = require('./antigravity');
 const { withIndexResources } = require('./index-resources');
+const { indexedReadError } = require('./source-access');
 const { buildClaudeEventDetail } = require('./claude-detail');
 const { readClaudeImagePreview } = require('./claude-images');
 const { collaborationNavigation } = require('./shared/collaboration-navigation');
@@ -912,6 +913,17 @@ async function validateIndexOwnershipForCommit(index, options = {}) {
   return indexKind;
 }
 
+// Every request-time read of indexed evidence passes through here, so all
+// sources report changed and unavailable evidence in the same way. Index
+// builds call the adapters directly and keep the original errors.
+async function readIndexedEvidence(index, operation) {
+  try {
+    return await withIndexResources(index, operation);
+  } catch (error) {
+    throw indexedReadError(error);
+  }
+}
+
 async function materializeSessionForIndex(index, indexedSession, options = {}) {
   const indexKind = validateCanonicalIndexFields(index);
   const adapter = requireSourceAdapter(indexKind);
@@ -919,7 +931,7 @@ async function materializeSessionForIndex(index, indexedSession, options = {}) {
 }
 
 async function materializeSessionWithAdapter(index, indexedSession, adapter, options = {}) {
-  return withIndexResources(index, () => materializeSessionWithAdapterOwned(index, indexedSession, adapter, options));
+  return readIndexedEvidence(index, () => materializeSessionWithAdapterOwned(index, indexedSession, adapter, options));
 }
 
 async function materializeSessionWithAdapterOwned(index, indexedSession, adapter, options = {}) {
@@ -1218,7 +1230,7 @@ function adapterForSession(session) {
 }
 
 async function buildEventDetailForSession(index, session, eventId, layer, options = {}) {
-  return withIndexResources(index, () => buildEventDetailForSessionOwned(index, session, eventId, layer, options));
+  return readIndexedEvidence(index, () => buildEventDetailForSessionOwned(index, session, eventId, layer, options));
 }
 
 async function buildEventDetailForSessionOwned(index, session, eventId, layer, options = {}) {
@@ -1303,7 +1315,7 @@ function validateLogicalEventRawReferences(session, event, expectedSourceKind, r
 }
 
 async function readImagePreviewForSession(index, session, eventId, previewId, options = {}) {
-  return withIndexResources(index, () => readImagePreviewForSessionOwned(index, session, eventId, previewId, options));
+  return readIndexedEvidence(index, () => readImagePreviewForSessionOwned(index, session, eventId, previewId, options));
 }
 
 async function readImagePreviewForSessionOwned(index, session, eventId, previewId, options = {}) {
@@ -1326,7 +1338,7 @@ async function readImagePreviewForSessionOwned(index, session, eventId, previewI
 }
 
 async function readIndexedRawRecord(index, session, rawId, options = {}) {
-  return withIndexResources(index, () => readIndexedRawRecordOwned(index, session, rawId, options));
+  return readIndexedEvidence(index, () => readIndexedRawRecordOwned(index, session, rawId, options));
 }
 
 async function readIndexedRawRecordOwned(index, session, rawId, options = {}) {
@@ -1351,7 +1363,7 @@ function rawRecordAdapter(index, session) {
 // Callers select canonical events from one materialized Session. Preserve
 // source ownership and validate each distinct record before the shared read.
 async function mapIndexedRawRecords(index, session, raws, project, options = {}) {
-  return withIndexResources(index, () => {
+  return readIndexedEvidence(index, () => {
     const adapter = rawRecordAdapter(index, session);
     const selected = new Set(raws);
     const owned = session.rawEvents.filter(raw => selected.has(raw));
@@ -1402,7 +1414,7 @@ function resolveLegacyRawOwnerForIndex(index, file, line) {
 }
 
 async function readLegacyRawLineForSession(index, materializedSession, owner, adapter, options = {}) {
-  return withIndexResources(index, () => readLegacyRawLineForSessionOwned(index, materializedSession, owner, adapter, options));
+  return readIndexedEvidence(index, () => readLegacyRawLineForSessionOwned(index, materializedSession, owner, adapter, options));
 }
 
 async function readLegacyRawLineForSessionOwned(index, materializedSession, owner, adapter, options = {}) {
@@ -1438,7 +1450,7 @@ function turnLineageForIndex(index, sessionId, eventId, indexRevision) {
 
 async function verifyTurnLineageSnapshotForSession(index, session, references, options) {
   if (index.sourceKind === SOURCE_KIND.CODEX && session.sourceKind === SOURCE_KIND.CODEX) {
-    await codex.verifyCodexTurnLineageSnapshot(index, session, references, options);
+    await readIndexedEvidence(index, () => codex.verifyCodexTurnLineageSnapshot(index, session, references, options));
   }
 }
 

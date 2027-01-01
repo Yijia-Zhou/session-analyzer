@@ -60,6 +60,8 @@ For multi-root workspaces, `workspace_uris` is parsed as a JSON string array, de
 
 ### Metadata capture failure / 元数据采集失败
 
+The summary table must include a single-column primary key on `conversation_id` and a `workspace_uris` column. A missing column fails schema validation. An empty value on a single row still allows the ancestor lookup below. / 摘要表必须以 `conversation_id` 为单列主键，并包含 `workspace_uris` 列。缺列时数据库结构校验失败。单行中的工作区值为空时，仍可按下文规则查找祖先会话。
+
 Transcripts record no workspace, so without the database no session can be assigned to a project. When transcripts exist and the snapshot cannot be captured, project discovery and indexing fail instead of succeeding with zero sessions; a failed refresh keeps the previous revision, marked as possibly stale. / 转录本身不记录工作区，缺少数据库就无法将任何会话归入项目。存在转录而快照采集失败时，项目发现与索引会报错，不会以零会话“成功”；刷新失败时保留上一个 revision，并标记为可能过期。
 
 - A database that is locked, has an active rollback journal, or changes while being copied is retried up to four times (after 50, 100, 200 and 400 ms). If it is still busy, the operation fails with `ANTIGRAVITY_METADATA_BUSY`. A sidecar deleted during inspection counts as a change; one that stays unsafe (symlink, directory, outside the root) is rejected without a retry. / 数据库被锁定、存在活跃回滚日志或在复制期间变化时，最多重试四次（分别等待 50、100、200、400 毫秒）；仍繁忙则以 `ANTIGRAVITY_METADATA_BUSY` 失败。检查期间被删除的旁路文件视为变化；持续不安全的旁路文件（软链接、目录、位于根目录之外）直接拒绝，不重试。
@@ -76,6 +78,8 @@ Transcripts record no workspace, so without the database no session can be assig
 
 ## Reading and mapping / 阅读与映射
 
+The selected language controls Detail headings, notices, Raw labels and filter labels. Tool names, paths, payload types and recorded text retain their original values. The 240-unit preview and 32,000-unit Markdown prefix count UTF-16 code units and stop before a split surrogate pair. / 详情标题、提示、Raw 标签与筛选标签跟随所选语言。工具名、路径、载荷类型和记录正文保留原值。预览与 Markdown 前缀分别限制为 240 和 32,000 个 UTF-16 码元，若边界落在代理对中间，则退回到该字符之前。
+
 | JSONL record / JSONL 记录 | Logical mapping / 逻辑映射 | Layer and notes / 层与说明 |
 | --- | --- | --- |
 | `USER_INPUT` (`source === 'USER_EXPLICIT'` or unlabeled non-system) | `kind: 'user_message'`, `role: 'user'`; opens a new turn (`turn:<step>:<line>`) | Main. Sessions with `parentSessionId` label the input `'Subagent input'` (`inputScope: 'subagent'`). Title priority remains below DB / pbtxt. / Main 层；含 `parentSessionId` 的会话标注 `'Subagent input'`（`inputScope: 'subagent'`）；标题优先级低于数据库与 pbtxt。 |
@@ -86,7 +90,7 @@ Transcripts record no workspace, so without the database no session can be assig
 | `PLANNER_RESPONSE` empty or whitespace-only `thinking` (`typeof row.thinking === 'string' && !row.thinking.trim()`) | `kind: 'reasoning'`, `subtype: 'thinking'`, `layer: 'protocol'`, `label: 'Empty reasoning'`, `hasReadableReasoning: false` | **Protocol** (cross-source empty-reasoning contract). Excluded from Main and `counts.reasoning`. Detail shows a localized empty-reasoning notice and does **not** leak sibling `content` or signatures into `inspectorSections`. / **Protocol** 层（跨来源空推理契约）。不进入 Main，不计入 `counts.reasoning`。详情仅显示本地化空推理提示，**不**向 `inspectorSections` 泄露同条记录的 `content` 或签名。 |
 | `PLANNER_RESPONSE` non-empty `content` | `kind: 'assistant_message'`, `role: 'assistant'` | Main. / Main 层。 |
 | `PLANNER_RESPONSE` with `status: 'ERROR'` or a non-empty `error` / 含 `status: 'ERROR'` 或非空 `error` 的 `PLANNER_RESPONSE` | `kind: 'error'`, `subtype: 'antigravity_assistant_error'`, `status: 'failed'` | Main, after any reasoning, content and tool calls from the same record, which keep their own events. Counted in `counts.errors` and searchable by the error text. / Main 层，位于同条记录的推理、正文与工具调用之后，后者仍为独立事件；计入 `counts.errors`，可按错误文本搜索。 |
-| `PLANNER_RESPONSE` `tool_calls[]` | One tool Logical Event per item | Main; compact `transcript.jsonl` conservatively decodes JSON-stringified `args` values for display without changing Raw. / Main 层；紧凑版仅在展示层保守解码二次 JSON 字符串化的 `args`，不改写 Raw。 |
+| `PLANNER_RESPONSE` `tool_calls[]` | One tool Logical Event per item | Main. Compact `transcript.jsonl` can encode the entire `args` object as a string. Within it, only known array arguments of the corresponding tool (`Edits`, `ReplacementChunks`, `steps`, `questions`, `ConversationIds`) are decoded again. JSON in file content and replacement text stays literal. Raw is unchanged. / Main 层。紧凑版可以把整个 `args` 对象编码成字符串。对象内部只有相应工具已知的数组参数（`Edits`、`ReplacementChunks`、`steps`、`questions`、`ConversationIds`）会再次解码。文件内容和替换文本中的 JSON 保留字面值，Raw 保持原文。 |
 | `GENERIC` (unique 1:1 pair) | Merged into the owning tool event (`rawRefs[1]`, output, exit code, outcome) | Main (owned by the tool event). / Main 层（归属于该工具事件）。 |
 | `GENERIC` (uncorrelated batch or orphan) | `kind: 'protocol'`, `subtype: 'antigravity_tool_result'` or `'antigravity_unpaired_tool_result'` | Protocol; searchable and inspectable, linked via `event_refs` (`purpose: 'traceability'`). / Protocol 层；可检索与检查，通过 `event_refs`（`purpose: 'traceability'`）双向关联。 |
 | Compact transcript fallback (`transcript.jsonl`) | Session-leading `kind: 'protocol'`, `subtype: 'antigravity_compact_transcript'` | Protocol; events affected by `truncated_fields` show a truncation notice in Inspector. / Protocol 层；受 `truncated_fields` 影响的事件在检查器展示截断提示。 |
@@ -141,8 +145,9 @@ Collaboration `targetLinks` extract target IDs **only from explicit structured f
 | `ANTIGRAVITY_PARENT_CONFLICT` | Conflicting `parent_conversation_id` vs `conversation_parents.parent_id`, or self-referencing parent; fails closed. / `parent_conversation_id` 与 `conversation_parents.parent_id` 冲突或自引用；保守拒绝父子绑定。 |
 | `ANTIGRAVITY_TORN_TAIL` | Unterminated final JSONL bytes excluded from accepted prefix. / 末尾未换行的 JSONL 字节已从接纳前缀中排除。 |
 | `ANTIGRAVITY_SOURCE_BUSY` | Transcript file identity/content changed concurrently during indexing. / 索引期间转录文件身份或内容发生并发变更。 |
-| `ANTIGRAVITY_METADATA_SNAPSHOT_CLEANUP_FAILED` | Private SQLite snapshot directory remained after cleanup retries; path and error code are logged immediately by `server.js` and emitted as `history.diagnostic` on stderr by `history serve`. / 私有 SQLite 快照目录在重试清理后仍残留；`server.js` 立即记录路径与错误码，`history serve` 向 stderr 输出 `history.diagnostic`。 |
+| `ANTIGRAVITY_METADATA_SNAPSHOT_CLEANUP_FAILED` | For each private SQLite snapshot directory left after cleanup retries, the server logs its path and error code immediately, including during discovery. `history serve` reports each directory as `history.diagnostic` on stderr, after the endpoint on successful startup. History status exposes counts only. / 私有 SQLite 快照清理重试后，服务端立即记录每个残留目录的路径和错误码，包括项目发现阶段。`history serve` 在 stderr 上逐项输出 `history.diagnostic`，启动成功时先输出服务地址。History 状态仅提供计数。 |
 | `ANTIGRAVITY_TRANSCRIPT_INVALID` | Transcript file failed native Antigravity envelope validation. / 转录文件未通过原生 Antigravity 封装校验。 |
+| `INDEXED_SOURCE_UNAVAILABLE` | The indexed transcript is busy (HTTP 503) or access is denied (HTTP 403). Retry the same read when access returns. / 已索引转录文件正被占用（HTTP 503）或拒绝访问（HTTP 403）。恢复访问后可重试原读取。 |
 | `INDEXED_SOURCE_STALE` | Accepted transcript prefix was rewritten, truncated, removed, or replaced after indexing; reindex required. / 已接纳的转录前缀在索引后被改写、截断、删除或替换；需要重建索引。 |
 | `SOURCE_ROOT_NOT_FOUND` / `SOURCE_ROOT_NOT_DIRECTORY` / `SOURCE_ROOT_UNREADABLE` / `SOURCE_ARTIFACT_UNREADABLE` | Shared root and artifact inspection diagnostics forwarded from storage discovery/reading. / 从存储发现／读取转发的共享根目录与工件检查诊断。 |
 

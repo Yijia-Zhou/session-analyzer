@@ -1,6 +1,6 @@
 # Collaboration navigation CI diagnostics / 协作导航 CI 诊断
 
-Status: hosted evidence confirms the keyboard test's search/focus race; its setup now waits for the committed search render, with validation recorded below. Product focus retention during late refreshes and the original mobile scroll failure remain open. / 状态：hosted 证据已确认键盘测试的搜索／焦点竞态；测试准备现等待搜索渲染提交，验证记录见下文。迟到刷新时的产品焦点保持与原移动端滚动失败仍待处理。
+Status: hosted evidence confirms the keyboard test's search/focus race; its setup now waits for the committed search render, with validation recorded below. The #176 change below covers product focus retention during late refreshes. The original mobile scroll failure remains under investigation. / 状态：hosted 证据已确认键盘测试的搜索／焦点竞态；测试准备现等待搜索渲染提交，验证记录见下文。下文的 #176 修复覆盖迟到刷新时的焦点保持。原移动端滚动失败仍待调查。
 
 ## Scope / 范围
 
@@ -40,6 +40,43 @@ This repeats the October 13 mechanism; it is not evidence of a newly introduced 
 - Local validation on Node 24.19.0 / npm 12.0.2 with the locked Playwright driver and system Chromium 154 passed the complete two-worker navigation-evidence group, **111/111**, and the focused keyboard case. The 22 CI scope/assets/browser-profiler contracts, build/build:check, JavaScript syntax, document references and whitespace checks passed. The unmodified baseline also passed 111/111 locally, so ordinary passing runs alone do not demonstrate this timing gap. Other browser groups and the full Node suite were not rerun for this test-only correction; hosted validation of the correction remains pending. / 本地使用所列工具链、锁定 Playwright driver 与系统 Chromium 154，完整双 worker navigation-evidence 分组 **111/111** 及聚焦键盘样例通过。22 项 CI scope／资产／浏览器 profiler 契约、构建及构建一致性、JavaScript 语法、文档引用与空白检查通过。未修改基线在本地也为 111/111，因此普通通过运行本身不能证明此时序缺口。本次仅修正测试，未重跑其他浏览器分组或完整 Node 套件；修正的 hosted 验证仍待完成。
 - A scratch-only controlled replay extended the page's 300 ms timers to 1,800 ms and awaited the ordinary query settlement between the final focus and its original assertion. The baseline lost focus to BODY, recorded removal of the focused action and timed out; the corrected test passed both presentations under the same schedule. This is synthetic scheduling evidence, not a naturally reproduced baseline failure. The harness and captured fixture diagnostics are excluded from this change. / 仅用于排查的受控重放将页面的 300 ms 定时器延长至 1,800 ms，并在末次聚焦与原焦点断言之间等待普通查询提交。基线焦点移到 BODY，记录已聚焦入口移除并超时；修正测试在同一调度下通过两种呈现。此为合成调度依据，不是自然复现的基线失败；脚本与合成 fixture 诊断不纳入本次变更。
 - This correction stabilizes the keyboard test's preparation. It does not establish product focus retention across an ordinary late search render or explain the separate mobile document-scroll failure; keep this investigation active. / 本次修正稳定键盘测试的准备阶段，不证明普通迟到搜索渲染期间产品保持了焦点，也不解释独立的移动端文档滚动失败；本调查继续保持 active。
+
+### #176 R15 · Focus during a delayed find / 延迟查找时的焦点
+
+Gating the real find response reproduced focus moving to the document body on the Timeline card and in both Inspectors. In Trajectory, the navigation response could redraw the Inspector a second time. Each commit now captures the current action immediately before replacing its surface. The gated tests exercise Enter on both sides of the response, Back, moving focus, a superseded query and a missing action. They also cover a passive Inspector or Raw refresh on mobile and a transient Inspector closing automatically. Keep the original CI diagnostics and scroll assertions for the independent reading-return cases. / 暂缓真实查找响应后，在时间线卡片和两种检查器中都复现了焦点落到页面主体的现象。轨迹视图的导航响应还可能第二次重绘检查器。现在每次替换界面前都会记录当时聚焦的操作。受控测试覆盖响应前后按回车、返回、主动转移焦点、更新查询和操作消失，也覆盖移动端检查器或 Raw 被动刷新和临时检查器自动关闭。独立的阅读返回场景沿用原 CI 诊断和滚动断言。
+
+### #176 R21 · Reaching a project hit / 到达项目命中项
+
+The 480-message English fixture at `b8598a4` showed a separate failure. Each of 39 concurrent local failures kept the owner nodes and reached the new scroll limit after the body shrank by 18–21 px. A shorter mobile document can clamp `window.scrollY` in the same way. The original full-render fallback rebuilt unrelated controls on every such settlement. An invalid owner still needs that fallback. / 在 `b8598a4` 的英文 480 条前置消息样本中，另一个问题可以独立复现。并发时 39 次局部失败都保留了归属节点，正文缩短 18–21 像素后滚动位置已到达新的底部。移动端文档缩短时也会限制 `window.scrollY`。原先每次都会回退到完整渲染，重建无关控件。归属无效时仍需要这一回退。
+
+Local Playwright 1.60.0 with system Chromium 154. Each run starts at result selection. The concurrent run uses two file workers with the ordinary body-only Detail test. A scratch observer counted request creation and settlement, local errors, fallback renders, distinct target articles including the first, focus-in events and geometry reads reported by visible Detail scans. The observer can affect scheduling. These are observations on one machine. / 本地使用 Playwright 1.60.0 与系统 Chromium 154。从选择项目结果开始计数，并发组同时用两个文件工作进程运行普通详情正文局部更新用例。临时观察器只记录请求创建与结算、局部错误、完整回退、包含初始节点在内的不同目标卡片数、焦点进入事件及可见详情扫描报告的几何读取次数。观察器可能影响调度，以下为单机观测值。
+
+| Run / 运行 | Checkpoint / 检查点 | Requests / settlements 请求与结算 | Errors / fallbacks 错误与回退 | Cards / 卡片 | Focus / 焦点 | Scan reads / 扫描读取 |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| Isolated before / 单独修复前 | Before toggle / 展开前 | 130 / 130 | 29 / 29 | 31 | 1 | 16901 |
+| Isolated after / 单独修复后 | Before toggle / 展开前 | 14 / 14 | 0 / 0 | 1 | 1 | 2410 |
+| Concurrent before / 并发修复前 | Before toggle / 展开前 | 112 / 112 | 39 / 39 | 41 | 1 | 19316 |
+| Concurrent after / 并发修复后 | Before toggle / 展开前 | 14 / 14 | 0 / 0 | 1 | 1 | 2410 |
+| Isolated before / 单独修复前 | Supplement visible / 补充命中可见 | 131 / 131 | 29 / 29 | 32 | 3 | 17385 |
+| Concurrent before / 并发修复前 | Supplement visible / 补充命中可见 | 113 / 113 | 39 / 39 | 42 | 3 | 19800 |
+| Isolated after / 单独修复后 | Supplement visible / 补充命中可见 | 15 / 15 | 0 / 0 | 2 | 3 | 3377 |
+| Concurrent after / 并发修复后 | Supplement visible / 补充命中可见 | 15 / 15 | 0 / 0 | 2 | 3 | 3377 |
+
+The second article after the explicit toggle belongs to the requested expansion. The original pointer test passed without the observer on both builds in this comparison. An earlier run on the base timed out measuring the toggle and passed on isolated retry. Keep its 10-second geometry, 30-second click and 45-second case limits. Chinese keyboard tests cover 12 preceding events at 1440 px and 480 at 390 px. Separate gates cover an unrelated visible patch, an offscreen patch that later grows, user scrolling, changing view, selection and query. The deterministic shrinking-body case retains the focused toggle, article and context slot. The existing broken-body control still exercises full recovery. / 用户主动展开时出现第二个卡片节点。此次对照中，两版未加观察器的原指针测试均通过。基线先前有一次测量按钮时超时，单独重跑通过。保留几何测量 10 秒、点击 30 秒、整例 45 秒的时限。中文键盘测试分别覆盖 1440 像素下的 12 条和 390 像素下的 480 条前置事件。另用受控响应覆盖可见的无关补丁、稍后增长的屏外补丁、用户滚动、切换视图、选择及查询。确定性正文缩短用例保持焦点按钮、卡片和上下文插槽，既有正文结构损坏用例仍验证完整恢复。
+
+The keyboard controls release a neighboring message only after focusing the exact toggle. They check the same focused node after that body appears. A mobile Trajectory control uses a background terminal label that omits the matching output. Its selected row must still be visible. PageDown on a card button or the mobile document, and switching presentations twice, all supersede pending arrival. / 键盘对照在确切的展开按钮获得焦点后才放行相邻消息，并在该正文出现后检查同一焦点节点。移动端轨迹对照使用未显示命中输出的后台终端标签，选中行仍须可见。在卡片按钮或移动端文档上按 PageDown、来回切换呈现模式，都应终止旧请求的自动定位。
+
+Two controlled cases move a pending card across the viewport edge while another body settles. A card that leaves the viewport must stop delaying the jump. A card that enters it must not start a second wait during activation. Another case edits and restores the original query before debounce and checks that the late response cannot scroll. The Trajectory case checks both focus and ArrowLeft after the fallback. A mobile reader who opens Rules while the Timeline prefix loads stays on Rules. A late Code Mode patch exercises the necessary full redraw with a visible hit, an intervening wheel scroll and a focused mobile collapse button. / 两个受控用例让另一段正文加载完成时，一张等待中的卡片移出或进入可视区域。移出的卡片应停止阻塞跳转，移入的卡片也不能在激活目标时发起第二轮等待。另一个用例在防抖期内修改并还原查询，验证迟到的响应不会触发滚动。轨迹视图用例在回退后同时验证焦点和左方向键。移动端在时间线前缀加载期间打开规则页后仍停留在该页。迟到的 Code Mode 补丁会触发必要的完整重绘，分别验证可见命中、用户滚轮操作及移动端折叠按钮焦点。
+
+### #176 R21 · Manual reading after a project jump / 项目搜索跳转后的手动阅读
+
+At `5d7acd1`, expanding a command above a visible hit or retrying a failed patch pulled the reader back to the hit. Hold the successful Detail response until the reader acts. Exercise a command with 155 lines of output and a 21-file patch with an initial HTTP 500. Use a desktop click in English and Enter on a narrow screen in Chinese. After the card grows by more than 300 px, its top should move by at most 1 px, its toggle should stay visible and the query and selected event should remain unchanged. / 在 `5d7acd1` 上，展开已可见命中项上方的命令，或重试加载失败的补丁，都会把读者拉回命中项。等读者操作后再放行成功的详情响应。样本包括输出 155 行的命令，以及涉及 21 个文件、首次返回 HTTP 500 的补丁。英文桌面用点击，中文窄屏用回车。卡片增高超过 300 像素后，顶边移动应不超过 1 像素，展开按钮仍可见，查询和选中事件保持不变。
+
+While a long target is pending, collapsing an earlier card with Enter should stop the jump. In a static export, verify that the address bar still identifies the selected event and reloading opens it. / 等待长命中项的详情时，按回车键收起前面的卡片应停止跳转。在静态导出中核对地址栏仍指向选中事件，刷新后仍可打开它。
+
+For the scrollbar cases, let the earlier patch create scroll range. Drag the native thumb or click the track, wait for `scrollend`, then release the target. Test the desktop pane and the narrow document. Record the actual gutter width because Chromium can ignore the overlay flag. With Chromium 148 the default and overlay runs used 15 px and 0 px respectively. Clicking the pane padding must still allow the jump. Also hold the padding during the jump and again during the first correction. After releasing the button, let a second delayed body grow and check that the hit remains visible. / 测试滚动条时，先放行前面的补丁以产生可滚动范围。拖动原生滑块或点击轨道，等到 `scrollend` 再放行目标响应。分别测试桌面面板和窄屏文档。Chromium 可能忽略覆盖式滚动条开关，因此记录实际占宽。Chromium 148 上默认和覆盖式滚动条分别占宽 15 和 0 像素。点击面板留白仍应允许跳转。再分别在首次跳转和第一次位置校正期间按住留白。松开后放行第二份迟到的正文，确认命中项仍可见。
+
+With the target still loading, focus the Timeline and scroll using Ctrl+Home or Ctrl+End. Release the response and check the chosen offset. Ctrl+Home inside the search field must still allow the jump. / 目标仍在加载时，聚焦时间线，按 Ctrl+Home 或 Ctrl+End 滚动。放行响应后检查滚动位置是否保持。在搜索框内按 Ctrl+Home 仍应允许原跳转完成。
 
 ## CI optimization boundary / CI 优化边界
 

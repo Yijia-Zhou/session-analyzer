@@ -337,16 +337,15 @@ async function captureSummaries(dbPath, ids, { signal, onDiagnostic, onCleanupEr
       : [];
     if (summaryTable?.type !== 'table'
         || summaryInfo.filter((col) => Boolean(col?.pk)).length !== 1
-        || !summaryInfo.some((col) => col.name === 'conversation_id' && isPrimaryKeyColumn(col))) {
+        || !summaryInfo.some((col) => col.name === 'conversation_id' && isPrimaryKeyColumn(col))
+        || !summaryInfo.some((col) => col.name === 'workspace_uris')) {
       throw new Error('Unsupported Antigravity conversation_summaries schema');
     }
     const summaryCols = new Set(summaryInfo.map((col) => col.name));
     const summarySelect = SUMMARY_TEXT_COLUMNS
       .filter((col) => summaryCols.has(col.name))
       .map((col) => guardedTextExpr(col.name, col.maxChars));
-    if (summaryCols.has('workspace_uris')) {
-      summarySelect.push('"workspace_uris" IS NOT NULL AS "workspace_recorded"');
-    }
+    summarySelect.push('"workspace_uris" IS NOT NULL AS "workspace_recorded"');
     if (summaryCols.has('nesting_depth')) {
       summarySelect.push('CASE WHEN typeof("nesting_depth") = \'integer\' THEN "nesting_depth" END AS "nesting_depth"');
     }

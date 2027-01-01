@@ -7,7 +7,7 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { Readable, Transform } = require('node:stream');
+const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 
 const MAX_IDLE_SNAPSHOTS = 4;
@@ -38,6 +38,17 @@ function sameStat(left, right) {
     && left.mtimeNs === right.mtimeNs;
 }
 
+// Do not use `handle.readableWebStream()` here. If one of its reads fails,
+// closing the handle ends the process.
+async function* readHandle(handle, signal) {
+  for (;;) {
+    throwIfAborted(signal);
+    const { buffer, bytesRead } = await handle.read(Buffer.allocUnsafe(64 * 1024));
+    if (!bytesRead) return;
+    yield buffer.subarray(0, bytesRead);
+  }
+}
+
 async function physicalFingerprint(file, signal, expected) {
   throwIfAborted(signal);
   const handle = await fsp.open(file, 'r');
@@ -48,10 +59,8 @@ async function physicalFingerprint(file, signal, expected) {
         || expected.fileIdentity.inode !== String(before.ino)
         || expected.sizeBigInt !== before.size || expected.mtimeNs !== before.mtimeNs)) throw changedSource();
     const hash = crypto.createHash('sha256');
-    const stream = Readable.fromWeb(handle.readableWebStream({ type: 'bytes' }), { signal });
     let bytes = 0n;
-    for await (const chunk of stream) {
-      throwIfAborted(signal);
+    for await (const chunk of readHandle(handle, signal)) {
       hash.update(chunk);
       bytes += BigInt(chunk.length);
     }
@@ -145,24 +154,46 @@ async function acquireSnapshot(descriptor, options) {
   }
 }
 
+// Keep local storage failures separate from reads of the compressed source.
+// Native I/O errors can omit the path (for example, a write to a full disk).
+function privateCopyError(error) {
+  if (!error?.syscall) return error;
+  return Object.assign(new Error('Could not use the local decoded Codex copy. Check the temporary directory and retry.',
+    { cause: error }), { code: 'CODEX_DECODED_COPY_UNAVAILABLE', privateCopy: true });
+}
+
+// Only the operation shows which file failed. A full disk, for example, can
+// surface when the copy closes, and that error names no path.
+function onPrivateCopy(operation) {
+  return operation.catch((error) => { throw privateCopyError(error); });
+}
+
 async function buildSnapshot(descriptor, options, { key, digest }) {
   const { signal, decode } = options;
   const file = descriptor.physicalPath;
-  const directory = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-analyzer-codex-decoded-'));
+  const directory = await onPrivateCopy(fsp.mkdtemp(path.join(os.tmpdir(), 'session-analyzer-codex-decoded-')));
   privateDirectories.add(directory);
   const target = path.join(directory, 'snapshot.jsonl');
   let bytes = 0;
   try {
-    await fsp.chmod(directory, 0o700);
+    await onPrivateCopy(fsp.chmod(directory, 0o700));
     throwIfAborted(signal);
-    const counter = new Transform({ transform(chunk, encoding, callback) {
-      bytes += chunk.length;
-      callback(null, chunk);
-    } });
     const compressed = crypto.createHash('sha256');
     decodeCount += 1;
-    await pipeline(decode((chunk) => compressed.update(chunk)), counter,
-      fs.createWriteStream(target, { flags: 'wx', mode: 0o600 }), { signal });
+    const copy = await onPrivateCopy(fsp.open(target, 'wx', 0o600));
+    try {
+      await pipeline(decode((chunk) => compressed.update(chunk)), async (chunks) => {
+        for await (const chunk of chunks) {
+          await onPrivateCopy(copy.writeFile(chunk));
+          bytes += chunk.length;
+        }
+      }, { signal });
+    } catch (error) {
+      // The first failure shows the cause. It can come from the source.
+      await copy.close().catch(() => {});
+      throw error;
+    }
+    await onPrivateCopy(copy.close());
     if (compressed.digest('base64url') !== digest
         || (await physicalFingerprint(file, signal, options.expectedSourceStat)).key !== key) {
       throw changedSource();
@@ -171,7 +202,7 @@ async function buildSnapshot(descriptor, options, { key, digest }) {
     // Concurrent cold readers can finish independently; publish only one copy.
     const concurrent = snapshots.get(key);
     if (concurrent && !concurrent.removing) {
-      await fsp.rm(directory, { recursive: true, force: true });
+      await onPrivateCopy(fsp.rm(directory, { recursive: true, force: true }));
       privateDirectories.delete(directory);
       return acquireEntry(concurrent);
     }
@@ -191,6 +222,7 @@ function createSnapshotReadStream(descriptor, options) {
   return Readable.from((async function* readSnapshot() {
     const entry = await acquireSnapshot(descriptor, options);
     let input;
+    let failed = false;
     try {
       throwIfAborted(options.signal);
       input = fs.createReadStream(entry.file, { signal: options.signal });
@@ -198,9 +230,13 @@ function createSnapshotReadStream(descriptor, options) {
         throwIfAborted(options.signal);
         yield chunk;
       }
+    } catch (error) {
+      throwIfAborted(options.signal);
+      failed = true;
+      throw privateCopyError(error);
     } finally {
       input?.destroy();
-      await releaseEntry(entry, options.signal?.aborted === true);
+      await releaseEntry(entry, failed || options.signal?.aborted === true);
     }
   })());
 }
@@ -221,4 +257,4 @@ process.once('exit', () => {
   }
 });
 
-module.exports = { createSnapshotReadStream, snapshotStatsForTests, clearSnapshotsForTests };
+module.exports = { createSnapshotReadStream, readHandle, snapshotStatsForTests, clearSnapshotsForTests };

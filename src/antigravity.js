@@ -11,6 +11,7 @@ const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { createSessionQuery } = require('./session-query');
 const { createProjectQueryStoreBuilder } = require('./project-query-store');
 const { createSourceDiagnostics } = require('./source-diagnostics');
+const { accessFailureReason, createAccessFailureReporter } = require('./source-access');
 const storage = require('./antigravity-storage');
 const metadata = require('./antigravity-metadata');
 const logical = require('./antigravity-logical');
@@ -27,13 +28,19 @@ function rootFor(sourceHome) {
   return path.resolve(sourceHome, 'brain');
 }
 
-function report(error, filePath, callback, signal) {
+function transcriptAccess(sessionsRoot, notify) {
+  // Both transcript variants claim the conversation ID of their directory.
+  return createAccessFailureReporter(notify, {
+    root: sessionsRoot,
+    claimedId: (target) => path.relative(sessionsRoot, target).split(path.sep)[0],
+  });
+}
+
+function report(error, filePath, callback, signal, onAccessFailure) {
   storage.abort(signal);
   if (error?.name === 'AbortError') throw error;
-  if (!/^ANTIGRAVITY_/.test(error?.code || '')
-    && !['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ELOOP', 'INDEXED_SOURCE_STALE'].includes(error?.code)) {
-    throw error;
-  }
+  if (!/^ANTIGRAVITY_/.test(error?.code || '') && !accessFailureReason(error)) throw error;
+  onAccessFailure(error, filePath);
   callback?.({ code: error.code || 'SOURCE_ARTIFACT_UNREADABLE', path: filePath, message: error.message });
 }
 
@@ -63,7 +70,6 @@ function catalog(sessions) {
 const antigravityQuery = createSessionQuery({
   schemaVersion: CANONICAL_SCHEMA_VERSION,
   rawRef: logical.antigravityRawRef,
-  eventKindCatalog: catalog,
 });
 
 function workspaceProjectPaths(sessionMetadata) {
@@ -87,7 +93,8 @@ async function discoverAntigravityProjects(options) {
   const context = createProjectPathContext({ ...options, sourceKind: ANTIGRAVITY_SOURCE_KIND });
   const sourceHome = context.sourceHome;
   const sessionsRoot = rootFor(sourceHome);
-  const files = await storage.collectAntigravityFiles(sessionsRoot, signal, onDiagnostic);
+  const onAccessFailure = transcriptAccess(sessionsRoot, options.onAccessFailure);
+  const files = await storage.collectAntigravityFiles(sessionsRoot, signal, onDiagnostic, onAccessFailure);
   const conversationIds = [...new Set(files.map((item) => item.conversationId))];
   const metadataById = conversationIds.length
     ? await metadata.readAntigravityMetadata(sourceHome, conversationIds, { signal, onDiagnostic, projectPathContext: context })
@@ -129,7 +136,7 @@ async function discoverAntigravityProjects(options) {
         projects.set(projectPath.key, project);
       }
     } catch (error) {
-      report(error, item.filePath, onDiagnostic, signal);
+      report(error, item.filePath, onDiagnostic, signal, onAccessFailure);
     }
   }
 
@@ -152,7 +159,8 @@ async function buildAntigravityIndex(options) {
   const addDiagnostic = diagnostics.add;
   diagnostics.add = (value) => { addDiagnostic(value); onDiagnostic?.(value); };
 
-  const files = await storage.collectAntigravityFiles(sessionsRoot, signal, diagnostics.add);
+  const onAccessFailure = transcriptAccess(sessionsRoot, options.onAccessFailure);
+  const files = await storage.collectAntigravityFiles(sessionsRoot, signal, diagnostics.add, onAccessFailure);
   const conversationIds = [...new Set(files.map((item) => item.conversationId))];
   const metadataById = conversationIds.length
     ? await metadata.readAntigravityMetadata(sourceHome, conversationIds, {
@@ -208,7 +216,7 @@ async function buildAntigravityIndex(options) {
         selectedWorkspacePath: matched.path,
       });
     } catch (error) {
-      report(error, item.filePath, diagnostics.add, signal);
+      report(error, item.filePath, diagnostics.add, signal, onAccessFailure);
       skippedFileCount += 1;
     }
   }
@@ -242,7 +250,7 @@ async function buildAntigravityIndex(options) {
           transcriptVariant: candidate.transcriptVariant,
         });
       } catch (error) {
-        report(error, candidate.sourceFile, diagnostics.add, signal);
+        report(error, candidate.filePath, diagnostics.add, signal, onAccessFailure);
         skippedFileCount += 1;
         continue;
       }

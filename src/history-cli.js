@@ -54,6 +54,7 @@ function formatHistoryHelp() {
     '  --raw-offset <number> Logical event Raw-link index; separate from text --offset.',
     '  --mode <auto|content>  Read mode; content is the default, auto follows a stored hit when available.',
     '  --layer <layer> --kind <kind> --status <status> --tool <tool> --file <file>',
+    '    --tool matches the full name, ignoring case and normalizing whitespace. Use bash or BASH for bash.',
     '  --from <timestamp> --to <timestamp>',
     '  --view <outline|full>  Context view; full includes bounded transcript content.',
     '  --text-format <structured|text> Read text format; structured is the default.',
@@ -66,6 +67,8 @@ function formatHistoryHelp() {
     'targetVerified, viewerReady and browserOpenRequested are separate; no page-render receipt is implied.',
     'Linux browser invocation requires gio (GLib) and a configured default browser.',
     'Viewer URLs belong to this machine; a remote/container localhost may not be reachable by the user.',
+    'For pi message, request and result parts, check display.viewerClipped and display.sourceTruncated.',
+    'Follow item.rawRefs and rawRefsNext to verify saved evidence even after the last display page.',
     'Read defaults to event content; opt into mode=auto for a valid stored hit, otherwise event content.',
     'Observe uses --limit 1..100 (default 8) and --max-bytes 4096..1048576 (default 24000).',
     'Caller-associated growth alone does not require a refresh; existing evidence still needs strict read checks.',
@@ -223,11 +226,12 @@ async function runHistoryCli(args, io = {}) {
     if (options.help) { out.write(`${formatHistoryHelp()}\n`); return 0; }
     operation = options.operation;
     if (operation === 'serve') {
-      let cleanupWarning;
+      // Each metadata retry may leave its own directory. Keep readiness first on stderr.
+      const cleanupWarnings = [];
       try {
         const running = await startHistoryServer({ ...options, onDiagnostic(entry) {
           if (entry.code === QODER_TITLE_SNAPSHOT_CLEANUP_FAILED
-            || entry.code === ANTIGRAVITY_METADATA_SNAPSHOT_CLEANUP_FAILED) cleanupWarning = entry;
+            || entry.code === ANTIGRAVITY_METADATA_SNAPSHOT_CLEANUP_FAILED) cleanupWarnings.push(entry);
         } }, io.createService);
         err.write(`${JSON.stringify({ producer: 'session-analyzer', operation: 'history.serve', schemaVersion: 1, endpoint: running.endpoint })}\n`);
         const stop = () => { running.close().catch(() => { process.exitCode = 1; }); };
@@ -236,9 +240,8 @@ async function runHistoryCli(args, io = {}) {
         running.server.once('close', () => { process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop); });
         return 0;
       } finally {
-        if (cleanupWarning) {
+        for (const { code, path, message } of cleanupWarnings) {
           try {
-            const { code, path, message } = cleanupWarning;
             err.write(`${JSON.stringify({ producer: 'session-analyzer', operation: 'history.diagnostic', schemaVersion: 1, code, path, message })}\n`);
           } catch { /* A warning sink must not change the startup outcome. */ }
         }

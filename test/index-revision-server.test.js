@@ -139,6 +139,8 @@ test('project cancellation during final query projection validation never instal
   });
   base = await listen(server);
   try {
+    const original = await (await fetch(base + '/api/state')).json();
+    assert.ok(original.snapshotId);
     const start = await fetch(`${base}/api/project`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -146,6 +148,8 @@ test('project cancellation during final query projection validation never instal
     });
     assert.equal(start.status, 202);
     jobId = (await start.json()).job.id;
+    const pending = await (await fetch(base + '/api/state')).json();
+    assert.equal(pending.currentState.snapshotId, original.snapshotId);
     releaseBuild();
     while (!cancelRequest) await new Promise((resolve) => setImmediate(resolve));
     const cancelled = await cancelRequest;
@@ -164,6 +168,11 @@ test('project cancellation during final query projection validation never instal
     assert.equal(stateResponse.status, 200);
     const state = await stateResponse.json();
     assert.equal(state.repoRoot, initial.repoRoot);
+    assert.equal(state.snapshotId, original.snapshotId);
+    const retained = await fetch(base + '/api/sessions?snapshotId=' + original.snapshotId);
+    assert.equal(retained.status, 200);
+    assert.equal(retained.headers.get('X-Snapshot-Id'), original.snapshotId);
+    await retained.json();
     assert.equal(state.indexRevision, 1);
   } finally {
     await new Promise((resolve) => server.close(resolve));

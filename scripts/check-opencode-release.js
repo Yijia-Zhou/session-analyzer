@@ -5,7 +5,7 @@
 // or a change to the reader's supported profiles.
 const { execFileSync } = require('node:child_process');
 const { version } = require('./lib/opencode-compatibility');
-const REVIEWED = Object.freeze({ version: '2.5.1', commit: 'd98c6c183c72d0f9aa66108721b2a27c04936df2' });
+const REVIEWED = Object.freeze({ version: '2.6.7', commit: 'e78283a2217c8c7501c5b45a4687ab1781f8e8c2' });
 
 function compareVersions(left, right) {
   return left.localeCompare(right, 'en', { numeric: true });

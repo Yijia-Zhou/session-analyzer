@@ -77,3 +77,28 @@ test('preview and body share the scan budget even when each field is below one w
   await assert.rejects(searchTextParts(['x'.repeat(700 * 1024)], ['x'.repeat(700 * 1024)],
     'z', controller.signal), error => error === reason);
 });
+
+test('bounded snippets keep the first normalized phrase across field and chunk boundaries', async () => {
+  const { eventSearchSnippet } = require('../src/shared/session-search');
+  const long = '🟦'.repeat(130);
+  const cases = [
+    ['two\tterms PREVIEW', 'two terms ELSEWHERE', 'two terms', 'two terms PREVIEW'],
+    ['', 'a'.repeat(10) + '🟦' + 'x'.repeat(79) + 'needle', 'needle', '...' + 'x'.repeat(79) + 'needle'],
+    ['', 'needle' + 'x'.repeat(173) + '🟦tail', 'needle', 'needle' + 'x'.repeat(173) + '...'],
+    ['', 'near '.repeat(65) + 'two' + '\t \n'.repeat(500) + 'terms trailing two terms', 'two terms',
+      '...' + 'near '.repeat(16) + 'two terms trailing two terms'],
+    ['', 'a' + long + 'b', long, '...' + long + '...'],
+    ['', long + 'end', long + 'end', long + '...'],
+    ['', 'A\nB', 'a b', 'A B'],
+    ['', 'missing', 'a b', ''],
+  ];
+  for (const [preview, searchText, query, expected] of cases) {
+    assert.equal(eventSearchSnippet({ preview, searchText }, query), expected);
+    for (const width of [1, 17, 300]) {
+      const result = await searchTextParts(segments(preview, width), segments(searchText, width), query);
+      assert.equal(result.snippet, expected);
+      assert.ok(result.snippet.isWellFormed());
+      assert.ok(result.snippet.length <= 266);
+    }
+  }
+});

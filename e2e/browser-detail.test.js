@@ -199,11 +199,7 @@ async function openWave1dAM1ControlledOrdinaryDetail(t, options = {}) {
               `material detail line ${index}<br>`
             )).join('')}</p>`,
           }];
-          await route.fulfill({
-            status: response.status(),
-            contentType: 'application/json',
-            body: JSON.stringify(detail),
-          });
+          await route.fulfill({ response, json: detail });
         } else {
           await route.continue();
         }
@@ -566,6 +562,43 @@ test('browser Wave 1D-A M1 preserves the non-zero mounted Timeline scroller acro
     previewIdentity: true,
     footerIdentity: true,
   });
+});
+
+test('ordinary Detail shrinking at the end keeps unrelated Timeline controls mounted at the new scroll limit', async t => {
+  const { page, eventId, gate, requests } = await openWave1dAM1ControlledOrdinaryDetail(t);
+  const before = await page.evaluate(id => {
+    const pane = document.querySelector('.timelinePane');
+    const article = document.querySelector(`#timeline .event[data-event-id="${CSS.escape(id)}"]`);
+    // Make the pending body larger than its real replacement without changing
+    // the mounted owner, its controls or its request.
+    article.querySelector(':scope > .eventBody').style.minHeight = '1400px';
+    const target = [...document.querySelectorAll('#timeline .event[data-event-id]')].at(-1);
+    const toggle = target.querySelector('.eventToggle');
+    toggle.focus({ preventScroll: true });
+    pane.scrollTop = pane.scrollHeight;
+    window.shrinkingOwner = { article, target, toggle, slot: target.previousElementSibling };
+    return pane.scrollTop;
+  }, eventId);
+  assert.ok(before > 1400);
+  gate.resolve();
+  await page.waitForFunction(() => window.__wave1dAM1.evidence.detailRequests.some(row => row.presentationSettlement));
+  const after = await page.evaluate(() => {
+    const pane = document.querySelector('.timelinePane');
+    const { article, target, toggle, slot } = window.shrinkingOwner;
+    const rows = window.__wave1dAM1.evidence.detailRequests.filter(row => row.presentationSettlement);
+    return {
+      maximum: pane.scrollHeight - pane.clientHeight,
+      top: pane.scrollTop,
+      outcomes: rows.map(row => row.settlementOutcome),
+      same: article.isConnected && target.isConnected && toggle === target.querySelector('.eventToggle')
+        && slot === target.previousElementSibling && document.activeElement === toggle,
+    };
+  });
+  assert.equal(requests.count, 1);
+  assert.ok(before > after.maximum + 1000);
+  assert.deepEqual(after.outcomes, ['bodyPatch']);
+  assert.equal(after.top, after.maximum);
+  assert.equal(after.same, true);
 });
 
 test('browser Wave 1D-A M1 no-observer body patch shares one request without a Promise evidence pointer', async (t) => {
@@ -1345,11 +1378,7 @@ test('browser Wave 1D-A M1 detail-only phrase marks do not invent a canonical na
           purpose: 'content',
           html: `<p>${detailOnlyPhrase}</p>`,
         }];
-        await route.fulfill({
-          status: response.status(),
-          contentType: 'application/json',
-          body: JSON.stringify(detail),
-        });
+        await route.fulfill({ response, json: detail });
       });
     },
   });
@@ -1418,11 +1447,7 @@ test('browser Wave 1D-A M1 ordinary body phrase removal binds a local excerpt wi
           purpose: 'content',
           html: '<p>replacement detail without the searched phrase</p>',
         }];
-        await route.fulfill({
-          status: response.status(),
-          contentType: 'application/json',
-          body: JSON.stringify(detail),
-        });
+        await route.fulfill({ response, json: detail });
       });
     },
   });

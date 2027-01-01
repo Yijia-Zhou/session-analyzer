@@ -125,6 +125,8 @@ async function diskUsage(directory) {
   return result;
 }
 async function profile(options) {
+  // A user override takes precedence over the synthetic home in this child.
+  delete process.env.PI_CODING_AGENT_SESSION_DIR;
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'pi-synthetic-profile-'));
   const queryTemporary = path.join(temporary, 'query-storage');
   await fs.mkdir(queryTemporary);

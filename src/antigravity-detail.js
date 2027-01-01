@@ -3,7 +3,7 @@
 const { createTranscriptMarkdownRenderer } = require('./shared/transcript-markdown');
 const i18n = require('./shared/i18n');
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
-const { sanitizeLogicalDetailValue, redactEmbeddedDataUrls, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
+const { detailPrefix, sanitizeLogicalDetailValue, redactEmbeddedDataUrls, withMarkdownSource } = require('./shared/logical-detail-sanitizer');
 const {
   SOURCE_KIND,
   COLLABORATION_TOOLS,
@@ -57,7 +57,7 @@ const KNOWN_PROTOCOL_SUBTYPES = new Set([
 
 function markdownSections(value, purpose = 'content') {
   const redacted = redactEmbeddedDataUrls(text(value));
-  const source = redacted.slice(0, 32_000);
+  const source = detailPrefix(redacted, 32_000);
   const out = [withMarkdownSource({ type: 'markdown', purpose, html: markdown.render(source) }, source)];
   if (redacted.length > 32_000) {
     out.push(notice('Display limited to 32,000 characters; see Raw references for the complete record.', purpose));
@@ -213,12 +213,14 @@ function resolveCollaborationTargetLinks(index, session, targets, indexRevision 
   });
 }
 
-function eventRefsSection(title, items) {
+function eventRefsSection(title, items, locale) {
   if (!Array.isArray(items) || !items.length) return null;
   const shown = items.slice(0, 64).filter((item) => item && typeof item.id === 'string' && item.id)
     .map((item) => ({
       id: item.id,
-      label: text(item.label) || item.id,
+      label: item.resultLine
+        ? i18n.t(locale, 'antigravityDetail', item.resultSubtype === 'antigravity_tool_result' ? 'batchResult' : 'unpairedResult', { line: item.resultLine })
+        : text(item.label) || item.id,
       kind: text(item.kind),
       status: text(item.status),
       layer: ['main', 'protocol', 'raw'].includes(item.layer) ? item.layer : 'protocol',
@@ -233,36 +235,42 @@ function eventRefsSection(title, items) {
   };
 }
 
-function appendResultFailure(sections, event, facts) {
-  if (!facts.hasPairedResult || event.status !== 'failed') return;
-  sections.push(notice(facts.error ? `Recorded error: ${display(facts.error)}` : 'The recorded tool result reports failure.', 'result', 'error'));
+function recordedError(error, locale) {
+  return error ? i18n.t(locale, 'antigravityDetail', 'error', { error: display(error) }) : 'The recorded tool result reports failure.';
 }
 
-function appendPairedResultSections(sections, event, facts) {
+function appendResultFailure(sections, event, facts, locale) {
+  if (!facts.hasPairedResult || event.status !== 'failed') return;
+  sections.push(notice(recordedError(facts.error, locale), 'result', 'error'));
+}
+
+function appendPairedResultSections(sections, event, facts, locale) {
   if (facts.hasPairedResult) {
     if (facts.resultContent) {
       sections.push({ type: 'terminal', purpose: 'result', title: 'Recorded tool result', text: display(facts.resultContent) });
     } else if (!facts.error) {
       sections.push(notice('No text result was recorded.', 'result'));
     }
-    appendResultFailure(sections, event, facts);
+    appendResultFailure(sections, event, facts, locale);
   } else if (facts.pairing === 'uncorrelated_batch') {
     sections.push(notice('Multiple tool calls occurred without call IDs; matching results are linked in Inspector.', 'result'));
   } else if (facts.pairing === 'unpaired_results') {
-    sections.push(notice('Multiple results followed this call without call IDs; see Inspector for linked records.', 'result'));
+    sections.push(notice('No unique match could be established for this call. See Inspector for linked records.', 'result'));
   } else {
     sections.push(notice('No unique completed result is recorded for this call.', 'result'));
   }
 }
 
 function toolSections(index, session, detail, event, facts, options) {
+  const { locale } = options;
   const sections = detail.timelineSections;
+  const appendResult = () => appendPairedResultSections(sections, event, facts, locale);
   const toolName = event.toolName;
   const args = object(facts.arguments) ? facts.arguments : {};
 
   if (toolName === 'run_command') {
     sections.push(code('Command', text(args.CommandLine), 'request', 'bash'));
-    appendPairedResultSections(sections, event, facts);
+    appendResult();
     detail.inspectorSections.push(json('Recorded tool arguments', facts.arguments ?? {}, 'request'));
     return;
   }
@@ -280,9 +288,9 @@ function toolSections(index, session, detail, event, facts, options) {
       sections.push(asCode
         ? code('Recorded file content', facts.resultContent, 'result')
         : { type: 'terminal', purpose: 'result', title: 'Recorded tool result', text: display(facts.resultContent) });
-      appendResultFailure(sections, event, facts);
+      appendResultFailure(sections, event, facts, locale);
     } else {
-      appendPairedResultSections(sections, event, facts);
+      appendResult();
     }
     detail.inspectorSections.push(json('Recorded tool arguments', facts.arguments ?? {}, 'request'));
     if (event.touchedFiles?.length) {
@@ -320,7 +328,7 @@ function toolSections(index, session, detail, event, facts, options) {
         sections.push(notice('Only the first eight edits are shown; see Raw references.', 'request'));
       }
     }
-    appendPairedResultSections(sections, event, facts);
+    appendResult();
     detail.inspectorSections.push(json('Recorded tool arguments', facts.arguments ?? {}, 'request'));
     return;
   }
@@ -342,7 +350,7 @@ function toolSections(index, session, detail, event, facts, options) {
     } else {
       sections.push(json('Recorded arguments', facts.arguments ?? {}, 'request'));
     }
-    if (facts.hasPairedResult) appendPairedResultSections(sections, event, facts);
+    if (facts.hasPairedResult) appendResult();
     detail.inspectorSections.push(json('Recorded tool arguments', facts.arguments ?? {}, 'request'));
     return;
   }
@@ -350,7 +358,7 @@ function toolSections(index, session, detail, event, facts, options) {
   if (toolName === 'exit_plan_mode') {
     if (text(args.plan)) sections.push(...markdownSections(args.plan, 'content'));
     else sections.push(json('Recorded arguments', facts.arguments ?? {}, 'request'));
-    if (facts.hasPairedResult) appendPairedResultSections(sections, event, facts);
+    if (facts.hasPairedResult) appendResult();
     detail.inspectorSections.push(json('Recorded tool arguments', facts.arguments ?? {}, 'request'));
     return;
   }
@@ -362,7 +370,7 @@ function toolSections(index, session, detail, event, facts, options) {
       ['Domain', args.domain],
       ['URL', args.Url ?? args.url],
     ], 'request'));
-    appendPairedResultSections(sections, event, facts);
+    appendResult();
     detail.inspectorSections.push(json('Recorded tool arguments', facts.arguments ?? {}, 'request'));
     if (facts.hasPairedResult) {
       detail.inspectorSections.push(kv('Recorded result metadata', [
@@ -377,8 +385,8 @@ function toolSections(index, session, detail, event, facts, options) {
   if (COLLABORATION_TOOLS.has(toolName)) {
     const { targets, truncated: targetsTruncated } = extractCollaborationTargets(toolName, args, facts);
     const targetLinks = resolveCollaborationTargetLinks(index, session, targets, options.indexRevision || 0);
-    const messageText = redactEmbeddedDataUrls(text(args.Message ?? args.Prompt ?? args.Brief ?? args.brief ?? args.message ?? args.prompt)).slice(0, 32_000);
-    const resultText = redactEmbeddedDataUrls(text(facts.resultContent)).slice(0, 32_000);
+    const messageText = detailPrefix(redactEmbeddedDataUrls(text(args.Message ?? args.Prompt ?? args.Brief ?? args.brief ?? args.message ?? args.prompt)), 32_000);
+    const resultText = detailPrefix(redactEmbeddedDataUrls(text(facts.resultContent)), 32_000);
     const fields = [
       ['Tool', toolName],
       ['Action', args.Action ?? args.action],
@@ -404,7 +412,7 @@ function toolSections(index, session, detail, event, facts, options) {
       ...(messageText ? { messageHtml: markdown.render(messageText) } : {}),
       ...(resultText ? { resultHtml: markdown.render(resultText) } : {}),
     });
-    appendResultFailure(sections, event, facts);
+    appendResultFailure(sections, event, facts, locale);
     if (targetLinks.length) {
       detail.inspectorSections.push({
         type: 'collaboration',
@@ -416,7 +424,7 @@ function toolSections(index, session, detail, event, facts, options) {
       });
     }
     if (targetsTruncated) {
-      detail.inspectorSections.push(notice(`Only the first ${MAX_COLLABORATION_TARGETS} collaboration targets are shown; see Raw references.`, 'context'));
+      detail.inspectorSections.push(notice(i18n.t(locale, 'antigravityDetail', 'targetsLimited', { count: MAX_COLLABORATION_TARGETS })));
     }
     detail.inspectorSections.push(json('Recorded tool arguments', facts.arguments ?? {}, 'request'));
     return;
@@ -426,26 +434,28 @@ function toolSections(index, session, detail, event, facts, options) {
     const questions = validUserInputQuestions(args, facts);
     if (questions) {
       sections.push({ type: 'user_input', purpose: 'request', title: 'Question', questions });
-      if (facts.hasPairedResult) appendPairedResultSections(sections, event, facts);
+      if (facts.hasPairedResult) appendResult();
     } else {
       sections.push(json('Recorded arguments', facts.arguments ?? {}, 'request'));
-      appendPairedResultSections(sections, event, facts);
+      appendResult();
     }
     detail.inspectorSections.push(json('Recorded tool arguments', facts.arguments ?? {}, 'request'));
     return;
   }
 
   sections.push(json('Recorded arguments', facts.arguments ?? {}, 'request'));
-  appendPairedResultSections(sections, event, facts);
+  appendResult();
   detail.inspectorSections.push(json('Recorded tool arguments', facts.arguments ?? {}, 'request'));
 }
 
 async function buildAntigravityEventDetail(index, session, eventId, layer = 'main', options = {}) {
+  const { locale } = options;
   const snapshot = await require('./antigravity').snapshotForSession(index, session, options.signal);
   if (layer === 'raw') {
     const raw = session.rawEvents.find((item) => item.rawId === eventId);
     if (!raw) return null;
     const line = snapshot.lines[raw.line - 1];
+    const title = i18n.sectionTitle('Physical Antigravity JSONL record', locale);
     let parsed;
     try { parsed = JSON.parse(line); } catch { /* Exact malformed evidence remains readable. */ }
     return {
@@ -455,13 +465,13 @@ async function buildAntigravityEventDetail(index, session, eventId, layer = 'mai
       kind: raw.payloadType,
       subtype: raw.role || '',
       layer,
-      title: raw.payloadType,
+      title: i18n.rawRecordLabel(raw.payloadType, locale),
       sourceLocator: raw.sourceLocator,
       meta: { source: raw.source },
       rawRefs: [antigravityRawRef(raw)],
       timelineSections: parsed === undefined
-        ? [code('Physical Antigravity JSONL record', line, 'content')]
-        : [{ type: 'raw_json', purpose: 'fallback', title: 'Physical Antigravity JSONL record', expanded: true, value: safe(parsed) }],
+        ? [code(title, line, 'content')]
+        : [{ type: 'raw_json', purpose: 'fallback', title, expanded: true, value: safe(parsed) }],
       inspectorSections: [],
     };
   }
@@ -478,7 +488,7 @@ async function buildAntigravityEventDetail(index, session, eventId, layer = 'mai
     kind: event.kind,
     subtype: event.subtype,
     layer,
-    title: event.label || event.toolName || event.kind,
+    title: event.toolName || i18n.logicalEventLabel(event, locale),
     sourceLocator: event.sourceLocator,
     meta: { source: event.source },
     rawRefs: event.rawRefs,
@@ -488,12 +498,11 @@ async function buildAntigravityEventDetail(index, session, eventId, layer = 'mai
 
   if (event.kind === 'reasoning' && !event.hasReadableReasoning) {
     // Empty-reasoning contract: never leak sibling content, signatures, or full parsed record.
-    detail.title = i18n.logicalEventLabel(event, options.locale);
-    detail.timelineSections.push(notice(i18n.sectionTitle('No readable reasoning text was recorded.', options.locale)));
+    detail.timelineSections.push(notice('No readable reasoning text was recorded.'));
     detail.inspectorSections.push(kv('Recorded context', [
       ['Step index', facts.stepIndex],
     ], 'context'));
-    return detail;
+    return localizeDetail(detail, locale);
   }
 
   if (event.toolName) {
@@ -511,17 +520,20 @@ async function buildAntigravityEventDetail(index, session, eventId, layer = 'mai
       detail.timelineSections.push(notice('No text result was recorded.', 'result'));
     }
     if (event.status === 'failed') {
-      detail.timelineSections.push(notice(facts.error ? `Recorded error: ${display(facts.error)}` : 'The recorded tool result reports failure.', 'result', 'error'));
+      detail.timelineSections.push(notice(recordedError(facts.error, locale), 'result', 'error'));
     }
   } else if (event.subtype === 'antigravity_compact_transcript') {
     detail.timelineSections.push(notice(text(facts.text) || event.preview, 'context'));
   } else if (event.subtype === 'malformed_json') {
     detail.timelineSections.push(notice('Malformed JSON record; inspect the exact physical line in Raw.', 'context', 'error'));
+  } else if (event.subtype === 'antigravity_invalid_tool_call' && Number.isInteger(facts.callIndex)) {
+    detail.timelineSections.push(...markdownSections(i18n.t(locale, 'antigravityDetail', 'invalidCall', { index: facts.callIndex })));
   } else if (layer === 'main' || text(facts.text)) {
-    detail.timelineSections.push(...markdownSections(text(facts.text) || event.preview, 'content'));
+    const body = text(facts.text) || event.preview;
+    detail.timelineSections.push(...markdownSections(facts.generatedText ? i18n.sectionTitle(body, locale) : body, 'content'));
     // A failed system message keeps its own text; show the separately recorded error once.
     if (event.subtype === 'antigravity_system_message' && facts.error && facts.error !== facts.text) {
-      detail.timelineSections.push(notice(`Recorded error: ${display(facts.error)}`, 'content', 'error'));
+      detail.timelineSections.push(notice(recordedError(facts.error, locale), 'content', 'error'));
     }
   } else {
     detail.timelineSections.push(json('Recorded Antigravity event', first, 'content'));
@@ -531,26 +543,18 @@ async function buildAntigravityEventDetail(index, session, eventId, layer = 'mai
     detail.inspectorSections.push(notice('This is recorded subagent input; its user role does not establish human authorship.'));
   }
   if (Array.isArray(facts.truncatedFields) && facts.truncatedFields.length) {
-    detail.inspectorSections.push(notice(
-      `Compact transcript truncated fields: ${facts.truncatedFields.join(', ')}.`,
-      'context',
-    ));
+    detail.inspectorSections.push(notice(i18n.t(locale, 'antigravityDetail', 'truncated', { fields: facts.truncatedFields.join(', ') })));
   }
   if (Array.isArray(facts.resultTruncatedFields) && facts.resultTruncatedFields.length) {
-    detail.inspectorSections.push(notice(
-      `Compact transcript truncated result fields: ${facts.resultTruncatedFields.join(', ')}.`,
-      'context',
-    ));
+    detail.inspectorSections.push(notice(i18n.t(locale, 'antigravityDetail', 'resultTruncated', { fields: facts.resultTruncatedFields.join(', ') })));
   }
   if (Array.isArray(facts.decodedArgKeys) && facts.decodedArgKeys.length) {
-    detail.inspectorSections.push(notice(
-      `Compact tool arguments decoded for display: ${facts.decodedArgKeys.join(', ')}.`,
-      'context',
-    ));
+    detail.inspectorSections.push(notice(i18n.t(locale, 'antigravityDetail', 'decoded', { fields: facts.decodedArgKeys.join(', ') })));
   }
   const refsSection = eventRefsSection(
     event.layer === 'protocol' ? 'Related tool calls' : 'Recorded batch tool results',
     facts.relatedEventIds,
+    locale,
   );
   if (refsSection) detail.inspectorSections.push(refsSection);
 
@@ -577,6 +581,15 @@ async function buildAntigravityEventDetail(index, session, eventId, layer = 'mai
       });
     }
   }
+  return localizeDetail(detail, locale);
+}
+
+function localizeDetail(detail, locale) {
+  // Section headings and notices belong to the adapter. Recorded bodies and
+  // tool names stay verbatim, even if their text matches a catalog entry.
+  const localize = (section) => i18n.localizeSection(section, locale);
+  detail.timelineSections = detail.timelineSections.map(localize);
+  detail.inspectorSections = detail.inspectorSections.map(localize);
   return detail;
 }
 

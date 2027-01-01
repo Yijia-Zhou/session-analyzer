@@ -8,7 +8,7 @@ const { LARGE_VALUE_MARKER } = require('./shared/logical-detail-sanitizer');
 function failure(code, message) { throw Object.assign(new Error(message), { code }); }
 const HANDLE_LIMIT = 50000;
 const DETAIL_READ_PARTS = ['message', 'request', 'result'];
-const HISTORY_DETAIL_TEXT_REVISION = 4;
+const HISTORY_DETAIL_TEXT_REVISION = 5;
 
 // Handles belong to one fixed service context. They never authorize file access.
 function createHistoryPresentation(contextRef) {
@@ -257,6 +257,22 @@ function historyDetailPurpose(layer, kind, part, hasReadableReasoning) {
   return part;
 }
 
+function historyDetailDisplay(detail, purpose, textFormat, rawRefs) {
+  if (detail?.sourceKind !== 'pi' || !['content', 'request', 'result'].includes(purpose)) return undefined;
+  let viewerClipped = false;
+  let sourceTruncated = null;
+  for (const section of [...detail.timelineSections, ...detail.inspectorSections]) {
+    if (section.purpose !== purpose) continue;
+    const facts = detailReadback(section);
+    if (!facts) continue;
+    if (typeof facts.sourceTruncated === 'boolean') sourceTruncated = facts.sourceTruncated;
+    const useMarkdown = textFormat === 'text' && facts.markdown !== undefined;
+    if (useMarkdown ? facts.truncated : facts.viewerTextClipped) viewerClipped = true;
+  }
+  return { viewerClipped, ...(viewerClipped ? { reason: 'detail_text_limit' } : {}), sourceTruncated,
+    ...(rawRefs.length ? { verifyWith: 'rawRefs' } : {}) };
+}
+
 function historyDetailPart(detail, purpose, textFormat, countJsonSection) {
   const all = [...(detail?.timelineSections || []), ...(detail?.inspectorSections || [])];
   const sections = all.filter((section) => section.purpose === purpose);
@@ -300,4 +316,4 @@ function historyReadTextParts(event, detail, countJsonSection) {
   return parts;
 }
 
-module.exports = { createHistoryPresentation, detailText, historyDetailPurpose, historyDetailPart, historyMessageSource, historyReadTextParts, HISTORY_DETAIL_TEXT_REVISION };
+module.exports = { createHistoryPresentation, detailText, historyDetailPurpose, historyDetailPart, historyDetailDisplay, historyMessageSource, historyReadTextParts, HISTORY_DETAIL_TEXT_REVISION };

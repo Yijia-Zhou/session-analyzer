@@ -12,12 +12,15 @@ const { performance } = require('node:perf_hooks');
 const { isPathInsideOrSame, resolveFsPath } = require('./shared/fs-path');
 const { createProjectPathContext, projectPathFor, projectSelection } = require('./project-path-context');
 const { projectPathContains } = require('./shared/project-path');
+const { accessFailureReason } = require('./source-access');
 const { loadSqlite, sqliteFailureKind } = require('./sqlite-errors');
 
 const INLINE_PROFILE = 'opencode-2.1.4';
 const BLOB_PROFILE = 'opencode-2.2.0';
 const PART_PROFILE = 'opencode-2.5.1';
-const isOpenCodeSchemaProfile = value => [INLINE_PROFILE, BLOB_PROFILE, PART_PROFILE].includes(value);
+const DOORBELL_PROFILE = 'opencode-2.6.7';
+const isPartProfile = value => value === PART_PROFILE || value === DOORBELL_PROFILE;
+const isOpenCodeSchemaProfile = value => value === INLINE_PROFILE || value === BLOB_PROFILE || isPartProfile(value);
 const FORMAT_VERSION = 1;
 const LIMITS = Object.freeze({ maxCatalogSessions: 20000, maxSessions: 2000,
   maxMessages: 200000, maxParts: 200000, maxFieldBytes: 1024 * 1024, maxSessionBytes: 32 * 1024 * 1024,
@@ -212,15 +215,16 @@ async function checkWal(databasePath, context, frames = false) {
 }
 function columnsFor(table, schemaProfile) {
   const schema = SCHEMA[table];
-  const fields = table === 'session_v2' && schemaProfile === PART_PROFILE
-    ? { ...schema, integer: schema.integer + ' time_busy' } : schema;
+  const fields = table === 'session_v2' && isPartProfile(schemaProfile)
+    ? { ...schema, integer: schema.integer + (schemaProfile === DOORBELL_PROFILE ? ' time_busy doorbell' : ' time_busy') }
+    : schema;
   return Object.entries(fields).flatMap(([type, names]) => names.split(' ').map(name => ({ name, type: type.toUpperCase() }))).sort((a, b) => a.name.localeCompare(b.name));
 }
 function inspectSchema(db) {
   const tableType = db.prepare('SELECT type FROM sqlite_schema WHERE name = ?');
   const hasParts = Boolean(tableType.get('session_part'));
   const hasBlobs = Boolean(tableType.get('blob') || tableType.get('blob_ref'));
-  const schemaProfile = hasParts ? PART_PROFILE : hasBlobs ? BLOB_PROFILE : INLINE_PROFILE;
+  let schemaProfile = hasParts ? PART_PROFILE : hasBlobs ? BLOB_PROFILE : INLINE_PROFILE;
   if (schemaProfile !== INLINE_PROFILE && tableType.get('session_pending')) {
     throw error('OPENCODE_SCHEMA_UNSUPPORTED', 'Unexpected OpenCode session_pending table alongside the newer projection');
   }
@@ -232,6 +236,10 @@ function inspectSchema(db) {
     const definition = tableType.get(table);
     if (definition?.type !== 'table') throw error('OPENCODE_SCHEMA_UNSUPPORTED', `OpenCode schema profile requires table ${table}`);
     const columns = db.prepare(`PRAGMA table_info("${table}")`).all();
+    // Upgrades preserve older session versions. Only the persisted layout selects the profile.
+    if (table === 'session_v2' && hasParts && columns.some(c => c.name === 'doorbell')) {
+      schemaProfile = DOORBELL_PROFILE;
+    }
     const normalized = columns.map(c => ({ name: c.name, type: c.type.toUpperCase() })).sort((a, b) => a.name.localeCompare(b.name));
     const pk = columns.filter(c => c.pk).sort((a, b) => a.pk - b.pk).map(c => c.name);
     if (JSON.stringify(normalized) !== JSON.stringify(columnsFor(table, schemaProfile)) || JSON.stringify(pk) !== JSON.stringify(PRIMARY_KEYS[table])) {
@@ -458,7 +466,7 @@ async function captureOpenCodeProject({ sourceHome = defaultOpenCodeHome(), repo
       const sessions = [];
       // Qualify the ordering columns so SQLite uses the indexes instead of sorting the guarded SELECT aliases.
       const query = guardedQuery(db, 'session_message', schemaProfile, 'WHERE session_id = :sessionId', 'ORDER BY session_message.seq');
-      const partQuery = schemaProfile === PART_PROFILE
+      const partQuery = isPartProfile(schemaProfile)
         ? guardedQuery(db, 'session_part', schemaProfile, 'WHERE session_id = :sessionId', 'ORDER BY session_part.message_id, session_part.ordinal') : null;
       for (const session of selected) {
         checkpoint(context);
@@ -517,7 +525,8 @@ async function captureOpenCodeProject({ sourceHome = defaultOpenCodeHome(), repo
         await fsp.chmod(filePath, 0o400);
         sessions.push({ sessionId: session.id, fileName, bytes, digest: contentDigest,
           snapshotId: `opencode-snapshot:${FORMAT_VERSION}:${contentDigest}`, messageCount: count });
-        onProgress?.({ phase: 'capturing', sessionId: session.id, sessionCount: sessions.length });
+        onProgress?.({ phase: 'capturing', sessionId: session.id,
+          capturedSessionCount: sessions.length, sessionCount: sessions.length });
       }
       return { source, manifest, manifestDigest, sessions, totalBytes, messageCount };
     });
@@ -571,13 +580,15 @@ async function readOpenCodeSnapshot(snapshotRoot, metadata, { signal } = {}) {
     if (buffer.length !== metadata.bytes || hash(buffer) !== metadata.digest) throw stale();
     const snapshot = JSON.parse(buffer.toString('utf8'));
     if (snapshot.formatVersion !== FORMAT_VERSION || !isOpenCodeSchemaProfile(snapshot.source?.schemaProfile)
-      || (snapshot.source.schemaProfile === PART_PROFILE && !Array.isArray(snapshot.parts))
+      || (isPartProfile(snapshot.source.schemaProfile) && !Array.isArray(snapshot.parts))
       || snapshot.session?.id !== metadata.sessionId || !Array.isArray(snapshot.messages)
       || (metadata.messageCount !== undefined && snapshot.messages.length !== metadata.messageCount)) throw stale();
     return snapshot;
   } catch (cause) {
-    if (cause.name === 'AbortError') throw cause;
-    if (cause.code === 'INDEXED_SOURCE_STALE') throw cause;
+    if (cause.name === 'AbortError' || cause.code === 'INDEXED_SOURCE_STALE') throw cause;
+    // A missing or unusable file shows that the snapshot changed. Another I/O
+    // failure does not.
+    if (cause.code && accessFailureReason(cause) !== 'missing') throw cause;
     throw stale();
   } finally { await handle?.close(); }
 }

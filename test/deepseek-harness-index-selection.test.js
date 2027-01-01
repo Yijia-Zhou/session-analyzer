@@ -77,6 +77,19 @@ async function verifyLive(index, file, expected) {
   }
 }
 
+test('DeepSeek skips writer staging and deletion folders only at their reserved levels', async t => {
+  const f = await fixture(t);
+  f.write('.dsh-mkdir-cMduhM/session', 'staged', 'unselected');
+  f.write('project/deleted~deleting-0123456789ab/nested', 'removed', 'unselected');
+  f.write('project/.dsh-mkdir-live', 'kept', 'valid session ID');
+  f.write('project/id~007Edeleting-0123456789ab', 'escaped', 'escaped tilde');
+  const index = await f.build();
+  assert.deepEqual(index.sessions.map(s => s.sourceSessionId).sort(), ['escaped', 'good', 'kept']);
+  assert.equal(index.sourceDiagnostics.totalCount, 0);
+  const hits = await deepSeekAdapter.query.filterSessions(index, { layer: 'main', q: 'unselected' });
+  assert.equal(hits.matchingEventTotal, 0);
+});
+
 test('DeepSeek indexes a complete Zstd frame appended after header selection', async t => {
   const f = await fixture(t);
   const file = f.write('target', 'live', 'selected', { compressed: true });

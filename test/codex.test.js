@@ -4549,15 +4549,17 @@ test('project endpoints require and select a browser-chosen project', async () =
     assert.equal(selectBody.job.repoRoot, 'G:\\vibe\\term-agent');
     assert.equal(selectBody.job.status, 'running');
 
-    let statusBody = null;
-    for (let i = 0; i < 20; i += 1) {
-      const statusRes = await fetch(`${base}/api/project/status?jobId=${encodeURIComponent(selectBody.job.id)}`);
+    const signal = AbortSignal.timeout(10000);
+    let statusBody;
+    do {
+      const statusRes = await fetch(`${base}/api/project/status?jobId=${encodeURIComponent(selectBody.job.id)}`, { signal });
       assert.equal(statusRes.status, 200);
       statusBody = await statusRes.json();
-      if (statusBody.job.status === 'succeeded') break;
+      assert.equal(statusBody.job.id, selectBody.job.id);
+      if (!['queued', 'running'].includes(statusBody.job.status)) break;
       await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    assert.equal(statusBody.job.status, 'succeeded');
+    } while (!signal.aborted);
+    assert.equal(statusBody.job.status, 'succeeded', statusBody.job.error);
     assert.equal(statusBody.state.locale, 'zh-CN');
     assert.equal(statusBody.state.repoRoot, 'G:\\vibe\\term-agent');
     assert.equal(statusBody.state.indexRevision, 1);

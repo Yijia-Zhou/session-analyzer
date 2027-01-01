@@ -2,6 +2,7 @@
 
 const { hashPlainValue } = require('./plain-value-stream');
 const { createSourceDiagnostics } = require('./source-diagnostics');
+const { accessFailureReason, createAccessFailureReporter, retryWithoutUnreadableFiles, transcriptNameId } = require('./source-access');
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -297,6 +298,47 @@ function emitProgress(onProgress, progress) {
   if (typeof onProgress === 'function') onProgress(progress);
 }
 
+// Derived transcripts are stored in a folder named after the main one.
+function claudeDerivedFolder(filePath) {
+  return path.join(path.dirname(filePath), path.basename(filePath, '.jsonl'));
+}
+
+// Skip an artifact that cannot be read and record which Sessions that affects.
+// Changed snapshots and unexpected errors still stop the scan.
+function createClaudeAccess(claudeHome, { onAccessFailure, onDiagnostic, signal, unreadableFiles, previousIndex } = {}) {
+  const report = createAccessFailureReporter(onAccessFailure, { root: claudeHome, claimedId: transcriptNameId });
+  const access = {
+    failures: report.failures,
+    // `owner` is the derived transcript or workflow run that relies on the target.
+    skip(error, target, { directory = false, folder = '', owner = null } = {}) {
+      throwIfAborted(signal);
+      if (error?.name === 'AbortError' || !accessFailureReason(error)) throw error;
+      if (owner) report.unverified(owner.path, { directory: owner.directory, unreadPath: target });
+      else report(error, target, { directory, folder });
+      onDiagnostic?.({ code: error.code || 'SOURCE_ARTIFACT_UNREADABLE', path: target, message: error.message });
+    },
+    skipMain(error, filePath) { access.skip(error, filePath, { folder: claudeDerivedFolder(filePath) }); },
+    // A home without a projects folder is an ordinary empty source.
+    skipRoot(error, root, hasExport) {
+      // Direct exports normally have no projects folder. Only the loss of
+      // a previously indexed root makes this fallback unsafe.
+      if (hasExport && normalizeFsPath(previousIndex?.sourceRoot) !== normalizeFsPath(root)) return;
+      report(error, root, { directory: true, isRoot: true });
+    },
+    unverified: report.unverified,
+    unverifiedMain(filePath) { report.unverified(filePath, { folder: claudeDerivedFolder(filePath) }); },
+    assertReadable(filePath) {
+      const error = unreadableFiles?.get(normalizeFsPath(filePath));
+      if (error) throw error;
+    },
+  };
+  return access;
+}
+
+function unreadableClaudeFile(error, filePath) {
+  return accessFailureReason(error) ? Object.assign(error, { unreadableFile: normalizeFsPath(filePath) }) : error;
+}
+
 async function directoryExists(target) {
   try {
     return (await fsp.stat(target)).isDirectory();
@@ -306,20 +348,14 @@ async function directoryExists(target) {
 }
 
 async function directJsonlFiles(directory) {
-  let entries;
-  try {
-    entries = await fsp.readdir(directory, { withFileTypes: true });
-  } catch (error) {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  }
+  const entries = await fsp.readdir(directory, { withFileTypes: true });
   return entries
     .filter((entry) => entry.isFile() && entry.name.endsWith('.jsonl'))
     .sort((left, right) => left.name.localeCompare(right.name))
     .map((entry) => path.join(directory, entry.name));
 }
 
-async function containedRealPath(sourceRoot, target) {
+async function containedRealPath(sourceRoot, target, onError) {
   const resolvedRoot = path.resolve(sourceRoot);
   const resolvedTarget = path.resolve(target);
   if (!isPathInsideOrSame(resolvedTarget, resolvedRoot)) return '';
@@ -329,12 +365,13 @@ async function containedRealPath(sourceRoot, target) {
       fsp.realpath(resolvedTarget),
     ]);
     return isPathInsideOrSame(realTarget, realRoot) ? realTarget : '';
-  } catch {
+  } catch (error) {
+    onError?.(error);
     return '';
   }
 }
 
-async function claudeLayout(claudeHome) {
+async function claudeLayout(claudeHome, skipRoot) {
   const resolvedHome = path.resolve(claudeHome);
   let physicalHome = resolvedHome;
   try {
@@ -343,7 +380,18 @@ async function claudeLayout(claudeHome) {
     if (error.code !== 'ENOENT') throw error;
   }
   const canonicalRoot = path.join(physicalHome, 'projects');
-  if (await directoryExists(canonicalRoot)) {
+  // Keep the outcome of the layout check. A second stat can succeed after
+  // a transient failure, or find a file where the projects directory was.
+  let rootFailure;
+  try {
+    if (!(await fsp.stat(canonicalRoot)).isDirectory()) {
+      rootFailure = Object.assign(new Error('Claude projects root is not a directory'), { code: 'ENOTDIR' });
+    }
+  } catch (error) {
+    if (accessFailureReason(error) !== 'missing') throw error;
+    rootFailure = error;
+  }
+  if (!rootFailure) {
     const entries = await fsp.readdir(canonicalRoot, { withFileTypes: true });
     const containers = entries
       .filter((entry) => entry.isDirectory())
@@ -363,7 +411,13 @@ async function claudeLayout(claudeHome) {
     }
   }
 
-  const exportedFiles = await directJsonlFiles(physicalHome);
+  let exportedFiles = [];
+  try {
+    exportedFiles = await directJsonlFiles(physicalHome);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (rootFailure) skipRoot?.(rootFailure, canonicalRoot, exportedFiles.length > 0);
   if (exportedFiles.length) {
     return {
       claudeHome: resolvedHome,
@@ -383,11 +437,18 @@ async function claudeLayout(claudeHome) {
   };
 }
 
-async function discoverMainCandidates(claudeHome) {
-  const layout = await claudeLayout(claudeHome);
+async function discoverMainCandidates(claudeHome, access = createClaudeAccess(claudeHome)) {
+  const layout = await claudeLayout(claudeHome, access.skipRoot);
   const candidates = [];
   for (const container of layout.containers) {
-    const files = await directJsonlFiles(container.path);
+    let files;
+    try {
+      files = await directJsonlFiles(container.path);
+    } catch (error) {
+      if (container.path === layout.sourceRoot) throw error;
+      access.skip(error, container.path, { directory: true });
+      continue;
+    }
     for (const filePath of files) {
       candidates.push({
         filePath,
@@ -399,6 +460,25 @@ async function discoverMainCandidates(claudeHome) {
     }
   }
   return { ...layout, candidates };
+}
+
+// Even ENOENT after listing can be a rename race. Keep the unread file's
+// possible Session ID and project evidence until the next stable scan.
+async function inspectMainCandidates(candidates, access, signal, onScanned) {
+  const inspected = [];
+  const unread = [];
+  for (const [index, candidate] of candidates.entries()) {
+    throwIfAborted(signal);
+    try {
+      access.assertReadable(candidate.filePath);
+      inspected.push(await inspectClaudeSessionFile(candidate, { signal }));
+    } catch (error) {
+      access.skipMain(error, candidate.filePath);
+      unread.push(candidate);
+    }
+    onScanned?.(index + 1);
+  }
+  return { inspected, unread };
 }
 
 // SDK/CLI stream-json envelopes are not persisted project transcripts. In
@@ -586,12 +666,14 @@ function comparePrimaryIdentityCandidates(left, right) {
   return leftCanonical - rightCanonical || left.relFile.localeCompare(right.relFile);
 }
 
-function resolvePrimaryIdentityCandidates(inspected) {
+function resolvePrimaryIdentityCandidates(inspected, unread = []) {
   const accepted = [];
   const unsupported = [];
   const invalidIdentities = [];
   const conflictingCopies = [];
+  const unverifiedCopies = [];
   const bySourceIdentity = new Map();
+  const unreadIds = new Set(unread.map(({ filePath }) => transcriptNameId(filePath)));
 
   for (const candidate of inspected) {
     if (candidate.unsupportedFormat) {
@@ -607,7 +689,11 @@ function resolvePrimaryIdentityCandidates(inspected) {
     bySourceIdentity.set(candidate.sourceSessionId, matches);
   }
 
-  for (const matches of bySourceIdentity.values()) {
+  for (const [sourceSessionId, matches] of bySourceIdentity) {
+    if (unreadIds.has(sourceSessionId)) {
+      unverifiedCopies.push(...matches);
+      continue;
+    }
     const fingerprints = new Set(matches.map((candidate) => candidate.transcriptFingerprint));
     if (fingerprints.size !== 1) {
       conflictingCopies.push(matches);
@@ -618,7 +704,7 @@ function resolvePrimaryIdentityCandidates(inspected) {
   }
 
   accepted.sort((left, right) => left.relFile.localeCompare(right.relFile));
-  return { accepted, invalidIdentities, conflictingCopies, unsupported };
+  return { accepted, invalidIdentities, conflictingCopies, unverifiedCopies, unsupported };
 }
 
 function resolveClaudeAnalyzerIdentities(sessions) {
@@ -712,18 +798,15 @@ async function discoverClaudeConfiguredProjects() {
   return [];
 }
 
-async function discoverClaudeProjects({ claudeHome, signal, onDiagnostic, ...options }) {
+async function discoverClaudeProjects({ claudeHome, signal, onDiagnostic, onAccessFailure, ...options }) {
   const context = createProjectPathContext({ ...options, sourceKind: CLAUDE_SOURCE_KIND, sourceHome: claudeHome });
-  const discovery = await discoverMainCandidates(context.sourceHome);
+  const access = createClaudeAccess(context.sourceHome, { onAccessFailure, onDiagnostic, signal });
+  const discovery = await discoverMainCandidates(context.sourceHome, access);
   const { candidates } = discovery;
   const projectPathScopeRoot = projectScopeRootFor(discovery, context.sourceHome);
   const projects = new Map();
-  const inspected = [];
-  for (const candidate of candidates) {
-    throwIfAborted(signal);
-    inspected.push(await inspectClaudeSessionFile(candidate, { signal }));
-  }
-  const identityResolution = resolvePrimaryIdentityCandidates(inspected);
+  const { inspected, unread } = await inspectMainCandidates(candidates, access, signal);
+  const identityResolution = resolvePrimaryIdentityCandidates(inspected, unread);
   unsupportedClaudeDiagnostics(identityResolution.unsupported, onDiagnostic);
   for (const candidate of identityResolution.accepted) {
     diagnoseInvalidCwdEvidence(candidate, onDiagnostic);
@@ -1192,7 +1275,10 @@ async function containedFileState(sourceRoot, target) {
     if (error.code === 'ENOENT') return { status: 'missing', filePath: '' };
     throw error;
   }
-  const filePath = await containedRealPath(sourceRoot, resolvedTarget);
+  const filePath = await containedRealPath(sourceRoot, resolvedTarget, (error) => {
+    // An existing file that cannot be read is not an unsafe path.
+    if (!['', 'missing'].includes(accessFailureReason(error))) throw error;
+  });
   if (!filePath) return { status: 'unsafe', filePath: '' };
   const stat = await fsp.stat(filePath);
   return stat.isFile() ? { status: 'file', filePath } : { status: 'unsafe', filePath: '' };
@@ -1337,14 +1423,28 @@ function reuseEvidenceFiles(values) {
   }));
 }
 
-async function inspectDerivedTranscript(parentCandidate, filePath, signal) {
-  return inspectClaudeSessionFile({
-    filePath,
-    containerKey: parentCandidate.containerKey,
-    containerPath: parentCandidate.containerPath,
-    sourceRoot: parentCandidate.sourceRoot,
-    relFile: relativeSourceFile(parentCandidate.sourceRoot, filePath),
-  }, { signal });
+async function inspectDerivedTranscript(parentCandidate, filePath, signal, access) {
+  try {
+    access.assertReadable(filePath);
+    return await inspectClaudeSessionFile({
+      filePath,
+      containerKey: parentCandidate.containerKey,
+      containerPath: parentCandidate.containerPath,
+      sourceRoot: parentCandidate.sourceRoot,
+      relFile: relativeSourceFile(parentCandidate.sourceRoot, filePath),
+    }, { signal });
+  } catch (error) {
+    access.skip(error, filePath);
+    return null;
+  }
+}
+
+// Read a file that a derived transcript or workflow run relies on.
+function readRequiredEvidence(read, sourceRoot, target, owner, access) {
+  return read(sourceRoot, target).catch((error) => {
+    access.skip(error, target, { owner });
+    return null;
+  });
 }
 
 function normalSubagentCandidate(
@@ -1596,35 +1696,40 @@ function workflowRunEvidence(parentSession, runId, manifest, journalRecords, chi
   return launches[0];
 }
 
-async function directDerivedCandidates(parentCandidate, parentSession, subagentsRoot, entries, signal) {
+async function directDerivedCandidates(parentCandidate, parentSession, subagentsRoot, entries, signal, access) {
   const candidates = [];
   const forked = [];
+  let forkedIncomplete = false;
+  const incompleteSkills = new Set();
   for (const entry of entries) {
     throwIfAborted(signal);
     if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
     const base = path.basename(entry.name, '.jsonl');
     if (!base.startsWith('agent-') || base.length === 'agent-'.length) continue;
     const agentId = base.slice('agent-'.length);
-    const filePath = await containedRealPath(
-      parentCandidate.sourceRoot,
-      path.join(subagentsRoot, entry.name),
-    );
-    if (!filePath) continue;
+    const transcript = path.join(subagentsRoot, entry.name);
+    let unread = false;
+    const filePath = await containedRealPath(parentCandidate.sourceRoot, transcript, (error) => {
+      unread = true;
+      access.skip(error, transcript);
+    });
+    const sidecar = (suffix) => readRequiredEvidence(readJsonObjectWithEvidence, parentCandidate.sourceRoot,
+      path.join(subagentsRoot, `${base}${suffix}`), { path: filePath || transcript }, access);
+    if (!filePath && !unread) continue;
     const [metadataValue, skillValue, markerValue, inspected] = await Promise.all([
-      readJsonObjectWithEvidence(
-        parentCandidate.sourceRoot,
-        path.join(subagentsRoot, `${base}.meta.json`),
-      ),
-      readJsonObjectWithEvidence(
-        parentCandidate.sourceRoot,
-        path.join(subagentsRoot, `${base}.forked-skill.json`),
-      ),
-      readJsonObjectWithEvidence(
-        parentCandidate.sourceRoot,
-        path.join(subagentsRoot, `${base}.forked-skill.marker.json`),
-      ),
-      inspectDerivedTranscript(parentCandidate, filePath, signal),
+      sidecar('.meta.json'),
+      sidecar('.forked-skill.json'),
+      sidecar('.forked-skill.marker.json'),
+      filePath ? inspectDerivedTranscript(parentCandidate, filePath, signal, access) : null,
     ]);
+    if (!metadataValue || !skillValue || !markerValue || !inspected) {
+      // This child could be a second match for its skill, or for any skill if
+      // its own is unknown.
+      const skillName = skillValue?.valid && exactText(skillValue.metadata.skillName);
+      if (skillName) incompleteSkills.add(skillName);
+      else forkedIncomplete ||= !skillValue || !markerValue || skillValue.evidence.exists || markerValue.evidence.exists;
+      continue;
+    }
     if (metadataValue.evidence.unsafe || skillValue.evidence.unsafe || markerValue.evidence.unsafe) continue;
     const hasForkEvidence = skillValue.evidence.exists || markerValue.evidence.exists;
     if (hasForkEvidence) {
@@ -1642,6 +1747,11 @@ async function directDerivedCandidates(parentCandidate, parentSession, subagents
     if (candidate) candidates.push(candidate);
   }
 
+  if (forkedIncomplete) {
+    for (const { inspected } of forked) access.unverified(inspected.filePath);
+    return candidates;
+  }
+
   const launchesBySkill = new Map();
   for (const launch of forkedSkillLaunches(parentSession)) {
     const matches = launchesBySkill.get(launch.skillName) || [];
@@ -1657,6 +1767,10 @@ async function directDerivedCandidates(parentCandidate, parentSession, subagents
     candidatesBySkill.set(skillName, matches);
   }
   for (const [skillName, values] of candidatesBySkill) {
+    if (incompleteSkills.has(skillName)) {
+      for (const { inspected } of values) access.unverified(inspected.filePath);
+      continue;
+    }
     const launches = launchesBySkill.get(skillName) || [];
     if (values.length !== 1 || launches.length !== 1) continue;
     const candidate = forkedSkillCandidate(parentSession, values[0], launches[0]);
@@ -1665,41 +1779,31 @@ async function directDerivedCandidates(parentCandidate, parentSession, subagents
   return candidates;
 }
 
-async function workflowDerivedCandidates(parentCandidate, parentSession, subagentsRoot, signal) {
+async function workflowDerivedCandidates(parentCandidate, parentSession, subagentsRoot, signal, access) {
   const workflowAgentsRoot = path.join(subagentsRoot, 'workflows');
-  const safeWorkflowAgentsRoot = await containedRealPath(parentCandidate.sourceRoot, workflowAgentsRoot);
-  if (!safeWorkflowAgentsRoot) return [];
-  let runs;
-  try {
-    runs = await fsp.readdir(safeWorkflowAgentsRoot, { withFileTypes: true });
-  } catch (error) {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  }
+  const runs = await optionalDerivedEntries(parentCandidate.sourceRoot, workflowAgentsRoot, access);
   const candidates = [];
   for (const runEntry of runs.sort((left, right) => left.name.localeCompare(right.name))) {
     throwIfAborted(signal);
     if (!runEntry.isDirectory() || !runEntry.name || ['.', '..'].includes(runEntry.name)) continue;
     const runId = runEntry.name;
-    const runRoot = await containedRealPath(
-      parentCandidate.sourceRoot,
-      path.join(workflowAgentsRoot, runId),
-    );
+    const runPath = path.join(workflowAgentsRoot, runId);
+    const skipRun = (error) => access.skip(error, runPath, { directory: true });
+    const runRoot = await containedRealPath(parentCandidate.sourceRoot, runPath, skipRun);
     if (!runRoot) continue;
     let entries;
     try {
       entries = await fsp.readdir(runRoot, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      skipRun(error);
       continue;
     }
-    const manifestValue = await readJsonObjectWithEvidence(
-      parentCandidate.sourceRoot,
-      path.join(parentCandidate.containerPath, path.basename(parentCandidate.filePath, '.jsonl'), 'workflows', `${runId}.json`),
-    );
-    const journalValue = await readContainedTextWithEvidence(
-      parentCandidate.sourceRoot,
-      path.join(runRoot, 'journal.jsonl'),
-    );
+    const required = (read, target) => readRequiredEvidence(read, parentCandidate.sourceRoot, target,
+      { path: runRoot, directory: true }, access);
+    const manifestValue = await required(readJsonObjectWithEvidence,
+      path.join(parentCandidate.containerPath, path.basename(parentCandidate.filePath, '.jsonl'), 'workflows', `${runId}.json`));
+    const journalValue = await required(readContainedTextWithEvidence, path.join(runRoot, 'journal.jsonl'));
+    if (!manifestValue || !journalValue) continue;
     if (!manifestValue.evidence.exists || !manifestValue.valid || manifestValue.evidence.unsafe) continue;
     if (!journalValue.evidence.exists || !journalValue.valid || journalValue.evidence.unsafe) continue;
     const journalRecords = parseWorkflowJournal(journalValue.text);
@@ -1715,18 +1819,22 @@ async function workflowDerivedCandidates(parentCandidate, parentSession, subagen
         break;
       }
       const agentId = base.slice('agent-'.length);
-      const filePath = await containedRealPath(parentCandidate.sourceRoot, path.join(runRoot, entry.name));
-      if (!filePath) {
+      const transcript = path.join(runRoot, entry.name);
+      let unread = false;
+      const filePath = await containedRealPath(parentCandidate.sourceRoot, transcript, (error) => {
+        unread = true;
+        access.skip(error, transcript);
+      });
+      const [metadataValue, inspected] = !filePath ? [] : await Promise.all([
+        required(readJsonObjectWithEvidence, path.join(runRoot, `${base}.meta.json`)),
+        inspectDerivedTranscript(parentCandidate, filePath, signal, access),
+      ]);
+      if (!metadataValue || !inspected) {
+        // A run is accepted only when all of its transcripts agree.
+        if (filePath || unread) access.unverified(runRoot, { directory: true });
         invalidRun = true;
         break;
       }
-      const [metadataValue, inspected] = await Promise.all([
-        readJsonObjectWithEvidence(
-          parentCandidate.sourceRoot,
-          path.join(runRoot, `${base}.meta.json`),
-        ),
-        inspectDerivedTranscript(parentCandidate, filePath, signal),
-      ]);
       if (
         !metadataValue.evidence.exists
         || !metadataValue.valid
@@ -1800,26 +1908,29 @@ async function workflowDerivedCandidates(parentCandidate, parentSession, subagen
   return candidates;
 }
 
-async function subagentCandidates(parentCandidate, parentSession, signal) {
-  const sourceFileSessionId = path.basename(parentCandidate.filePath, '.jsonl');
-  const subagentsRoot = path.join(
-    parentCandidate.containerPath,
-    sourceFileSessionId,
-    'subagents',
-  );
-  const safeSubagentsRoot = await containedRealPath(parentCandidate.sourceRoot, subagentsRoot);
-  if (!safeSubagentsRoot) return [];
-  let entries;
+// Most Sessions have no derived transcripts, so an absent folder is normal.
+async function optionalDerivedEntries(sourceRoot, directory, access) {
+  const skip = (error) => {
+    if (accessFailureReason(error) !== 'missing') access.skip(error, directory, { directory: true });
+  };
+  const safeDirectory = await containedRealPath(sourceRoot, directory, skip);
+  if (!safeDirectory) return [];
   try {
-    entries = await fsp.readdir(safeSubagentsRoot, { withFileTypes: true });
+    return await fsp.readdir(safeDirectory, { withFileTypes: true });
   } catch (error) {
-    if (error.code === 'ENOENT') return [];
-    throw error;
+    skip(error);
+    return [];
   }
+}
+
+async function subagentCandidates(parentCandidate, parentSession, signal, access) {
+  const subagentsRoot = path.join(claudeDerivedFolder(parentCandidate.filePath), 'subagents');
+  const entries = await optionalDerivedEntries(parentCandidate.sourceRoot, subagentsRoot, access);
+  if (!entries.length) return [];
   const sortedEntries = entries.sort((left, right) => left.name.localeCompare(right.name));
   const [direct, workflow] = await Promise.all([
-    directDerivedCandidates(parentCandidate, parentSession, subagentsRoot, sortedEntries, signal),
-    workflowDerivedCandidates(parentCandidate, parentSession, subagentsRoot, signal),
+    directDerivedCandidates(parentCandidate, parentSession, subagentsRoot, sortedEntries, signal, access),
+    workflowDerivedCandidates(parentCandidate, parentSession, subagentsRoot, signal, access),
   ]);
   return [...direct, ...workflow];
 }
@@ -1851,8 +1962,9 @@ function candidateProjectAssociation(candidate, repoRoot, clusters, context, pro
   return projectPathContains([...cluster.values()][0], selected) ? 'container-inferred' : '';
 }
 
-function selectClaudeProjectCandidates(inspected, repoRoot, pathContext, projectPathScopeRoot, onDiagnostic) {
-  const { accepted, invalidIdentities, conflictingCopies, unsupported } = resolvePrimaryIdentityCandidates(inspected);
+function selectClaudeProjectCandidates(inspected, repoRoot, pathContext, projectPathScopeRoot, onDiagnostic, { unread, access }) {
+  const { accepted, invalidIdentities, conflictingCopies, unverifiedCopies, unsupported } =
+    resolvePrimaryIdentityCandidates(inspected, unread);
   unsupportedClaudeDiagnostics(unsupported, onDiagnostic);
   const clusters = containerCwdClusters(accepted, pathContext, projectPathScopeRoot, onDiagnostic);
   const associationFor = candidate => candidateProjectAssociation(
@@ -1866,6 +1978,15 @@ function selectClaudeProjectCandidates(inspected, repoRoot, pathContext, project
       code: 'CLAUDE_SESSION_ID_INVALID',
       path: candidate.relFile,
       message: 'The Claude transcript has an invalid session ID or conflicting IDs within the file. It was excluded.',
+    });
+  }
+  for (const candidate of unverifiedCopies) {
+    access.unverifiedMain(candidate.filePath);
+    if (!associationFor(candidate)) continue;
+    onDiagnostic({
+      code: 'CLAUDE_SESSION_ID_AMBIGUOUS',
+      path: candidate.relFile,
+      message: 'Another Claude transcript with the same session ID could not be read. This copy was excluded because the two could not be compared.',
     });
   }
   const reportConflict = (relFile) => {
@@ -1894,10 +2015,20 @@ function selectClaudeProjectCandidates(inspected, repoRoot, pathContext, project
 
   const candidates = [];
   const selectedCandidates = [];
+  // An unread copy also disqualifies the matching transcript in another
+  // folder. Its missing cwd evidence cannot establish consensus there.
+  const unreadContainers = new Set([...unread, ...unverifiedCopies].map(({ containerPath }) => containerPath));
   let skippedFileCount = unsupported.length;
   for (const candidate of accepted) {
+    const hasCwdEvidence = Boolean(candidate.cwdSet.size || candidate.invalidCwdEvidence);
+    // Without its own cwd, a transcript belongs to the project that its whole
+    // folder agrees on. An unread neighbor could disagree or be its fork parent.
+    if (!hasCwdEvidence && unreadContainers.has(candidate.containerPath)) {
+      access.unverifiedMain(candidate.filePath);
+      continue;
+    }
     const association = associationFor(candidate);
-    if (!association && (candidate.cwdSet.size || candidate.invalidCwdEvidence)) {
+    if (!association && hasCwdEvidence) {
       skippedFileCount += 1;
       continue;
     }
@@ -2169,7 +2300,18 @@ function claudeTranscriptDependency(role, candidate) {
   };
 }
 
-async function captureClaudeReuseTreeSnapshot(sourceRoot, containers, signal, knownCandidates = []) {
+// The snapshot only proves that a previous index can be reused. It also covers
+// other projects, so a file that cannot be verified here must not stop the scan.
+async function captureClaudeReuseTreeSnapshot(...args) {
+  try {
+    return await hashClaudeReuseTree(...args);
+  } catch (error) {
+    if (!accessFailureReason(error) && error?.code !== 'SOURCE_CHANGED_DURING_INDEX') throw error;
+    return null;
+  }
+}
+
+async function hashClaudeReuseTree(sourceRoot, containers, signal, knownCandidates = []) {
   const roots = [...new Set(containers.map((container) => path.resolve(container.path)))];
   const knownFiles = new Map(knownCandidates.map((candidate) => [
     normalizeFsPath(candidate.relFile),
@@ -2186,7 +2328,7 @@ async function captureClaudeReuseTreeSnapshot(sourceRoot, containers, signal, kn
   };
   const visit = async (directory) => {
     throwIfAborted(signal);
-    const safeDirectory = await containedRealPath(sourceRoot, directory);
+    const safeDirectory = await containedRealPath(sourceRoot, directory, (error) => { throw error; });
     if (!safeDirectory) return;
     const stat = await sourceStat(safeDirectory);
     if (!stat.isDirectory()) return;
@@ -2245,7 +2387,7 @@ async function captureClaudeReuseTreeSnapshot(sourceRoot, containers, signal, kn
 async function canReuseStrictClaudeIndex(previousIndex, currentEvidence, signal) {
   throwIfAborted(signal);
   const previousEvidence = claudeStrictReuseEvidenceByIndex.get(previousIndex)?.source;
-  if (!previousEvidence || !isDeepStrictEqual(previousEvidence, currentEvidence)) return false;
+  if (!previousEvidence || !currentEvidence || !isDeepStrictEqual(previousEvidence, currentEvidence)) return false;
   return previousIndex.materializationDependencies instanceof Map;
 }
 
@@ -2325,7 +2467,11 @@ function claudeParseContextFromIndexed(indexedSession, descriptor, repoRoot, sig
   };
 }
 
-async function buildClaudeSourceBackedIndex({
+function buildClaudeSourceBackedIndex(options) {
+  return retryWithoutUnreadableFiles(options, buildClaudeSourceBackedIndexOnce);
+}
+
+async function buildClaudeSourceBackedIndexOnce({
   repoRoot,
   claudeHome,
   onProgress,
@@ -2333,6 +2479,8 @@ async function buildClaudeSourceBackedIndex({
   signal,
   previousIndex = null,
   onDiagnostic: observeDiagnostic,
+  onAccessFailure,
+  unreadableFiles,
   ...pathOptions
 }) {
   const pathContext = createProjectPathContext({ ...pathOptions, sourceKind: CLAUDE_SOURCE_KIND, sourceHome: claudeHome });
@@ -2343,6 +2491,7 @@ async function buildClaudeSourceBackedIndex({
   if (previousIndex?.projectPathContext !== pathContext.serialized) previousIndex = null;
   const diagnostics = createSourceDiagnostics();
   const onDiagnostic = (value) => { diagnostics.add(value); observeDiagnostic?.(value); };
+  const access = createClaudeAccess(resolvedClaude, { onAccessFailure, onDiagnostic, signal, unreadableFiles, previousIndex });
   const started = Date.now();
   throwIfAborted(signal);
   emitProgress(onProgress, {
@@ -2358,41 +2507,38 @@ async function buildClaudeSourceBackedIndex({
     elapsedMs: 0,
   });
 
-  const discovery = await discoverMainCandidates(resolvedClaude);
+  const discovery = await discoverMainCandidates(resolvedClaude, access);
   const projectPathScopeRoot = projectScopeRootFor(discovery, resolvedClaude);
-  const inspected = [];
-  for (const candidate of discovery.candidates) {
-    throwIfAborted(signal);
-    inspected.push(await inspectClaudeSessionFile(candidate, { signal }));
-    emitProgress(onProgress, {
+  const { inspected, unread } = await inspectMainCandidates(discovery.candidates, access, signal,
+    (filesScanned) => emitProgress(onProgress, {
       phase: 'selecting',
       repoRoot: resolvedRepo,
       filesTotal: discovery.candidates.length,
-      filesScanned: inspected.length,
+      filesScanned,
       candidateFileCount: 0,
       skippedFileCount: 0,
       unknownFileCount: 0,
       indexedFileCount: 0,
       indexedBytes: 0,
       elapsedMs: Date.now() - started,
-    });
-  }
+    }));
 
-  const currentStrictReuseEvidence = {
+  const reuseTree = access.failures.length ? null : await captureClaudeReuseTreeSnapshot(
+    discovery.sourceRoot,
+    discovery.containers,
+    signal,
+    inspected,
+  );
+  const currentStrictReuseEvidence = reuseTree && {
     sourceRoot: discovery.sourceRoot,
     repoRoot: resolvedRepo,
     candidates: inspected
       .map(candidateReuseEvidence)
       .sort((left, right) => left.relFile.localeCompare(right.relFile)),
-    tree: await captureClaudeReuseTreeSnapshot(
-      discovery.sourceRoot,
-      discovery.containers,
-      signal,
-      inspected,
-    ),
+    tree: reuseTree,
   };
   const { candidates, selectedCandidates, skippedFileCount, pointerTargets, reportConflict } =
-    selectClaudeProjectCandidates(inspected, resolvedRepo, pathContext, projectPathScopeRoot, onDiagnostic);
+    selectClaudeProjectCandidates(inspected, resolvedRepo, pathContext, projectPathScopeRoot, onDiagnostic, { unread, access });
   if (previousIndex?.sourceKind === CLAUDE_SOURCE_KIND
       && normalizeFsPath(previousIndex.repoRoot || '') === normalizeFsPath(resolvedRepo)
       && path.resolve(previousIndex.claudeHome || previousIndex.sourceHome || '') === resolvedClaude
@@ -2432,7 +2578,7 @@ async function buildClaudeSourceBackedIndex({
     filesScanned: discovery.candidates.length,
     candidateFileCount: selectedCandidates.length,
     skippedFileCount,
-    unknownFileCount: inspected.length - selectedCandidates.length - skippedFileCount,
+    unknownFileCount: discovery.candidates.length - selectedCandidates.length - skippedFileCount,
     indexedFileCount,
     reusedFileCount: 0,
     indexedBytes,
@@ -2450,6 +2596,9 @@ async function buildClaudeSourceBackedIndex({
     evidenceByStub.set(stub, evidence);
   };
 
+  const parseInspected = (candidate, context) => parseClaudeSession(candidate, context)
+    .catch((error) => { throw unreadableClaudeFile(error, candidate.filePath); });
+
   for (const candidate of candidates) {
     throwIfAborted(signal);
     const isPointerProvisional = candidate.projectAssociation === POINTER_PROVISIONAL_ASSOCIATION;
@@ -2462,10 +2611,10 @@ async function buildClaudeSourceBackedIndex({
       projectAssociation: candidate.projectAssociation,
       acceptedSourceSnapshot: claudeAcceptedSourceSnapshot(candidate),
     };
-    let mainSession = await parseClaudeSession(candidate, mainContext);
+    let mainSession = await parseInspected(candidate, mainContext);
     const derivedCandidates = isPointerProvisional
       ? []
-      : await subagentCandidates(candidate, mainSession, signal);
+      : await subagentCandidates(candidate, mainSession, signal, access);
     if (typeof onTransientMemorySample === 'function') {
       onTransientMemorySample({ phase: 'pre_raw_compaction' });
     }
@@ -2485,7 +2634,7 @@ async function buildClaudeSourceBackedIndex({
         signal,
         acceptedSourceSnapshot: claudeAcceptedSourceSnapshot(derived.candidate),
       };
-      let derivedSession = await parseClaudeSession(derived.candidate, derivedContext);
+      let derivedSession = await parseInspected(derived.candidate, derivedContext);
       if (typeof onTransientMemorySample === 'function') {
         onTransientMemorySample({ phase: 'pre_raw_compaction' });
       }
@@ -2523,13 +2672,23 @@ async function buildClaudeSourceBackedIndex({
 
   for (const evidence of retainedEvidence) {
     throwIfAborted(signal);
+    emitProgress(onProgress, {
+      phase: 'parsing',
+      candidateFileCount: retainedEvidence.length,
+      indexedFileCount,
+      indexedBytes,
+      sessionCount: indexedSessions.length,
+      eventCount: logicalEventCount,
+      rawEventCount,
+      elapsedMs: Date.now() - started,
+    });
     const context = {
       ...evidence.context,
       repoRoot: resolvedRepo,
       signal,
       acceptedSourceSnapshot: claudeAcceptedSourceSnapshot(evidence.candidate),
     };
-    let session = await parseClaudeSession(evidence.candidate, context);
+    let session = await parseInspected(evidence.candidate, context);
     if (typeof onTransientMemorySample === 'function') {
       onTransientMemorySample({ phase: 'pre_raw_compaction' });
     }
@@ -2582,7 +2741,7 @@ async function buildClaudeSourceBackedIndex({
   const candidateBytes = indexedSessions
     .filter((session) => !session.parentSessionId)
     .reduce((sum, session) => sum + session.bytes, 0);
-  const unknownFileCount = inspected.length - candidateFileCount - skippedFileCount;
+  const unknownFileCount = discovery.candidates.length - candidateFileCount - skippedFileCount;
   let reusedFileCount = 0;
   let committedSessions = indexedSessions;
   let committedSessionsById = sessionsById;
@@ -2655,7 +2814,10 @@ async function buildClaudeSourceBackedIndex({
       candidateBytes,
     },
   };
-  claudeStrictReuseEvidenceByIndex.set(result, { source: currentStrictReuseEvidence, pointerConflicts });
+  // Derived files can fail after the snapshot. Only a complete index may be reused.
+  if (currentStrictReuseEvidence && !access.failures.length) {
+    claudeStrictReuseEvidenceByIndex.set(result, { source: currentStrictReuseEvidence, pointerConflicts });
+  }
   return result;
 }
 
@@ -2669,6 +2831,7 @@ async function buildClaudeIndex({ repoRoot, claudeHome, onProgress, signal, prev
   if (previousIndex?.projectPathContext !== pathContext.serialized) previousIndex = null;
   const diagnostics = createSourceDiagnostics();
   const onDiagnostic = (value) => { diagnostics.add(value); observeDiagnostic?.(value); };
+  const access = createClaudeAccess(resolvedClaude, { onDiagnostic, signal });
   const started = Date.now();
   throwIfAborted(signal);
   emitProgress(onProgress, {
@@ -2684,31 +2847,27 @@ async function buildClaudeIndex({ repoRoot, claudeHome, onProgress, signal, prev
     elapsedMs: 0,
   });
 
-  const discovery = await discoverMainCandidates(resolvedClaude);
+  const discovery = await discoverMainCandidates(resolvedClaude, access);
   const projectPathScopeRoot = projectScopeRootFor(discovery, resolvedClaude);
-  const inspected = [];
-  for (const candidate of discovery.candidates) {
-    throwIfAborted(signal);
-    inspected.push(await inspectClaudeSessionFile(candidate, { signal }));
-    emitProgress(onProgress, {
+  const { inspected, unread } = await inspectMainCandidates(discovery.candidates, access, signal,
+    (filesScanned) => emitProgress(onProgress, {
       phase: 'selecting',
       repoRoot: resolvedRepo,
       filesTotal: discovery.candidates.length,
-      filesScanned: inspected.length,
+      filesScanned,
       candidateFileCount: 0,
       skippedFileCount: 0,
       unknownFileCount: 0,
       indexedFileCount: 0,
       indexedBytes: 0,
       elapsedMs: Date.now() - started,
-    });
-  }
+    }));
 
   const { candidates, selectedCandidates, skippedFileCount, pointerTargets, reportConflict } =
-    selectClaudeProjectCandidates(inspected, resolvedRepo, pathContext, projectPathScopeRoot, onDiagnostic);
+    selectClaudeProjectCandidates(inspected, resolvedRepo, pathContext, projectPathScopeRoot, onDiagnostic, { unread, access });
   const selectedCandidateBytes = selectedCandidates.reduce((sum, item) => sum + item.bytes, 0);
   const currentRelationshipEvidence = relationshipReuseEvidence(candidates);
-  let unknownFileCount = inspected.length - selectedCandidates.length - skippedFileCount;
+  let unknownFileCount = discovery.candidates.length - selectedCandidates.length - skippedFileCount;
   const sessions = [];
   let indexedFileCount = 0;
   let indexedBytes = 0;
@@ -2778,7 +2937,7 @@ async function buildClaudeIndex({ repoRoot, claudeHome, onProgress, signal, prev
       : await parseClaudeSession(candidate, mainContext);
     let derivedCandidates = isPointerProvisional
       ? []
-      : await subagentCandidates(candidate, mainSession, signal);
+      : await subagentCandidates(candidate, mainSession, signal, access);
     const currentMainEvidence = mainReuseEvidence(
       candidate,
       derivedCandidates,
@@ -2791,7 +2950,7 @@ async function buildClaudeIndex({ repoRoot, claudeHome, onProgress, signal, prev
       );
     if (!mainReusable && tentativeMainReusable) {
       mainSession = await parseClaudeSession(candidate, mainContext);
-      derivedCandidates = await subagentCandidates(candidate, mainSession, signal);
+      derivedCandidates = await subagentCandidates(candidate, mainSession, signal, access);
     }
     if (mainReusable) reusedFileCount += 1;
     claudeReuseEvidenceBySession.set(mainSession, {
@@ -2880,7 +3039,7 @@ async function buildClaudeIndex({ repoRoot, claudeHome, onProgress, signal, prev
   const candidateBytes = primarySessions.reduce((sum, session) => sum + session.bytes, 0);
   indexedFileCount = retainedSessions.length;
   indexedBytes = retainedSessions.reduce((sum, session) => sum + session.bytes, 0);
-  unknownFileCount = inspected.length - candidateFileCount - skippedFileCount;
+  unknownFileCount = discovery.candidates.length - candidateFileCount - skippedFileCount;
   emitProgress(onProgress, {
     phase: 'complete',
     repoRoot: resolvedRepo,
@@ -2951,24 +3110,21 @@ async function readClaudeDependencyPrefix(target, acceptedBytes, signal, onChunk
   return { bytesRead, digest: hash.digest('hex') };
 }
 
+// A path that now leads outside the source root is no longer the indexed
+// source. A failure to resolve it does not show that.
+async function indexedRealPath(sourceRoot, target) {
+  const realTarget = await containedRealPath(sourceRoot, target, (error) => { throw error; });
+  if (!realTarget) throw indexedSourceStaleError();
+  return realTarget;
+}
+
 async function verifyClaudeMaterializationDependency(sourceRoot, entry, signal) {
   throwIfAborted(signal);
   if (entry.existence === 'absent' && entry.policy === 'copied_value') return;
   const lexicalTarget = path.resolve(sourceRoot, entry.pathIdentity);
   if (!isPathInsideOrSame(lexicalTarget, sourceRoot)) throw indexedSourceStaleError();
-  let realTarget;
-  try {
-    realTarget = await containedRealPath(sourceRoot, lexicalTarget);
-  } catch {
-    throw indexedSourceStaleError();
-  }
-  if (!realTarget) throw indexedSourceStaleError();
-  let stat;
-  try {
-    stat = await sourceStat(realTarget);
-  } catch {
-    throw indexedSourceStaleError();
-  }
+  const realTarget = await indexedRealPath(sourceRoot, lexicalTarget);
+  const stat = await sourceStat(realTarget);
   if (!sameSourceIdentity(sourceFileIdentity(stat), entry.evidence?.fileIdentity)) {
     throw indexedSourceStaleError();
   }
@@ -2976,12 +3132,7 @@ async function verifyClaudeMaterializationDependency(sourceRoot, entry, signal) 
     if (!stat.isDirectory() || entry.policy !== 'directory_snapshot') {
       throw indexedSourceStaleError();
     }
-    let names;
-    try {
-      names = new Set((await fsp.readdir(realTarget, { withFileTypes: true })).map((value) => value.name));
-    } catch {
-      throw indexedSourceStaleError();
-    }
+    const names = new Set((await fsp.readdir(realTarget, { withFileTypes: true })).map((value) => value.name));
     if (entry.directoryEntries.some((name) => !names.has(name))) throw indexedSourceStaleError();
     return;
   }
@@ -3008,9 +3159,8 @@ async function materializeClaudeSession({ materializationContext, indexedSession
   if (!isPathInsideOrSame(target, index.sourceRoot)) throw indexedSourceStaleError();
   const realTarget = await observeMaterializationPhase(
     'adapter_source_path_resolution',
-    () => containedRealPath(index.sourceRoot, target),
+    () => indexedRealPath(index.sourceRoot, target),
   );
-  if (!realTarget) throw indexedSourceStaleError();
   const candidate = {
     filePath: realTarget,
     containerKey: '',
@@ -3180,20 +3330,9 @@ async function readClaudeRawLines(index, session, lines, signal) {
   // lexical guard when both paths share an anchor, then always enforce the
   // canonical physical containment check below.
   if (rootAnchor === targetAnchor && !isPathInsideOrSame(target, sourceRoot)) return;
-  let realRoot;
-  let realTarget;
-  try {
-    [realRoot, realTarget] = await Promise.all([fsp.realpath(sourceRoot), fsp.realpath(target)]);
-  } catch {
-    throw indexedSourceStaleError();
-  }
-  if (!isPathInsideOrSame(realTarget, realRoot)) return;
-  try {
-    await readSnapshotLines(realTarget, lines, rawSourceSnapshot(index, session), signal);
-  } catch (error) {
-    if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error.code)) throw indexedSourceStaleError();
-    throw error;
-  }
+  const [realRoot, realTarget] = await Promise.all([fsp.realpath(sourceRoot), fsp.realpath(target)]);
+  if (!isPathInsideOrSame(realTarget, realRoot)) throw indexedSourceStaleError();
+  await readSnapshotLines(realTarget, lines, rawSourceSnapshot(index, session), signal);
 }
 
 function reconstructClaudeRawRecord(session, raw, lineNumber, line) {

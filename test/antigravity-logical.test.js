@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const i18n = require('../src/shared/i18n');
 const {
   identityPart,
   antigravityRawRef,
@@ -11,6 +12,7 @@ const {
   decodeCompactArgs,
   makeAntigravitySession,
 } = require('../src/antigravity-logical');
+const { buildAntigravityEventDetail } = require('../src/antigravity-detail');
 const {
   validateCanonicalLogicalEventShape,
   validateCanonicalRawEventShape,
@@ -45,6 +47,11 @@ function makeDoc(rows, { conversationId = 'conv-1', transcriptVariant = 'full' }
 
 const SOURCE_FILE = 'conv-1/.system_generated/logs/transcript_full.jsonl';
 const COMPACT_SOURCE_FILE = 'conv-1/.system_generated/logs/transcript.jsonl';
+
+function detailReader(t, doc, session) {
+  t.mock.method(require('../src/antigravity'), 'snapshotForSession', async () => doc);
+  return (event, locale = 'en') => buildAntigravityEventDetail({}, session, event.id, event.layer, { locale });
+}
 
 test('helpers encode identity, raw refs, timestamps, and tool classifications', () => {
   assert.equal(identityPart('a/b:c-1_2'), 'a%002fb%003ac-1_2');
@@ -164,7 +171,9 @@ test('maps all record types and enforces empty-reasoning Protocol isolation', ()
   assert.ok(session.logicalEvents.some((e) => e.layer === 'protocol' && e.subtype === 'antigravity_system_message'));
   assert.ok(session.logicalEvents.some((e) => e.layer === 'protocol' && e.subtype === 'antigravity_usage' && !Object.hasOwn(e, 'cacheObservation')));
   assert.ok(session.logicalEvents.some((e) => e.layer === 'protocol' && e.subtype === 'antigravity_empty_response'));
-  assert.ok(session.logicalEvents.some((e) => e.layer === 'protocol' && e.subtype === 'malformed_json'));
+  const malformed = session.logicalEvents.find((e) => e.layer === 'protocol' && e.subtype === 'malformed_json');
+  assert.equal(i18n.logicalEventLabel(malformed, 'zh-CN'), '无效的 JSON 记录');
+  assert.equal(i18n.rawRecordLabel('malformed_json', 'zh-CN'), 'malformed_json');
   assert.ok(session.logicalEvents.some((e) => e.layer === 'protocol' && e.subtype === 'FUTURE_EVENT'));
 
   const emptyThoughts = session.logicalEvents.filter((e) => e.kind === 'reasoning' && e.layer === 'protocol');
@@ -172,6 +181,7 @@ test('maps all record types and enforces empty-reasoning Protocol isolation', ()
   for (const empty of emptyThoughts) {
     assert.equal(empty.subtype, 'thinking');
     assert.equal(empty.label, 'Empty reasoning');
+    assert.equal(i18n.logicalEventLabel(empty, 'zh-CN'), '空推理');
     assert.equal(empty.hasReadableReasoning, false);
     assert.equal(empty.searchText, '');
     assert.equal(empty.preview, '');
@@ -180,10 +190,13 @@ test('maps all record types and enforces empty-reasoning Protocol isolation', ()
   const readableThoughts = session.logicalEvents.filter((e) => e.kind === 'reasoning' && e.layer === 'main');
   assert.equal(readableThoughts.length, 1);
   assert.equal(readableThoughts[0].hasReadableReasoning, true);
+  assert.equal(i18n.logicalEventLabel(readableThoughts[0], 'zh-CN'), '推理');
+  assert.equal(i18n.eventKindLabel('thinking', 'zh-CN'), '推理');
+  assert.equal(i18n.rawRecordLabel('thinking', 'zh-CN'), 'thinking');
   assert.equal(readableThoughts[0].searchText, 'REAL_THOUGHT');
 });
 
-test('pairs K===1 && M===1 sequentially and keeps K>1 batches uncorrelated with bidirectional event_refs', () => {
+test('pairs K===1 && M===1 sequentially and keeps K>1 batches uncorrelated with bidirectional event_refs', async (t) => {
   const doc = makeDoc([
     {
       step_index: 1,
@@ -289,6 +302,16 @@ test('pairs K===1 && M===1 sequentially and keeps K>1 batches uncorrelated with 
   const badOrderCmd = session.logicalEvents.find((e) => e.preview === 'bad-order-cmd');
   assert.equal(badOrderCmd.antigravity.pairing, 'unpaired_results');
   assert.equal(badOrderCmd.status, 'incomplete');
+  const detail = detailReader(t, doc, session);
+  for (const [call, count] of [[badOrderCmd, 1], [multiGenericCmd, 2]]) {
+    const en = await detail(call);
+    const zh = await detail(call, 'zh-CN');
+    assert.equal(en.inspectorSections.find((s) => s.type === 'event_refs').items.length, count);
+    assert.equal(en.timelineSections.find((s) => s.type === 'notice').text,
+      'No unique match could be established for this call. See Inspector for linked records.');
+    assert.equal(zh.timelineSections.find((s) => s.type === 'notice').text,
+      '无法将后续结果与此调用唯一配对。请在检查器查看关联记录。');
+  }
 });
 
 test('marks subagent input and populates derived relationship metadata', () => {
@@ -368,6 +391,36 @@ test('handles compact transcript fallback, truncated_fields, secondary-stringifi
   assert.equal(session.counts.planArtifacts, 1);
 });
 
+test('compact arguments decode only known tool arrays and preserve JSON-shaped file text in Detail', async (t) => {
+  const content = '  {"a":1}\n';
+  const edit = { Target: '[]', Replacement: '{}', ['__proto__']: { Path: '/not-recorded' } };
+  const calls = [
+    { name: 'write_file', args: { Content: content } },
+    { name: 'edit_file', args: JSON.stringify(edit) },
+    { name: 'multi_replace_file_content', args: { ReplacementChunks: '[{"TargetContent":"[]","ReplacementContent":"{}"}]' } },
+    { name: 'ask_question', args: { questions: '[{"question":"Continue?"}]' } },
+    { name: 'manage_subagents', args: { ConversationIds: '["child"]' } },
+    { name: 'mcp_other', args: { questions: '[]', foo: '{"a":1}' } },
+  ];
+  const doc = makeDoc([{ type: 'PLANNER_RESPONSE', tool_calls: calls }], { transcriptVariant: 'compact' });
+  const session = makeAntigravitySession(doc, COMPACT_SOURCE_FILE);
+  const detail = detailReader(t, doc, session);
+  const events = session.logicalEvents.filter((e) => e.toolName);
+  const [write, change, chunks, , , other] = events;
+  assert.deepEqual(events.map((e) => e.antigravity.decodedArgKeys),
+    [undefined, undefined, ['ReplacementChunks'], ['questions'], ['ConversationIds'], undefined]);
+  assert.deepEqual(change.antigravity.arguments, edit);
+  assert.deepEqual(change.touchedFiles, []);
+  assert.deepEqual(other.antigravity.arguments, calls[5].args);
+  assert.deepEqual(session.rawEvents[0].parsed.tool_calls, calls);
+  for (const [event, expected] of [[write, [content]], [change, ['[]', '{}']], [chunks, ['[]', '{}']]]) {
+    const { timelineSections } = await detail(event);
+    assert.deepEqual(timelineSections.filter((s) => s.type === 'code').map((s) => s.code), expected);
+  }
+  assert.equal(decodeCompactArgs({ steps: '{}' }, 'compact', 'update_steps').args.steps, '{}');
+  assert.equal(decodeCompactArgs({ steps: '[]' }, 'full', 'update_steps').args.steps, '[]');
+});
+
 test('handles deeply nested JSON without stack overflow while keeping inner text searchable', () => {
   let deep = { leaf: 'DEEP_NEEDLE_9482' };
   for (let i = 0; i < 400; i += 1) deep = { nested: deep };
@@ -386,6 +439,30 @@ test('handles deeply nested JSON without stack overflow while keeping inner text
   assert.ok(session.rawEvents[0].searchText.includes('DEEP_NEEDLE_9482'));
   assert.doesNotThrow(() => sanitizeAntigravityValue(deep));
   assert.match(JSON.stringify(event.antigravity.arguments), /nested detail value omitted/);
+});
+
+test('only generated planner fallback text is localized, even when recorded text is identical', async (t) => {
+  const failure = 'The recorded model response reports failure without an error message.';
+  const empty = 'Empty recorded planner response';
+  const doc = makeDoc([
+    { type: 'PLANNER_RESPONSE', status: 'ERROR' },
+    { type: 'PLANNER_RESPONSE', status: 'DONE' },
+    { type: 'PLANNER_RESPONSE', status: 'ERROR', error: failure },
+    { type: 'PLANNER_RESPONSE', status: 'DONE', content: empty },
+  ]);
+  const session = makeAntigravitySession(doc, SOURCE_FILE);
+  const detail = detailReader(t, doc, session);
+  const expected = [
+    [failure, '记录显示模型响应失败，但未提供错误信息。'],
+    [empty, '记录的规划器响应为空。'],
+    [failure, failure],
+    [empty, empty],
+  ];
+  for (const [index, [en, zh]] of expected.entries()) {
+    const event = session.logicalEvents[index];
+    assert.ok((await detail(event)).timelineSections[0].html.includes(en));
+    assert.ok((await detail(event, 'zh-CN')).timelineSections[0].html.includes(zh));
+  }
 });
 
 test('a failed model response adds one Main error with its reason and keeps recorded content', () => {

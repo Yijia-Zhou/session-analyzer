@@ -62,6 +62,8 @@ for (const width of [1440, 390]) test(`native pi saved images in source order ($
     eventId(3, 'block:0'), assistantImageId, eventId(3, 'block:2'), callId, unsupportedId]);
   await page.locator('[data-main-presentation="trajectory"]').click();
 
+  const { snapshotId } = await page.evaluate(() => window.sessionAnalyzer.getSnapshot());
+  assert.ok(snapshotId);
   const open = async (id) => {
     if (width < 760) await page.locator('button[data-mobile-view="events"]').click();
     const target = page.locator(`[data-trajectory-event-id="${id}"]`).first();
@@ -73,11 +75,16 @@ for (const width of [1440, 390]) test(`native pi saved images in source order ($
   };
   for (const [id, previewId] of [[userImageId, 'image-2-1'], [assistantImageId, 'image-3-1'], [callId, 'image-5-1']]) {
     await open(id);
-    const preview = page.locator(`#detail .imagePreviewGrid img[src$="/${previewId}"]`);
+    const preview = page.locator(`#detail .imagePreviewGrid img[src*="/${previewId}?"]`);
     await preview.waitFor();
+    const url = new URL(await preview.getAttribute('src'), page.url());
+    assert.deepEqual(url.searchParams.getAll('indexRevision'), ['1']);
+    assert.deepEqual(url.searchParams.getAll('snapshotId'), [snapshotId]);
+    assert.ok(url.pathname.includes('/image-previews/live/'));
     await preview.scrollIntoViewIfNeeded();
     await page.waitForFunction((suffix) => {
-      const image = [...document.querySelectorAll('#detail .imagePreviewGrid img')].find((item) => item.src.endsWith(suffix));
+      const image = [...document.querySelectorAll('#detail .imagePreviewGrid img')]
+        .find((item) => new URL(item.src).pathname.endsWith(suffix));
       return image?.complete && image.naturalWidth === 1 && image.naturalHeight === 1;
     }, `/${previewId}`);
     assert.equal(await preview.getAttribute('loading'), 'lazy');
@@ -102,6 +109,7 @@ for (const width of [1440, 390]) test(`native pi saved images in source order ($
   assert.equal((await rawResponse.json()).raw, rawLines[1], 'physical Raw readback retains the exact original image record');
   for (const response of imageResponses) {
     assert.equal(response.status(), 200);
+    assert.equal(response.headers()['x-snapshot-id'], snapshotId);
     assert.equal(response.headers()['content-type'], 'image/png');
   }
   assert.ok(imageResponses.length >= 3);

@@ -3,7 +3,7 @@
 const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { createEmptyMaterializedPresentationIndexes, INDEXED_SESSION_COUNT_FIELDS } = require('./canonical-contract');
 const { sanitizeLogicalDetailValue, redactEmbeddedDataUrls, EMBEDDED_BASE64_MARKER } = require('./shared/logical-detail-sanitizer');
-const { projectSearchJson } = require('./search-json');
+const { createResourceSearch } = require('./search-json');
 const { fsPathApi } = require('./shared/fs-path');
 
 const string = (value) => typeof value === 'string' ? value : '';
@@ -16,8 +16,7 @@ const FILE_ACTIVITIES = new Map([['Read', 'read'], ['Write', 'write'], ['Edit', 
 const TASK_IDENTIFIER = /^[A-Za-z0-9_-]{1,256}$/u;
 const TASK_TERMINAL_STATUS = { completed: 'success', failed: 'failed', killed: 'cancelled' };
 const TASK_TERMINAL_FIELDS = /^<task-notification>\s*<task-id>([^<>]+)<\/task-id>\s*<tool-use-id>([^<>]+)<\/tool-use-id>\s*<output-file>([^<>]+)<\/output-file>\s*<status>(completed|failed|killed)<\/status>\s*<summary>([^<>]+)<\/summary>\s*<\/task-notification>$/u;
-const searchPolicy = { opaqueTypes: MEDIA_TYPES, excludedKeys: OMIT_KEYS, redactString: redactEmbeddedDataUrls };
-const search = (value) => projectSearchJson(value, searchPolicy);
+const search = createResourceSearch({ opaqueTypes: MEDIA_TYPES, excludedKeys: OMIT_KEYS, redactString: redactEmbeddedDataUrls });
 
 function iso(value) {
   if (!['string', 'number'].includes(typeof value)) return '';

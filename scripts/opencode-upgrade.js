@@ -67,7 +67,9 @@ function checkReplyStorage(sql, { messageID, answer, writer }) {
   const split = sql.parts.some(part => part.message_id === messageID && hasAnswer(JSON.parse(part.data)));
   assert.notEqual(inline, split, 'expected the answer in exactly one storage location');
   if (writer === '2.2.2') assert.ok(inline, 'expected inline text');
-  if (writer === '2.4.6' || writer === '2.5.1') assert.ok(split, 'expected session_part text');
+  if (['2.4.6', '2.5.1', '2.6.4', '2.6.5', '2.6.6', '2.6.7'].includes(writer)) {
+    assert.ok(split, 'expected session_part text');
+  }
 }
 
 const shared = 'ses_upgrade_shell';
@@ -90,10 +92,12 @@ async function writeHistory(request, project, marker, step, answer) {
   return { id, marker, messages, reply };
 }
 
-async function verifyHistory(request, dbPath, project, snapshots, imports) {
+async function verifyHistory(request, dbPath, project, snapshots, imports, version) {
   const index = await buildOpenCodeIndex({ sourceHome: dbPath, repoRoot: project, snapshotBase: snapshots });
   try {
     const sql = inspectDatabase(dbPath, shared);
+    // Check the original session, not just rows created after the upgrade.
+    if (version === '2.6.7') assert.ok([0, 1].includes(sql.session.doorbell), 'expected migrated session_v2.doorbell');
     const shell = await readApiMessages(request, shared);
     compareApiRows(shell, sql.rows, sql.parts);
     const commands = shell.filter(message => message.type === 'shell');
@@ -168,7 +172,7 @@ async function upgrade(chain) {
           console.log(JSON.stringify({ version: v, expectedRejection: 'OPENCODE_SCHEMA_UNSUPPORTED' }));
           continue;
         }
-        const result = await verifyHistory(request, env.OPENCODE_DB, project, path.join(root, 'snapshots'), imports);
+        const result = await verifyHistory(request, env.OPENCODE_DB, project, path.join(root, 'snapshots'), imports, v);
         console.log(JSON.stringify({ version: v, ...result }));
       } finally {
         local?.close();

@@ -23,14 +23,20 @@
     "browser-pagination.test.js",
     "browser-search.test.js",
     "browser-source-switching.test.js",
+    "fold-preferences.test.js",
     "project-path-policy.test.js",
     "static-export.test.js"
   ],
   "navigation-evidence": [
+    "project-counts.test.js",
     "browser-navigation.test.js",
     "history-evidence.test.js",
     "page-api.test.js",
+    "snapshot-reads.test.js",
+    "project-job-observation.test.js",
+    "source-read-failures.test.js",
     "recorded-configuration.test.js",
-    "turn-lineage.test.js"
+    "turn-lineage.test.js",
+    "unavailable-sessions.test.js"
   ]
 }

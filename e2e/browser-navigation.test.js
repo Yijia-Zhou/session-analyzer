@@ -19,6 +19,7 @@ const {
   openApp,
   writeJsonl,
   fillSearch,
+  clearAllSearch,
   addSearchFilter,
   switchToProjectScope,
 } = require('./browser-helpers');
@@ -938,7 +939,10 @@ test('collaboration refresh clears history when the selected session is no longe
     await route.fulfill({ response, json: data });
   });
   await page.locator('#sortSelect').selectOption('started-asc');
-  await page.waitForLoadState('networkidle');
+  await page.waitForFunction((previous) => {
+    const selected = document.querySelector('.sessionItem.active');
+    return selected && selected.dataset.sessionId !== previous;
+  }, childId);
   assert.notEqual(await page.locator('.sessionItem.active').getAttribute('data-session-id'), childId);
   assert.equal(await page.locator('[data-reading-back]').count(), 0);
 });
@@ -1135,6 +1139,168 @@ test('collaboration return settles delayed Inspector navigation before restoring
     }
     await page.unroute(`**/api/sessions/${parentId}/timeline?*`, routeHandler);
   }
+});
+
+async function openCollaborationFind(t, presentation, surface) {
+  const { index, parentId, childId, eventId } = await makeCollaborationNavigationFixture(t, { repeatedWait: true });
+  const { page, requestedUrls } = await openApp(t, index, { locale: 'en' });
+  await page.locator(`[data-session-id="${parentId}"]`).click();
+  await page.locator('#mainPresentationControl [data-main-presentation="timeline"]').click();
+  const card = `#timeline .event[data-event-id="${eventId}"]`;
+  await page.locator(card).click();
+  await page.locator('#detail .collaborationBlock').waitFor();
+  await page.locator(`#mainPresentationControl [data-main-presentation="${presentation}"]`).click();
+  const owner = surface === 'card' ? card : '#detail';
+  const group = presentation === 'timeline' && surface === 'inspector' ? 'collaborationTargets' : 'collaborationStatuses';
+  const action = page.locator(`${owner} .${group} [data-open-collaboration-session="${childId}"]`);
+  await action.waitFor();
+  await page.locator('#detail .navStatus').waitFor({ state: 'detached' });
+  const focused = () => action.evaluate(element => element === document.activeElement);
+  const childLoads = () => requestedUrls.filter(value => {
+    const url = new URL(value, 'http://local');
+    return url.pathname === `/api/sessions/${childId}/timeline` && url.searchParams.get('limit') === '150';
+  }).length;
+  async function hold(query) {
+    const gate = deferred();
+    const started = deferred();
+    const sent = deferred();
+    t.after(() => gate.resolve());
+    await page.route(url => url.pathname === `/api/sessions/${parentId}/timeline`
+      && (url.searchParams.get('q') || '') === query && url.searchParams.get('offset') === '0'
+      && url.searchParams.get('limit') === '150', async route => {
+      const response = await route.fetch();
+      started.resolve(response.status());
+      const fail = await gate.promise;
+      await route.fulfill(fail ? { status: 503, json: { error: 'Delayed failure' } } : { response });
+      sent.resolve();
+    }, { times: 1 });
+    if (query) await fillSearch(page, query);
+    else await clearAllSearch(page);
+    assert.equal(await started.promise, 200);
+    await action.focus();
+    assert.equal(await focused(), true);
+    return async (fail = false) => {
+      gate.resolve(fail);
+      await sent.promise;
+      if (!fail) {
+        await page.waitForFunction(() => /^Loaded \d+$/.test(document.querySelector('#loadMoreBtn')?.textContent || ''));
+        await page.locator('#detail .navStatus').waitFor({ state: 'detached' });
+      }
+    };
+  }
+  return { page, parentId, eventId, action, focused, hold, childLoads, owner };
+}
+
+for (const [presentation, surface] of [['timeline', 'card'], ['timeline', 'inspector'], ['trajectory', 'inspector']]) {
+  test(`collaboration find preserves the exact ${presentation} ${surface} action before and after Enter`, async t => {
+    const { page, parentId, eventId, focused, childLoads, hold } = await openCollaborationFind(t, presentation, surface);
+    for (const [i, query] of ['recorded result', 'Child recorded result'].entries()) {
+      const release = await hold(query);
+      if (!i) await release();
+      assert.equal(await focused(), true);
+      const top = await page.locator('.timelinePane').evaluate(pane => pane.scrollTop);
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('#timeline')?.textContent.includes('Child own work'));
+      if (i) await release(true);
+      assert.equal(childLoads(), i + 1);
+      await page.locator('#sessionHeader [data-reading-back]').click();
+      await page.waitForFunction(({ parentId, eventId }) =>
+        document.querySelector('.sessionItem.active')?.dataset.sessionId === parentId
+        && document.querySelector(`[data-event-id="${CSS.escape(eventId)}"].selected, [data-trajectory-event-id="${CSS.escape(eventId)}"].selected`)
+        && !document.querySelector('[data-reading-back]'), { parentId, eventId });
+      await page.waitForFunction(top => Math.abs(document.querySelector('.timelinePane').scrollTop - top) < 3, top);
+      assert.equal(await page.locator('#searchInput').inputValue(), query);
+      assert.equal(await focused(), true);
+      assert.doesNotMatch(await page.locator('body').innerText(), /Delayed failure/);
+    }
+  });
+}
+
+test('collaboration find respects a moved focus and falls back when the exact action disappears', async t => {
+  const { page, action, hold, owner, childLoads } = await openCollaborationFind(t, 'timeline', 'card');
+  const release = await hold('recorded result');
+  await page.locator('#searchInput').click();
+  await release();
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'searchInput');
+
+  const tab = await hold('Child recorded');
+  await page.keyboard.press('Tab');
+  const moved = await page.evaluate(() => document.activeElement.dataset.openCollaborationSession);
+  assert.ok(moved);
+  await tab();
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.openCollaborationSession), moved);
+
+  const finish = await hold('Child recorded result');
+  // This old action will be absent from the real response. Another link to
+  // the same child survives both in this card and in the subsequent event.
+  await action.evaluate(button => { button.dataset.collaborationAction = 'status:retired'; });
+  await finish();
+  assert.ok(await page.locator(`${owner} .eventToggle`).evaluate(node => node === document.activeElement));
+  assert.equal(childLoads(), 0);
+});
+
+test('a failed or obsolete collaboration find never activates a link or steals focus from a new query', async t => {
+  const { page, hold, focused, childLoads } = await openCollaborationFind(t, 'timeline', 'card');
+  const failed = await hold('recorded result');
+  await failed(true);
+  await page.locator('[data-session-read-error]').waitFor();
+  assert.equal(await focused(), true);
+
+  const obsolete = await hold('Child recorded');
+  const replaced = page.waitForResponse(response => new URL(response.url()).searchParams.get('q') === 'Other recorded result'
+    && new URL(response.url()).searchParams.get('limit') === '150');
+  await fillSearch(page, 'Other recorded result');
+  assert.equal((await replaced).status(), 200);
+  await page.waitForFunction(() => /^Loaded \d+$/.test(document.querySelector('#loadMoreBtn')?.textContent || ''));
+  await obsolete(true);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'searchInput');
+  assert.equal(await page.locator('[data-session-read-error]').count(), 0);
+  assert.equal(childLoads(), 0);
+});
+
+for (const view of ['Inspector', 'Raw']) {
+  test(`collaboration find keeps the mobile Timeline visible when its ${view} refreshes`, async t => {
+    const { page, hold, focused } = await openCollaborationFind(t, 'timeline', 'card');
+    if (view === 'Raw') {
+      await page.locator('#detail [data-detail-action="raw"]').click();
+      await page.locator('#detail .rawRefsView').waitFor();
+    }
+    await page.setViewportSize({ width: 390, height: 900 });
+    await page.locator('button[data-mobile-view="events"]').click();
+    const release = await hold('recorded result');
+    const before = await page.evaluate(() => window.scrollY);
+    assert.ok(before > 0);
+    await release();
+    assert.equal(await page.locator('body').getAttribute('data-mobile-view'), 'events');
+    assert.equal(await focused(), true);
+    assert.ok(Math.abs(await page.evaluate(() => window.scrollY) - before) < 3);
+  });
+}
+
+for (const query of ['recorded result', '']) {
+  test(`collaboration find keeps a card action as the transient Inspector closes on ${query || 'Clear all'}`, async t => {
+    const { page, hold, focused } = await openCollaborationFind(t, 'timeline', 'card');
+    await fillSearch(page, 'Parent navigation context');
+    await page.waitForSelector('#timeline .searchMark');
+    await page.locator('.searchInlineMatches [data-search-match-nav="next"]').click();
+    await page.waitForFunction(() => document.querySelector('#timeline .event.selected')?.textContent.includes('Parent navigation context'));
+    const release = await hold(query);
+    await release();
+    assert.equal(await page.locator('body').getAttribute('data-detail-view'), 'profileRules');
+    assert.equal(await focused(), true);
+  });
+}
+
+test('collaboration find falls back to search when the transient Inspector action disappears', async t => {
+  const { page, hold } = await openCollaborationFind(t, 'timeline', 'inspector');
+  await page.locator('#detail [data-detail-action="close"]').click();
+  await fillSearch(page, 'Child recorded result');
+  await page.locator('.searchInlineMatches [data-search-match-nav="next"]').click();
+  await page.locator('#detail .collaborationBlock').waitFor();
+  const release = await hold('Parent navigation context');
+  await release();
+  assert.equal(await page.locator('body').getAttribute('data-detail-view'), 'profileRules');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'searchInput');
 });
 
 test('collaboration navigation opens each confirmed target and restores reading context in both presentations', withNavigationDiagnostics(async (t, diagnostics) => {

@@ -228,6 +228,10 @@ test('static route responses match a fixed Codex viewer over a synthetic snapsho
     }
     const projected = fromState ? portableStatePayload(body, client.config, codexHome) : normalize(body);
     const actual = await client.request(staticRoute);
+    if (fromState) {
+      assert.ok(body.snapshotId);
+      assert.equal(Object.hasOwn(actual, 'snapshotId'), false);
+    }
     assert.deepEqual(actual, projected, staticRoute);
     return actual;
   }

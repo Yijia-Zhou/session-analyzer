@@ -5,6 +5,7 @@ const SOURCE_ADAPTER_DESCRIPTOR_KEYS = Object.freeze([
   'label',
   'homeOption',
   'homeLabel',
+  'countUnits',
   'sessionLifecycle',
   'legacyRawLookup',
   'defaultHome',
@@ -36,6 +37,11 @@ const SESSION_LIFECYCLE = Object.freeze({
   INDEXED_MATERIALIZED: 'indexed-materialized-v1',
 });
 
+// What an adapter's counters count: the inputs it selects and indexes, and the
+// entries that one input can add to the index.
+const COUNT_UNITS = Object.freeze({ input: Object.freeze(['file', 'session']), session: Object.freeze(['session', 'branch']) });
+const DEFAULT_COUNT_UNITS = Object.freeze({ input: 'file', session: 'session' });
+
 const SESSION_LIFECYCLES = new Set(Object.values(SESSION_LIFECYCLE));
 const ASYNC_FUNCTION_PROTOTYPE = Object.getPrototypeOf(async function asyncValidatorPrototype() {});
 const GENERATOR_FUNCTION_PROTOTYPE = Object.getPrototypeOf(function* validatorGeneratorPrototype() {});
@@ -46,6 +52,7 @@ const REQUIRED_QUERY_OPERATIONS = Object.freeze([
   'filterSessions',
   'filtersFromSearchParams',
   'getEvent',
+  'getFileActivity',
   'getTimeline',
   'getTimelineAsync',
   'indexPresentation',
@@ -212,6 +219,18 @@ function unsupportedLegacyRawRead() {
   return Promise.resolve(null);
 }
 
+function validateCountUnits(value, kind) {
+  if (value === undefined) return DEFAULT_COUNT_UNITS;
+  assertPlainDataObject(value, `adapter ${kind}.countUnits`);
+  const units = { ...DEFAULT_COUNT_UNITS, ...value };
+  for (const key of Object.keys(units)) {
+    if (!COUNT_UNITS[key]?.includes(units[key])) {
+      throw adapterContractError(`adapter ${kind}.countUnits.${key} is not supported`);
+    }
+  }
+  return Object.freeze(units);
+}
+
 function defineSourceAdapter(descriptor) {
   assertPlainDataObject(descriptor, 'source adapter descriptor');
   for (const key of Object.keys(descriptor)) {
@@ -224,6 +243,7 @@ function defineSourceAdapter(descriptor) {
   const label = requireNonEmptyString(descriptor.label, `adapter ${kind}.label`);
   const homeOption = requireNonEmptyString(descriptor.homeOption, `adapter ${kind}.homeOption`);
   const homeLabel = requireNonEmptyString(descriptor.homeLabel, `adapter ${kind}.homeLabel`);
+  const countUnits = validateCountUnits(descriptor.countUnits, kind);
   const sessionLifecycle = validateSessionLifecycle(descriptor.sessionLifecycle, kind);
   const legacyRawLookup = descriptor.legacyRawLookup === undefined ? 'unsupported' : descriptor.legacyRawLookup;
   if (!['indexed', 'unsupported'].includes(legacyRawLookup)) {
@@ -315,6 +335,7 @@ function defineSourceAdapter(descriptor) {
     label,
     homeOption,
     homeLabel,
+    countUnits,
     sessionLifecycle,
     legacyRawLookup,
     defaultHome: descriptor.defaultHome,

@@ -10,6 +10,7 @@ const {
   unsupportedLegacyRawRead,
   unsupportedLegacyRawResolver,
 } = require('../src/source-adapter-contract');
+const { getSourceAdapter } = require('../src/source-adapters');
 
 function queryContract() {
   return {
@@ -17,6 +18,7 @@ function queryContract() {
     filterSessions() {},
     filtersFromSearchParams() {},
     getEvent() {},
+    getFileActivity() {},
     getTimeline() {},
     async getTimelineAsync() {},
     indexPresentation() {},
@@ -46,6 +48,20 @@ function descriptor(overrides = {}) {
     ...overrides,
   };
 }
+
+test('registration requires file activity without changing the original adapter', () => {
+  const pi = getSourceAdapter('pi');
+  for (const badValue of [undefined, null, 7]) {
+    const query = { ...pi.query, getFileActivity: badValue };
+    if (badValue === undefined) delete query.getFileActivity;
+    assert.throws(() => createSourceAdapterRegistry([{ ...pi, query }]),
+      (error) => error.code === 'SOURCE_ADAPTER_CONTRACT_VIOLATION'
+        && /query\.getFileActivity must be a function/.test(error.message));
+  }
+  const original = createSourceAdapterRegistry([pi]).get('pi');
+  assert.equal(typeof original.query.getFileActivity, 'function');
+  assert.equal(original.query.getFileActivity, pi.query.getFileActivity);
+});
 
 test('source adapter descriptor fills only the bounded shared unsupported operations', async () => {
   const adapter = defineSourceAdapter(descriptor());

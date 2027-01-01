@@ -6,6 +6,34 @@
 
 - Add native Antigravity history (`--source antigravity`, `--antigravity-home`) using plaintext `transcript_full.jsonl` with `transcript.jsonl` compact fallback, a read-only `conversation_summaries.db` snapshot, optional `annotations/<id>.pbtxt` title fallback, conservative single-call pairing with `event_refs` for parallel batches, empty-reasoning Protocol isolation, multi-root lexical `file://` workspaces, and confirmed subagent navigation.
 
+- Project and Timeline search now show the same snippet even when long stretches of whitespace separate the words in a match.
+
+- Raw search in the viewer and History now finds DeepSeek Harness format 4 records by image or file name without opening the attachment.
+
+- Show the saved environment ID from DeepSeek Harness 0.4.0-rc.2 in Protocol and keep the session in its original project. Refresh now skips JSONL folders left behind during deletion.
+
+- Read fresh and upgraded OpenCode 2.6.5–2.6.7 databases with the new `session_v2.doorbell` column. Earlier sessions remain searchable after OpenCode migrates the database.
+
+- When search results arrive, the focused collaboration button stays ready for Enter in Timeline and Trajectory.
+
+- Project search jumps straight to the match and keeps it visible as other details load. The page stops jumping back when you scroll, select another event, expand or collapse a card, or retry loading its details.
+
+- When an indexing status check fails, the viewer retries temporary errors and lets you continue checking the same job. If the result cannot be loaded, the viewer tells you that indexing finished.
+
+- Manual folds now stay with their project and transcript source. Reopening the same project restores your choices. Older choices with no project information start fresh. Each static export version keeps its own folds.
+
+- History now distinguishes a pi result shortened by the viewer from a result marked as truncated in the saved record. Shared Detail limits preserve whole characters at an emoji boundary.
+
+- Keep readable sessions available when another JSONL file is in use, denied or unreadable. This covers Codex, Claude Code, DeepSeek Harness JSONL, pi, Qoder, WorkBuddy and Antigravity. A reindex names the sessions it could not read and keeps the warning until they return or are confirmed as removed. If the open session is affected, the viewer waits for your choice. The previous index stays in use when nothing can be read or a missing session cannot be explained.
+
+- Reading a session now tells you whether its source file is in use, denied or changed. A file in use or denied offers a retry that keeps the current index; a changed or missing file asks for a reindex. DeepSeek Harness JSONL files can also need a reindex after a permission change. This covers sessions, Timeline, Detail, Raw and image previews from every source, and Codex jumps to a parent or root turn. History reports `INDEXED_SOURCE_UNAVAILABLE` with a reason, and keeps `STALE_REFERENCE` for evidence that changed. A reindex button from an older view no longer affects a project you opened since.
+
+- An unexpected read error on a compressed Codex transcript no longer counts as damaged content. As with uncompressed transcripts, the project list or index then fails to load, and a refresh keeps the previous index instead of dropping the session.
+
+- When a session fails to load for another reason, such as a busy DeepSeek SQLite database, the viewer no longer shows the previous session's statistics or touched files, and a successful retry clears the error. Retrying a project search result also opens its match. Long error messages in the project header are shown in full.
+
+- The project chooser now marks session counts as estimates, because indexing can reject copies or combine files. Progress names what it counts and reaches 100% only when the index is in use.
+
 - DeepSeek Harness now keeps reasoning and tool previews out of assistant reply bodies, including interrupted streams. Search again to refresh stale references to affected sessions.
 
 - Keep empty and whitespace-only reasoning out of Main, its counts and History message bodies. Expanding an empty Claude Code block no longer shows the adjacent answer or skill name. Search again to refresh older OpenCode references or stale references to sessions whose event layers changed.
@@ -51,6 +79,34 @@
 ### 中文
 
 - 新增原生 Antigravity 历史支持（`--source antigravity`、`--antigravity-home`）：优先读取明文 `transcript_full.jsonl`（缺失时回退紧凑版 `transcript.jsonl`），结合只读 `conversation_summaries.db` 快照与可选 `annotations/<id>.pbtxt` 标题回退，提供单调用保守配对与并行批处理 `event_refs` 关联、空推理 Protocol 隔离、多根词法 `file://` 工作区及已确认子代理导航。
+
+- 即使命中词之间有很长的空白，项目搜索和时间线搜索也会显示相同的命中片段。
+
+- 在查看器和 History 的 Raw 搜索中，可按图片或文件名找到对应的 DeepSeek Harness 格式 4 记录。搜索时不打开附件。
+
+- 在 Protocol 中显示 DeepSeek Harness 0.4.0-rc.2 记录的已保存环境 ID，保留会话原有的项目归属。刷新时跳过删除过程中残留的 JSONL 目录。
+
+- 支持读取带有 `session_v2.doorbell` 列的 OpenCode 2.6.5–2.6.7 新建库和升级库。OpenCode 迁移数据库后，仍可搜索早期会话。
+
+- 在时间线或轨迹视图中，搜索结果返回后仍可按回车键打开已聚焦的协作会话。
+
+- 打开项目搜索结果时直接定位命中项，其他详情加载时保持命中项可见。滚动、改选事件、展开或收起卡片、重试加载详情后，页面不再自动跳回。
+
+- 查看器会对临时的索引状态查询错误进行重试，并允许继续查询同一任务。如果索引已完成但结果无法加载，查看器会说明这一情况。
+
+- 手动折叠状态现在按项目和转录来源分别保存，重新打开同一项目时会恢复。旧记录缺少项目归属，升级后需要重新设置。每个版本的静态导出也会单独保存折叠状态。
+
+- History 现在分别标明 pi 结果是否被查看器截短，以及保存时是否已经标记为截断。共享详情上限恰好落在表情符号中间时，会保留完整字符。
+
+- 某个 JSONL 文件被占用、拒绝访问或无法读取时，其他可读会话仍可使用。适用于 Codex、Claude Code、DeepSeek Harness JSONL、pi、Qoder、WorkBuddy 和 Antigravity。重新索引会列出无法读取的会话，并保留警告，直到会话恢复可读或确认已删除。当前打开的会话受影响时，查看器等待你选择。若没有任何会话可读，或无法确定会话为何缺失，则继续使用原索引。
+
+- 阅读会话时，界面会说明来源文件是被占用、拒绝访问还是已改变。被占用或拒绝访问时可重试读取，沿用当前索引；文件已改变或消失时提示重新索引。DeepSeek Harness 的 JSONL 文件在权限变动后也可能需要重新索引。适用于所有来源的会话、时间线、详情、Raw 和图片预览，以及 Codex 中到父级或根 turn 的跳转。History 以 `INDEXED_SOURCE_UNAVAILABLE` 及原因报告前一种情况，证据改变时仍使用 `STALE_REFERENCE`。旧视图中的重新索引按钮不再影响之后打开的项目。
+
+- 读取 Codex 压缩转录时遇到意外错误，不再视为内容损坏。与未压缩转录一样，此时项目列表或索引会加载失败；刷新保留原索引，不再丢掉该会话。
+
+- 因其他原因（例如 DeepSeek SQLite 数据库被占用）未能加载会话时，不再显示上一会话的统计或涉及文件，重试成功后错误提示随之消失。重试项目搜索结果时，也会定位到其命中。项目标题区的长错误信息现在会完整显示。
+
+- 项目选择器现在把会话数标为估计值，因为索引时可能排除副本或合并文件。进度会说明计数单位，只有索引投入使用后才到 100%。
 
 - DeepSeek Harness 的助手回复正文不再混入推理和工具预览，中断流也按此规则处理。受影响会话的旧引用若失效，请重新搜索。
 

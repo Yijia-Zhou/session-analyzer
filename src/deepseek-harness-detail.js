@@ -162,6 +162,16 @@ function deepSeekProtocolFacts(type, data, ignorable) {
   switch (type) {
     case 'system/message':
       return systemPromptFacts(data.message);
+    case 'environment/change': {
+      const id = recordedText(data.id);
+      if (!id) return null;
+      return {
+        title: 'Session environment recorded',
+        // Raw search also matches the preview. Redact before display truncation.
+        preview: sanitizeLogicalDetailValue(data.id, { marker: '[data URL omitted]' }),
+        entries: [{ key: 'Environment ID', value: id }],
+      };
+    }
     case 'working-directory/change':
     case 'workspace-root/change': {
       const cwd = recordedDirectory(data.cwd);

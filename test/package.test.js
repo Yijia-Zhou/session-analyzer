@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const childProcess = require('node:child_process');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const {
@@ -252,6 +253,86 @@ test('packaged third-party notice preserves the Highlight.js and KaTeX licenses 
   }
 });
 
+test('the checkout omits the retired Windows restart shortcut', () => {
+  assert.ok(!fs.readdirSync(repoRoot).some(name => name.toLowerCase() === 'restart-default.cmd'));
+});
+
+test('PowerShell source examples provide a foreground entry point when npm.ps1 is blocked', () => {
+  for (const guide of ['docs/development.md', 'docs/usage/agent-quickstart.md']) {
+    const text = fs.readFileSync(path.join(repoRoot, guide), 'utf8');
+    const commands = [...text.matchAll(/```powershell\r?\n([\s\S]*?)```/gu)].map(match => match[1]);
+    assert.ok(commands.some(block => /^npm\.cmd run dev -- .*--repo '/mu.test(block)), guide);
+    assert.ok(text.includes('npm.ps1'), guide);
+  }
+});
+
+test('foreground dev reads a project and transcript root with spaces on an alternate port', async t => {
+  // Isolate the build from other tests and the checkout's generated files.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'foreground dev '));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = path.join(root, 'target project');
+  const home = path.join(root, 'transcript root');
+  fs.mkdirSync(project);
+  fs.mkdirSync(path.join(home, 'sessions'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'scripts'));
+  for (const file of ['package.json', '.npmrc', 'server.js', 'scripts/build-client.js', 'scripts/highlight-vendor-entry.js']) {
+    fs.copyFileSync(path.join(repoRoot, file), path.join(root, file));
+  }
+  for (const dir of ['src', 'node_modules']) fs.symlinkSync(path.join(repoRoot, dir), path.join(root, dir), 'junction');
+  const id = '22222222-2222-4222-8222-222222222222';
+  const text = 'Synthetic foreground read';
+  const record = { type: 'event_msg', timestamp: '2026-08-03T00:00:01.000Z', payload: { type: 'user_message', message: text } };
+  const meta = { type: 'session_meta', timestamp: '2026-08-03T00:00:00.000Z', payload: { id, cwd: project } };
+  fs.writeFileSync(path.join(home, 'sessions', 'rollout-foreground.jsonl'), [meta, record].map(row => JSON.stringify(row)).join('\n') + '\n');
+
+  const reservation = http.createServer();
+  await new Promise((resolve, reject) => {
+    reservation.once('error', reject);
+    reservation.listen(0, '127.0.0.1', resolve);
+  });
+  const port = String(reservation.address().port);
+  await new Promise(resolve => reservation.close(resolve));
+  const args = ['--repo', project, '--source', 'codex', '--codex-home', home, '--port', port];
+  const probe = path.join(__dirname, 'helpers', 'foreground-read.cjs').replaceAll('\\', '/');
+  const options = {
+    cwd: root, timeout: 90000,
+    env: {
+      NODE_OPTIONS: `--require="${probe}"`,
+      FOREGROUND_FIXTURE: JSON.stringify({ args, project, home, port, id, record, text }),
+      FOREGROUND_PROJECT: project, FOREGROUND_HOME: home, FOREGROUND_PORT: port,
+    },
+  };
+  const result = process.platform === 'win32'
+    ? run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
+      "if ((npm.cmd --version) -ne '12.0.2') { exit 1 }",
+      'npm.cmd run dev -- --repo $env:FOREGROUND_PROJECT --source codex --codex-home $env:FOREGROUND_HOME --port $env:FOREGROUND_PORT',
+      'exit $LASTEXITCODE',
+    ].join('\n')], options)
+    : run('npm', ['run', 'dev', '--', ...args], options);
+  assert.ok(result.stdout.includes('Session Analyzer: http://127.0.0.1:' + port));
+  assert.ok(result.stdout.includes(id + ': Timeline -> Detail -> Raw passed.'));
+});
+
+test('CLI reports a bind failure and leaves a healthy listener for another project alone', async t => {
+  const other = http.createServer((_req, res) => res.end(JSON.stringify({ repoRoot: 'another project' })));
+  await new Promise((resolve, reject) => {
+    other.once('error', reject);
+    other.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise(resolve => other.close(resolve)));
+  const { port } = other.address();
+  const result = childProcess.spawnSync(process.execPath, ['server.js', '--port', String(port)], {
+    cwd: repoRoot, encoding: 'utf8', timeout: 10000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /EADDRINUSE/u);
+  assert.doesNotMatch(result.stdout, /Session Analyzer: http/u);
+  const response = await fetch(`http://127.0.0.1:${port}/api/state`, { signal: AbortSignal.timeout(5000) });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { repoRoot: 'another project' });
+});
+
 test('source setup docs bootstrap exact npm before strict installation', () => {
   const bootstrap = 'npm install --global npm@12.0.2 --ignore-scripts --registry=https://registry.npmjs.org/';
   const strictInstall = 'npm ci --strict-allow-scripts --registry=https://registry.npmjs.org/';
@@ -462,6 +543,7 @@ test('npm pack manifest contains only approved runtime and documentation files',
     'src/antigravity-detail.js',
     'src/sqlite-metadata-snapshot.js',
     'src/index-resources.js',
+    'src/index-refresh.js',
     'src/project-path-context.js',
     'src/pi.js',
     'src/pi-navigation.js',
@@ -511,6 +593,7 @@ test('npm pack manifest contains only approved runtime and documentation files',
     'src/search-text-stream.js',
     'src/search-json.js',
     'src/session-query.js',
+    'src/source-access.js',
     'src/source-adapters.js',
     'src/source-diagnostics.js',
     'src/shared/agent-coordination.js',

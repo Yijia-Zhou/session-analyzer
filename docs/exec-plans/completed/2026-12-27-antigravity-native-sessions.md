@@ -32,13 +32,14 @@ The review and test records further below describe the first implementation. Thi
 - Workspace inheritance: a recorded but unusable workspace is no longer replaced by the parent's. / 工作区继承：已记录但无法使用的工作区不再由父会话的工作区代替。
 - BigInt reads: set on the summary query instead of the `DatabaseSync` constructor, and tested on the queried column. / BigInt 读取：改在摘要查询上设置，不再依赖 `DatabaseSync` 构造选项，并针对实际查询的列测试。
 
+The subsequent integration with `c3d04c3` addressed missing cleanup warnings using simulated removal failures. The server logs each affected directory even during discovery. History reports each warning on stderr, after the endpoint when startup succeeds. See `test/antigravity-cleanup.test.js`. / 随后与 `c3d04c3` 集成时，已使用模拟删除失败的测试解决清理告警漏报。项目发现阶段也会逐个记录残留目录。History 在 stderr 逐项输出告警，成功启动时先输出服务地址。见 `test/antigravity-cleanup.test.js`。
+
 Deferred, each without a real sample that triggers it: / 延期处理，均无能触发问题的真实样本：
 
 | Finding / 发现 | Impact / 影响 | Reopen when / 重启条件 |
 | --- | --- | --- |
 | A structured `error` value is not shown / 结构化 `error` 未显示 | The reason is visible only in Raw, and a record without `status: 'ERROR'` is not marked failed. / 原因仅在 Raw 中可见；未标 `status: 'ERROR'` 的记录不会标记为失败。 | A sanitized record has a non-string `error`. / 获得含非字符串 `error` 的脱敏记录。 |
 | A failed response with an unanswered tool call counts as two issues / 带无结果工具调用的失败响应计为两个问题 | The issue and failed-command counts are one too high. / 问题数与失败命令数各多计一个。 | A sanitized failed response carries tool calls. / 获得带工具调用的失败响应脱敏样本。 |
-| Several leaked snapshot directories can be under-reported / 多个残留快照目录可能漏报 | `history serve` reports only the last one, and a failed discovery reports none. Needs repeated cleanup failures while the database is busy. / `history serve` 只报告最后一个，失败的项目发现不报告。需数据库繁忙且清理多次失败才会出现。 | A leaked directory is reported from real use. / 实际使用中出现残留目录报告。 |
 | `write_to_file` is not classified as a patch / `write_to_file` 未归类为补丁 | The call is shown as a generic tool. / 该调用按普通工具显示。 | A sanitized sample confirms its arguments. / 获得可确认参数结构的脱敏样本。 |
 
 Executed on Windows with Node 24.22.2, base `d37b236`. The suites ran in a copy of the working tree on a local NTFS drive; only this plan and one wording line in the design doc changed afterwards. / 在 Windows、Node 24.22.2、基线 `d37b236` 上执行。测试在本地 NTFS 盘的工作区副本中运行；此后仅修改了本计划与设计文档中的一处措辞。

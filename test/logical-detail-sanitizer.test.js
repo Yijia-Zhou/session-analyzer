@@ -84,3 +84,19 @@ test('omitted object keys do not consume logical detail string budgets', () => {
     { thinking: 'visible reasoning survives' },
   );
 });
+
+test('per-value and aggregate Detail limits keep complete code points without refunding clipped units', () => {
+  const marker = '[limit]';
+  for (const n of [99_998, 99_999, 100_000]) {
+    const body = 'x'.repeat(n) + '🟦tail';
+    const expected = 'x'.repeat(n) + (n === 99_998 ? '🟦' : '') + '\n' + marker;
+    const single = sanitizeLogicalDetailValue(body, { maxStringChars: 100_000, largeValueMarker: marker });
+    const total = sanitizeLogicalDetailValue(['a', body, 'z'], { maxTotalStringChars: 100_001, largeValueMarker: marker });
+    assert.equal(single.isWellFormed(), true);
+    assert.equal(total[1].isWellFormed(), true);
+    assert.equal(single, expected);
+    assert.deepEqual(total, ['a', expected, marker]);
+  }
+  assert.equal(sanitizeLogicalDetailValue('x   🟦tail', { maxStringChars: 5, largeValueMarker: marker }), 'x\n' + marker);
+  assert.equal(sanitizeLogicalDetailValue('🟦tail', { maxStringChars: 1, largeValueMarker: marker }), marker);
+});

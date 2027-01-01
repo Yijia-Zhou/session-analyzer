@@ -214,6 +214,8 @@ M1／M2 已加入 `test/helpers/opencode-fixture.js`、固定 DDL、`test/fixtur
 
 - 2026-12-12，M4 后续验证：六版新建库各十项通过，2.0.26 缺列被拒绝。顺序升级和 2.0.26 直升 2.5.1 均可回读混合历史。加入只读版本发现，兼容工作流进入默认分支后按周执行。详见[矩阵与复跑步骤](../../design-docs/opencode-compatibility-maintenance.md)。 / M4 follow-up on 2026-12-12 verified ten checks each on six releases with fresh databases and confirmed the 2.0.26 rejection. Sequential and direct upgrades preserved mixed history. Added read-only weekly release discovery for the default branch. See the [matrix and replay steps](../../design-docs/opencode-compatibility-maintenance.md).
 
+- 2026-12-28，复现 OpenCode 2.6.7 新建库在快照读取时返回 `OPENCODE_SCHEMA_UNSUPPORTED`。新增含 `session_v2.doorbell` 的分表布局后，十个受支持版本的新建库各十项通过，2.0.26 仍按预期被拒绝。三条直升路径和一条顺序升级路径均可在 2.6.7 回读历史。已将 `REVIEWED` 更新至 2.6.7，保留 2.1.4 探针基线。详见[实库矩阵](../../design-docs/opencode-compatibility-maintenance.md)。 / On 2026-12-28 we reproduced the 2.6.7 snapshot rejection and added support for the split layout with `session_v2.doorbell`. All ten checks passed on each of ten supported releases. The fresh 2.0.26 database was rejected as expected. All three direct upgrades and the sequential upgrade preserved history in 2.6.7. Updated `REVIEWED` to 2.6.7 and retained the 2.1.4 probe baseline.
+
 固定源码入口：
 
 - [OpenCode export 过滤](https://github.com/anomalyco/opencode/blob/68bc26b7da1990ce10ffecfbc1e09eb13aa5d824/packages/core/src/session/transfer.ts#L165)

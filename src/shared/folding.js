@@ -315,10 +315,10 @@
     const normalized = Object.create(null);
     if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) return normalized;
     for (const [sessionId, eventStates] of Object.entries(overrides)) {
-      if (!eventStates || typeof eventStates !== 'object' || Array.isArray(eventStates)) continue;
+      if (!sessionId || !eventStates || typeof eventStates !== 'object' || Array.isArray(eventStates)) continue;
       const validEventStates = Object.create(null);
       for (const [eventId, display] of Object.entries(eventStates)) {
-        if (DISPLAY_STATES.includes(display)) validEventStates[eventId] = display;
+        if (eventId && DISPLAY_STATES.includes(display)) validEventStates[eventId] = display;
       }
       if (Object.keys(validEventStates).length) normalized[sessionId] = validEventStates;
     }

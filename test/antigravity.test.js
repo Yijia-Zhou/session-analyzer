@@ -20,6 +20,7 @@ const {
 } = require('../src/antigravity');
 const { buildAntigravityEventDetail } = require('../src/antigravity-detail');
 const { buildEventDetailForSession } = require('../src/source-adapters');
+const { historyMessageSource } = require('../src/history-presentation');
 const { defineSourceAdapter } = require('../src/source-adapter-contract');
 const {
   validateCanonicalDependencySet,
@@ -389,6 +390,12 @@ test('end-to-end discover, index, validate, materialize, detail, raw, query stor
   const compactUser = compactSession.logicalEvents.find((e) => e.kind === 'user_message');
   const compactDetail = await buildAntigravityEventDetail(index, compactSession, compactUser.id, 'main');
   assert.ok(compactDetail.inspectorSections.some((s) => s.type === 'notice' && /truncated fields: content/i.test(s.text)));
+  const compactZh = await buildEventDetailForSession(index, compactSession, compactUser.id, 'main', { locale: 'zh-CN' });
+  assert.ok(compactZh.inspectorSections.some((s) => s.text === '紧凑版转录截断了以下字段：content。'));
+  const childInput = childSession.logicalEvents.find((event) => event.kind === 'user_message');
+  const childZh = await buildEventDetailForSession(index, childSession, childInput.id, 'main', { locale: 'zh-CN' });
+  assert.equal(childZh.title, '子代理输入');
+  assert.match(childZh.inspectorSections[0].text, /子代理收到的输入/);
 
   // Verify exact physical Raw record readback & Raw layer detail.
   const firstRaw = parentSession.rawEvents[0];
@@ -406,6 +413,60 @@ test('end-to-end discover, index, validate, materialize, detail, raw, query stor
   const askDetail = await buildAntigravityEventDetail(index, parentSession, askEvent.id, 'main');
   assert.equal(askDetail.timelineSections[0].type, 'user_input');
   assert.deepEqual(askDetail.timelineSections[0].questions[0].answers, ['Yes']);
+});
+
+test('Antigravity localizes Detail and Raw labels while preserving recorded names, paths, text and Unicode boundaries', async (t) => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'sa-antigravity-locale-'));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'repo');
+  createSummaryDb(path.join(root, 'conversation_summaries.db'), [{ conversation_id: 'c1', workspace_uris: JSON.stringify([fileUri(repo)]) }]);
+  // Both display limits land in the middle of a pair. The indexed and physical evidence stays complete.
+  const content = 'a'.repeat(239) + '😀' + 'b'.repeat(31999 - 241) + '😀end';
+  await writeTranscript(root, 'c1', [
+    { type: 'USER_INPUT', source: 'USER_EXPLICIT', content },
+    { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: 'Command' } }] },
+    { type: 'GENERIC', status: 'DONE', content: 'Recorded context' },
+    { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'Command', args: {} }, { name: 'run_command', args: {} }] },
+    { type: 'GENERIC', status: 'ERROR', error: 'Command' },
+    { type: 'SYSTEM_MESSAGE', content: 'No text result was recorded.' },
+  ]);
+  const index = await buildAntigravityIndex({ repoRoot: repo, sourceHome: root });
+  const [indexedSession] = index.sessions;
+  const session = await materializeAntigravitySession({
+    materializationContext: { sourceKind: ANTIGRAVITY_SOURCE_KIND, repoRoot: index.repoRoot, sessionsRoot: index.sessionsRoot },
+    indexedSession,
+    dependencySet: index.materializationDependencies.get(indexedSession.materializationDescriptor.dependencySetId),
+  });
+  const [input, read, tool, , result, system] = session.logicalEvents;
+  const detail = (event, locale = 'zh-CN') => buildEventDetailForSession(index, session, event.id, event.layer, { locale });
+  assert.equal(input.preview, 'a'.repeat(239));
+  assert.equal(historyMessageSource(input, await detail(input)), content.slice(0, 31999));
+  assert.equal(input.searchText, content);
+  assert.equal((await readAntigravityRawRecord(index, session, session.rawEvents[0])).parsed.content, content);
+  const file = await detail(read);
+  assert.equal(file.timelineSections[0].title, '请求的文件操作');
+  assert.equal(file.timelineSections[1].code, 'Recorded context');
+  assert.equal(file.inspectorSections.find((s) => s.title === '已记录路径').entries[0].key, 'Command');
+  const call = await detail(tool);
+  assert.equal(call.title, 'Command');
+  assert.equal(call.inspectorSections.find((s) => s.type === 'event_refs').items[0].label, '批量工具结果（第 5 行）');
+  const receipt = await detail(result);
+  assert.equal(receipt.timelineSections[0].text, '记录的错误：Command');
+  assert.equal(receipt.inspectorSections.find((s) => s.type === 'event_refs').items[0].label, 'Command');
+  assert.match((await detail(system)).timelineSections[0].html, /No text result was recorded\./);
+
+  for (const [locale, label, heading] of [['en', 'PLANNER_RESPONSE', 'Physical Antigravity JSONL record'], ['zh-CN', '规划器响应', '原始 JSONL 记录']]) {
+    const raw = await antigravityQuery.getTimelineAsync(index, session, { layer: 'raw', locale });
+    const event = raw.events[1];
+    assert.equal(event.payloadType, 'PLANNER_RESPONSE');
+    assert.equal(event.label, label);
+    assert.equal(raw.eventKinds.raw.find((option) => option.value === event.payloadType).label, label);
+    const physical = await detail(event, locale);
+    assert.equal(physical.title, label);
+    assert.equal(physical.timelineSections[0].title, heading);
+    assert.equal(physical.timelineSections[0].value.type, event.payloadType);
+    assert.equal(physical.timelineSections[0].value.tool_calls[0].args.Path, 'Command');
+  }
 });
 
 test('Detail shows the recorded reason for failed responses, collaboration tools, and plan updates', async (t) => {
@@ -501,6 +562,21 @@ test('a refresh that cannot capture conversation metadata fails and keeps the pr
   const missing = await refresh();
   assert.deepEqual([missing.status, missing.errorCode, missing.retainedIndexRevision], ['failed', 'ANTIGRAVITY_METADATA_UNAVAILABLE', 1]);
   assert.deepEqual(await titles(), ['Kept']);
+  const unsupported = new DatabaseSync(dbPath);
+  try {
+    unsupported.exec("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT)");
+    unsupported.exec("INSERT INTO conversation_summaries VALUES ('c1', 'Kept')");
+  } finally {
+    unsupported.close();
+  }
+  const withoutWorkspaces = await refresh();
+  assert.deepEqual([withoutWorkspaces.status, withoutWorkspaces.errorCode, withoutWorkspaces.retainedIndexRevision],
+    ['failed', 'ANTIGRAVITY_METADATA_UNAVAILABLE', 1]);
+  assert.deepEqual(await titles(), ['Kept']);
+  const unavailable = await fetch(`${base}/api/projects`);
+  assert.equal(unavailable.status, 422);
+  assert.equal((await unavailable.json()).code, 'ANTIGRAVITY_METADATA_UNAVAILABLE');
+  await fsp.rm(dbPath);
   await fsp.rename(`${dbPath}.moved`, dbPath);
 
   assert.equal((await refresh()).status, 'succeeded');
