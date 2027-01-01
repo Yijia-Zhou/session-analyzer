@@ -216,6 +216,8 @@ M1／M2 已加入 `test/helpers/opencode-fixture.js`、固定 DDL、`test/fixtur
 
 - 2026-12-28，复现 OpenCode 2.6.7 新建库在快照读取时返回 `OPENCODE_SCHEMA_UNSUPPORTED`。新增含 `session_v2.doorbell` 的分表布局后，十个受支持版本的新建库各十项通过，2.0.26 仍按预期被拒绝。三条直升路径和一条顺序升级路径均可在 2.6.7 回读历史。已将 `REVIEWED` 更新至 2.6.7，保留 2.1.4 探针基线。详见[实库矩阵](../../design-docs/opencode-compatibility-maintenance.md)。 / On 2026-12-28 we reproduced the 2.6.7 snapshot rejection and added support for the split layout with `session_v2.doorbell`. All ten checks passed on each of ten supported releases. The fresh 2.0.26 database was rejected as expected. All three direct upgrades and the sequential upgrade preserved history in 2.6.7. Updated `REVIEWED` to 2.6.7 and retained the 2.1.4 probe baseline.
 
+- 2027-01-01，完成 [OpenCode 2.7.0 兼容复核](../../design-docs/opencode-compatibility-maintenance.md#opencode-270)。新建库、2.6.7 直升、十二版顺序升级及同一会话混合存储均通过。补充项目重新归属及压缩后侧线程回归。更新 `REVIEWED`，保留 2.1.4 基线和现有四种读取布局。 / On 2027-01-01 the 2.7.0 review passed for fresh databases, direct and twelve-version upgrades and mixed storage in one session. Added regressions for project reassignment and compacted side threads. Updated `REVIEWED` and kept the 2.1.4 baseline and four reader profiles.
+
 固定源码入口：
 
 - [OpenCode export 过滤](https://github.com/anomalyco/opencode/blob/68bc26b7da1990ce10ffecfbc1e09eb13aa5d824/packages/core/src/session/transfer.ts#L165)

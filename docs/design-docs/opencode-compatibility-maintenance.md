@@ -23,10 +23,11 @@ Local producer evidence on Linux x64 and Node 24.19.0 / Linux x64、Node 24.19.0
 | 2.6.5 | `224ee6e2b793f63aec5e52a31f3a96ae7349a738` | Ten passed, 38 `session_v2` columns including `doorbell` / 十项通过，会话表 38 列，含 `doorbell` | Split and inline with `doorbell` / 含 `doorbell` 的分表与内联 |
 | 2.6.6 | `bd15a6c20e7fc1af357e209f5627f184e644c40c` | Ten passed, same measured schema as 2.6.5 / 十项通过，实测结构与 2.6.5 一致 | Split and inline with `doorbell` / 含 `doorbell` 的分表与内联 |
 | 2.6.7 | `e78283a2217c8c7501c5b45a4687ab1781f8e8c2` | Ten passed after the reader fix, same measured schema as 2.6.5 / 读取器修复后十项通过，实测结构与 2.6.5 一致 | Split and inline with `doorbell` / 含 `doorbell` 的分表与内联 |
+| 2.7.0 | `0bca64a044e2313bc4120aabb9b7eef995dcee1c` | Ten passed. [Upgrade, project and side thread checks](#opencode-270) / 十项通过，另见升级、项目与侧线程验证 | Existing `opencode-2.6.7` profile / 沿用 2.6.7 布局 |
 
 On 2026-12-28 the reader at `d37b236` rejected a fresh 2.6.7 database at check four (`running-api-sql-snapshot`) with `OPENCODE_SCHEMA_UNSUPPORTED`. The [upstream migration](https://github.com/anomalyco/opencode/blob/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/core/src/database/migration/20261218030000_session_doorbell.ts) adds `doorbell INTEGER DEFAULT false NOT NULL` and backfills wake-up requests from `session_inbox`. Its partial index serves wake-ups. The message and part ordering indexes are unchanged. / 2026-12-28，`d37b236` 的读取器在 2.6.7 新建库的第四项检查（`running-api-sql-snapshot`）返回 `OPENCODE_SCHEMA_UNSUPPORTED`。上游迁移新增 `doorbell INTEGER DEFAULT false NOT NULL`，从 `session_inbox` 回填唤醒请求。新增的部分索引用于唤醒，消息与片段的排序索引未变。
 
-We reran all eleven releases with the fix on `d37b236` (runtime digest `0a89df1493c1`, probe digest `eb73e9823731`). Ten releases passed all ten checks. Only 2.0.26 still failed check four. The nine successful candidates report `review-required` against the fixed 2.1.4 baseline because source and migration hashes changed. Their sampled message shapes matched. The reviewed release is 2.6.7. / 在 `d37b236` 上应用修复后复跑表中全部十一个版本（运行代码摘要 `0a89df1493c1`，探针摘要 `eb73e9823731`）。十个版本各十项通过，仅 2.0.26 仍在第四项失败。通过行为检查的九个候选因源码和迁移摘要相对固定基线 2.1.4 发生变化，仍报告 `review-required`。采样消息形态一致。已审阅版本为 2.6.7。
+For the 2.6.7 review we reran eleven releases with the fix on `d37b236` (runtime digest `0a89df1493c1`, probe digest `eb73e9823731`). Ten releases passed all ten checks. Only 2.0.26 still failed check four. The nine successful candidates report `review-required` against the fixed 2.1.4 baseline because source and migration hashes changed. Their sampled message shapes matched. / 审阅 2.6.7 时，在 `d37b236` 上应用修复后复跑十一个版本（运行代码摘要 `0a89df1493c1`，探针摘要 `eb73e9823731`）。十个版本各十项通过，仅 2.0.26 仍在第四项失败。通过行为检查的九个候选因源码和迁移摘要相对固定基线 2.1.4 发生变化，仍报告 `review-required`。采样消息形态一致。
 
 A separate OpenCode 2.5.1 OpenRouter free-model run recorded four sessions, six outer `execute` calls and twelve foreground nested rows. It covered successful edits and reads, interrupted nested calls, a propagated error, a caught error, and an actual background completion. All seven corresponding script and completion Detail/Raw pairs were checked against SQLite. / 单独使用 OpenCode 2.5.1 和 OpenRouter 免费模型生成四个会话、六个外层 `execute` 及十二条前台嵌套记录，覆盖成功编辑和读取、嵌套中断、未捕获错误、已捕获错误及真实后台完成。脚本与完成通知对应的七组 Detail／Raw 均已对照 SQLite 核验。
 
@@ -40,6 +41,18 @@ A separate OpenCode 2.5.1 OpenRouter free-model run recorded four sessions, six 
 | Parent and fork / 父子与 fork | Child and fork relationships in SQL and the adapter. Project discovery and indexing agree on one root and four sessions / 核验 SQL 与适配器中的子会话及 fork 关系，项目发现与索引均得到同一根目录和四个会话 | Does not cover every inherited-context variant / 不覆盖所有继承上下文变体 |
 | Snapshot preservation / 快照保留 | Same-ID completion and deletion keep an already captured revision readable / 同 ID 完成与删除后，已捕获版本仍可读 | Full budget/WAL/permission matrix stays in offline tests / 完整预算／WAL／权限矩阵仍由离线测试覆盖 |
 | Other semantics / 其他语义 | [Existing fixture provenance](../../test/fixtures/opencode/README.md) and offline suites / 既有 fixture 来源与离线套件 | Model tools, retry, interruption and compaction producer probes remain gaps / 模型工具、重试、中断与 compaction producer 探针仍有缺口 |
+
+<a id="opencode-270"></a>
+
+## OpenCode 2.7.0 review / OpenCode 2.7.0 复核
+
+Fresh 2.1.4, 2.6.7 and 2.7.0 databases passed all ten checks on Analyzer `5b79a36` (runtime `c531f9ea803e`, probe `eb73e9823731`). Exit codes were 0, 2 and 2. Both candidates differed from the fixed 2.1.4 baseline in source, migrations and schema. No sampled message shape changed. Compared with 2.6.7, the only new [migration](https://github.com/anomalyco/opencode/blob/0bca64a044e2313bc4120aabb9b7eef995dcee1c/packages/core/src/database/migration/20261228052453_tool_state.ts) added `tool_blob` and `tool_state`. All 34 existing tables matched on measured columns, keys and indexes. / 使用同一 Analyzer、运行代码及探针，2.1.4、2.6.7、2.7.0 新建库各十项通过，退出码依次为 0、2、2。两个候选的源码、迁移和结构均与固定基线 2.1.4 有差异，采样消息形态一致。相对 2.6.7，唯一新增的迁移创建了 `tool_blob` 和 `tool_state`。原有 34 张表的实测列、键及索引均未变。
+
+Additional checks used disposable projects and loopback replies. / 以下补充验证使用临时项目和回环回复。
+
+- Both **upgrade paths** below passed. The twelve-version replay ended with twelve shell commands, twelve imports, one inline reply and seven split replies. A separate run continued one session through 2.2.2 → 2.6.7 → 2.7.0. HTTP, SQLite and the indexed transcript agreed on the order of one inline and two split replies. We verified Detail and Raw and found each reply once in search. Held snapshots remained readable. / 下方两条**升级路径**均通过。十二版顺序升级最终保留十二条命令、十二组导入、一条内联回复及七条分表回复。另将同一会话从 2.2.2 续写到 2.6.7 和 2.7.0，一条内联和两条分表回复在 HTTP、SQLite 及索引中顺序一致，Detail 和 Raw 对照通过，搜索各命中一次。旧快照仍可读取。
+- Reopening the database preserved the project IDs of all seven legacy sessions. [Resolving the local Git roots](https://github.com/anomalyco/opencode/blob/0bca64a044e2313bc4120aabb9b7eef995dcee1c/packages/core/src/session/projector.ts#L922-L974) moved four to normalized project IDs without changing timestamps or messages. Project, History and viewer API searches each returned the expected 15 matches and 69 exclusions across seven scopes. Six upstream [remote workspace](https://github.com/anomalyco/opencode/blob/0bca64a044e2313bc4120aabb9b7eef995dcee1c/packages/core/src/project.ts#L239-L307) tests passed with a simulated connector. Live remote workspaces remain untested. / 仅重开数据库时七个旧会话归属未变。解析 Git 根后其中四个改用规范化项目 ID，时间戳和消息未变。七个范围内，项目、History 和查看器 API 搜索均按预期命中 15 次、排除 69 次。上游六项远程测试使用模拟连接器通过，尚未连接真实远程工作区。
+- With `OPENCODE_FLAGS=side_threads`, we exercised the experimental [side thread API](https://github.com/anomalyco/opencode/blob/0bca64a044e2313bc4120aabb9b7eef995dcee1c/packages/core/src/session/projector.ts#L228-L247) used by `/btw` before and after compaction. Before compaction the fork copied 3/3 messages. Afterwards it copied 8/11 starting at the retained message and remapped `keepID`, or 5/8 starting at the summary when `keepID` was absent. Ordinary forks copied all rows. Each run indexed all four sessions and verified fork links, scoped search, Detail and Raw. We did not operate the TUI. / 启用实验标志后，调用 `/btw` 对应的侧线程 API。压缩前复制 3/3 条消息。压缩后有 `keepID` 时自保留消息起复制 8/11 条并重映射 ID，无该字段时自摘要起复制 5/8 条。普通 fork 复制全部消息。两轮各索引四个会话，核对 fork 关系、检索范围、Detail 及 Raw。未操作 TUI。
 
 ## Running the probe / 运行探针
 
@@ -83,6 +96,13 @@ replay_opencode_upgrade 2.6.4 2.6.7
 All four paths passed on 2026-12-28. Each step appends a shell command to the original session and imports a separate conversation. After the expected initial 2.0.26 rejection, each readable step checks the entire history against HTTP and SQLite, including Detail, exact Raw rows and answer searches. All four final databases contained an integer `doorbell` flag on the original session. / 2026-12-28 四条路径均通过。每步向最初的会话追加一条 Shell 命令，并另行导入一组对话。起始 2.0.26 库按预期被拒绝。每个可读步骤均对照 HTTP 与 SQLite 核验全部历史，包括 Detail、逐行 Raw 及回复搜索结果。四个最终数据库中，原会话均有整型 `doorbell` 标志。
 
 The sequential run ended with eleven commands, eleven imports and seven prompted sessions. Starting with 2.2.2, the CLI used a loopback server that streamed fixed replies. The 2.2.2 reply remained inline and the six later replies remained in `session_part`. The offline storage test also toggles `doorbell` from 0 to 1. We did not exercise restart wake-ups, production data or live models in this replay. / 顺序升级最终包含十一条命令、十一组导入对话和七个提示会话。从 2.2.2 起，CLI 使用本地回环服务返回固定流式回复。2.2.2 的回复保持内联，后续六条回复均保留在 `session_part`。离线存储测试另覆盖 `doorbell` 从 0 切换到 1。本轮升级复跑未测试重启唤醒，未使用生产数据或在线模型。
+
+For the [2.7.0 review](#opencode-270), run the following paths with the same helper. The first shell request has a 45-second timeout to allow for cold starts. The checks cover `doorbell` on the original session and both new tables. / [2.7.0 复核](#opencode-270)使用同一函数运行以下路径。每次冷启动后的首个 shell 请求限时 45 秒。核验包括原会话的 `doorbell` 及两张新增表。
+
+```bash
+replay_opencode_upgrade 2.6.7 2.7.0
+replay_opencode_upgrade 2.0.26 2.0.27 2.1.4 2.2.0 2.2.2 2.4.6 2.5.1 2.6.4 2.6.5 2.6.6 2.6.7 2.7.0
+```
 
 ## Reports and failures / 报告与失败
 
