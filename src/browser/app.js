@@ -11121,9 +11121,9 @@ function watchProjectScrollbar(event, scroller) {
   };
   const options = { signal: gesture.signal, passive: true };
   const capture = { ...options, capture: true };
-  for (const type of ['click', 'pointercancel', 'pointerdown']) document.addEventListener(type, stop, capture);
+  for (const type of ['pointercancel', 'pointerdown']) document.addEventListener(type, stop, capture);
   window.addEventListener('blur', stop, options);
-  // A track click can start scrolling just after pointerup.
+  // An overlay track can deliver both pointerup and click before its first scroll.
   document.addEventListener('pointerup', () => setTimeout(stop, TIMELINE_USER_INTENT_EXPIRY_MS), { ...capture, once: true });
   const surface = scroller === document.scrollingElement ? document : scroller;
   surface.addEventListener('scroll', () => {
