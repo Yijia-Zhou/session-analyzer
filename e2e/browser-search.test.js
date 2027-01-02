@@ -526,6 +526,32 @@ for (const [action, mobile, scrollbars] of [
   });
 }
 
+test('project search respects an overlay track click delivered before the first scroll', { timeout: 45000 }, async t => {
+  const { page, releaseDetail, patchStarted, releasePatch } = await openPendingProjectHit(t, { scrollbars: 'overlay' });
+  await settleProjectPatch(page, patchStarted, releasePatch);
+  const pane = page.locator('.timelinePane');
+  // Chromium can deliver a click on the pane between pointerup and the
+  // first scroll. Force that ordering alongside the native gestures above.
+  const chosen = await pane.evaluate(async node => {
+    const { right, bottom } = node.getBoundingClientRect();
+    for (const type of ['pointerdown', 'pointerup', 'click']) {
+      node.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, button: 0, buttons: type === 'pointerdown' ? 1 : 0,
+        pointerType: 'mouse', clientX: right - 3, clientY: bottom - 55,
+      }));
+    }
+    const moved = new Promise(resolve => node.addEventListener('scroll', resolve, { once: true }));
+    node.scrollTop = node.clientHeight - 55;
+    await moved;
+    return node.scrollTop;
+  });
+  assert.ok(chosen > 50);
+  releaseDetail.resolve();
+  await page.waitForFunction(() => document.querySelector('.event.selected')?.innerText.length > 30000);
+  await page.waitForLoadState('networkidle');
+  assert.equal(await pane.evaluate(node => node.scrollTop), chosen);
+});
+
 for (const key of ['Home', 'End']) {
   test(`project search respects a Timeline scroll with Ctrl+${key}`, { timeout: 45000 }, async t => {
     const { page, releaseDetail, patchStarted, releasePatch } = await openPendingProjectHit(t);
@@ -538,11 +564,21 @@ for (const key of ['Home', 'End']) {
       return node.scrollTop;
     }, key);
     if (key === 'Home') assert.ok(start > 0);
-    await page.keyboard.press('Control+' + key);
-    await page.waitForFunction(key => {
-      const pane = document.querySelector('.timelinePane');
-      return key === 'Home' ? pane.scrollTop === 0 : pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 1;
+    await pane.evaluate((node, key) => {
+      // Home's initial positioning can queue its own scrollend. Wait for
+      // the requested edge, including the final pixel of native scrolling.
+      window.userScrollEnded = new Promise(resolve => {
+        function atEdge() {
+          const reached = key === 'Home' ? node.scrollTop === 0 : node.scrollTop >= node.scrollHeight - node.clientHeight - 1;
+          if (!reached) return;
+          node.removeEventListener('scrollend', atEdge);
+          resolve(true);
+        }
+        node.addEventListener('scrollend', atEdge);
+      });
     }, key);
+    await page.keyboard.press('Control+' + key);
+    await page.waitForFunction(() => window.userScrollEnded);
     const chosen = await pane.evaluate(node => node.scrollTop);
     assert.notEqual(chosen, start);
     releaseDetail.resolve();
