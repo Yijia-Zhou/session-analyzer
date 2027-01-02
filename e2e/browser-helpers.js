@@ -416,9 +416,10 @@ async function openSourceSwitchChooser(t, options = {}) {
   return { page, baseUrl };
 }
 
-async function makeClaudeSwitchFixture(t) {
-  const claudeHome = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-analyzer-source-browser-'));
-  t.after(() => fsp.rm(claudeHome, { recursive: true, force: true }));
+async function makeClaudeSwitchFixture(t, { homeName = '' } = {}) {
+  const base = await fsp.mkdtemp(path.join(os.tmpdir(), 'session-analyzer-source-browser-'));
+  t.after(() => fsp.rm(base, { recursive: true, force: true }));
+  const claudeHome = path.join(base, homeName);
   const claudeRepo = path.join(claudeHome, 'repo');
   const container = path.join(claudeHome, 'projects', '-switch-fixture');
   const sessionId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
@@ -456,7 +457,7 @@ async function makeClaudeSwitchFixture(t) {
 }
 
 async function confirmSourceAction(page, expectedLabel) {
-  const target = { 'Confirm switch to Claude Code': 'claude-code', 'Confirm switch to DeepSeek Harness': 'deepseek-harness', 'Confirm switch to Codex': 'codex', 'Confirm switch to Future Source': 'future-source', 'Confirm switch to Qoder': 'qoder' }[expectedLabel];
+  const target = { 'Confirm switch to Claude Code': 'claude-code', 'Confirm switch to DeepSeek Harness': 'deepseek-harness', 'Confirm switch to Codex': 'codex', 'Confirm switch to Future Source': 'future-source', 'Confirm switch to Qoder': 'qoder', 'Confirm switch to Antigravity': 'antigravity' }[expectedLabel];
   await page.waitForFunction(({ label, target }) => document.querySelector('#projectSourceAction')?.textContent === label || document.querySelector('#projectSourceSwitch')?.dataset.source === target, { label: expectedLabel, target });
   if (await page.locator('#projectSourceAction').isVisible()) await page.locator('#projectSourceAction').click();
 }

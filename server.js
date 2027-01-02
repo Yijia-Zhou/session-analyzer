@@ -55,6 +55,7 @@ const { withQueryStoreBuildScope } = require('./src/project-query-disk');
 const { withIndexResourceBuildScope } = require('./src/index-resources');
 const { readPiNavigation, createPiEntryReference, resolvePiEntryReference } = require('./src/pi-navigation');
 const { SNAPSHOT_CLEANUP_FAILED: QODER_TITLE_SNAPSHOT_CLEANUP_FAILED } = require('./src/qoder-desktop-titles');
+const { SNAPSHOT_CLEANUP_FAILED: ANTIGRAVITY_METADATA_SNAPSHOT_CLEANUP_FAILED } = require('./src/antigravity-metadata');
 const { publicSourceError } = require('./src/source-access');
 const { publicHistoryError } = require('./src/history-server');
 
@@ -661,6 +662,13 @@ function cancelProjectJob(job) {
   job.diagnostics?.finish('cancelled', { buildMs: job.buildMs });
 }
 
+function warnSnapshotCleanup(state, entry) {
+  if (entry.code !== QODER_TITLE_SNAPSHOT_CLEANUP_FAILED
+    && entry.code !== ANTIGRAVITY_METADATA_SNAPSHOT_CLEANUP_FAILED) return;
+  // A failed or cancelled scan may never publish its diagnostic samples.
+  try { state.warn(`${entry.code}: ${entry.path}: ${entry.message}`); } catch { /* Preserve the scan outcome. */ }
+}
+
 async function discoverProjectsForSource(state, mode, { signal } = {}) {
   const scopeRevision = () => state.projectDiscoveryRevision ?? state.activeSourceRevision ?? state.sourceRevision;
   const revision = scopeRevision();
@@ -714,6 +722,7 @@ async function discoverProjectsForSource(state, mode, { signal } = {}) {
           ...context,
           verifyCwdCoverage,
           onDiagnostic(entry) {
+            warnSnapshotCleanup(state, entry);
             transcriptDiagnostics.add(entry);
             // Compatibility notices describe transcripts that still participated in discovery.
             if (entry.code !== 'PROJECT_PATH_NAMESPACE_COMPATIBILITY' && entry.code !== 'PROJECT_PATH_LEGACY_ASSUMPTION') {
@@ -1019,11 +1028,7 @@ function startProjectJob(state, repoRoot, locale = i18n.DEFAULT_LOCALE, semantic
     previousIndex,
     ...(confirmedSqliteLosses ? { confirmedSqliteLosses } : {}),
     signal: controller.signal,
-    onDiagnostic: (entry) => {
-      if (entry.code !== QODER_TITLE_SNAPSHOT_CLEANUP_FAILED) return;
-      // A cancelled build has no committed diagnostic samples to inspect.
-      try { state.warn(`${entry.code}: ${entry.path}: ${entry.message}`); } catch { /* Preserve the build outcome. */ }
-    },
+    onDiagnostic: (entry) => warnSnapshotCleanup(state, entry),
     onAccessFailure: (failure) => { accessFailures.push(failure); },
     onProgress: (progress) => {
       if (job.status !== 'running') return;
@@ -1866,6 +1871,7 @@ async function main() {
     workbuddyHome: opts.workbuddyHome,
     qoderHome: opts.qoderHome,
     qoderDesktopDb: opts.qoderDesktopDb,
+    antigravityHome: opts.antigravityHome,
     repo: opts.repo,
     projectPathSemantics: opts.projectPathSemantics,
     ...(sourceConfigs ? { sourceConfigs } : {}),
@@ -1890,7 +1896,8 @@ async function main() {
           warnUnavailableSessions(job.unavailableSessions);
         }
         for (const diagnostic of job.sourceDiagnostics?.samples || []) {
-          if (diagnostic.code === QODER_TITLE_SNAPSHOT_CLEANUP_FAILED) continue;
+          if (diagnostic.code === QODER_TITLE_SNAPSHOT_CLEANUP_FAILED
+            || diagnostic.code === ANTIGRAVITY_METADATA_SNAPSHOT_CLEANUP_FAILED) continue;
           console.warn(diagnostic.code + ': ' + diagnostic.path + ': ' + diagnostic.message);
         }
       } else {

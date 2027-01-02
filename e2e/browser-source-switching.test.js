@@ -818,6 +818,53 @@ test('browser chooser keeps sparse project rows content-sized', async (t) => {
   assert.ok(layout.mainHeight <= 64, `project main content should not stretch, got ${layout.mainHeight}px`);
 });
 
+test('browser chooser keeps source controls reachable beside long unbroken source and project paths', async (t) => {
+  // One 90-character directory has no line-break opportunity, whatever the platform's temporary root.
+  const homeName = 'sourcehome'.repeat(9);
+  const fixture = await makeClaudeSwitchFixture(t, { homeName });
+  const { page } = await openSourceSwitchChooser(t, {
+    server: { source: 'claude-code', claudeHome: fixture.claudeHome },
+    localStorage: { 'sessionAnalyzer.repoRoot.claude-code': fixture.claudeRepo },
+  });
+  // Leaving a selected project needs confirmation, which names its path and reveals Cancel.
+  await page.waitForFunction(() => document.body.dataset.projectMode === 'analyzing');
+  await page.locator('#projectSwitchControl').click();
+  await page.waitForFunction((name) => {
+    const status = document.querySelector('#projectStatus')?.textContent || '';
+    return status.includes('project candidate from') && status.includes(name);
+  }, homeName);
+
+  const choices = page.locator('[data-source-choice]');
+  const cancel = page.locator('#projectSourceCancel');
+  for (const viewport of [{ width: 1280, height: 900 }, { width: 375, height: 812 }]) {
+    await page.setViewportSize(viewport);
+    await page.locator('[data-source-choice="codex"]').click({ timeout: 5000 });
+    await cancel.waitFor();
+    // Compare positions as well: Playwright can scroll clipped controls into view, but a reader cannot.
+    const layout = await page.locator('.projectChooserHeader').evaluate((header) => {
+      const right = (node) => node.getBoundingClientRect().right;
+      const statusText = document.createRange();
+      statusText.selectNodeContents(header.querySelector('#projectStatus'));
+      const controls = header.querySelectorAll('[data-source-choice], #projectSourceAction, #projectSourceCancel');
+      return {
+        column: Math.min(right(header), document.documentElement.clientWidth),
+        status: right(statusText),
+        panel: right(header.querySelector('#projectSourceSwitch')),
+        controls: Math.max(...[...controls].map(right)),
+      };
+    });
+    const measured = `${viewport.width}px: ${JSON.stringify(layout)}`;
+    assert.ok(layout.status <= layout.column + 1, `status text should stay inside its column at ${measured}`);
+    assert.ok(layout.panel <= layout.column + 1, `source panel should stay inside its column at ${measured}`);
+    assert.ok(layout.controls <= layout.panel, `source controls should stay inside their panel at ${measured}`);
+
+    // Trial clicks run Playwright's hit-target check without changing the pending source.
+    for (const choice of await choices.all()) await choice.click({ trial: true, timeout: 5000 });
+    await cancel.click({ timeout: 5000 });
+    assert.equal(await cancel.isHidden(), true);
+  }
+});
+
 test('browser last-selected repo is scoped per source and migrates legacy Codex storage', async (t) => {
   const fixture = await makeClaudeSwitchFixture(t);
   const { page } = await openSourceSwitchChooser(t, {
@@ -1281,7 +1328,8 @@ test('browser treats backslashes as literal characters in POSIX home paths', asy
   const posixDshHome = '/home/me/.dsh/sessions';
   const posixHomes = { codex: posixCodexHome, 'claude-code': '/home/me/.claude',
     'deepseek-harness': posixDshHome, pi: '/home/me/.pi/agent',
-    opencode: '/home/me/.local/share/opencode', workbuddy: '/home/me/.codebuddy', qoder: '/home/me/.qoder-cn' };
+    opencode: '/home/me/.local/share/opencode', workbuddy: '/home/me/.codebuddy', qoder: '/home/me/.qoder-cn',
+    antigravity: '/home/me/.gemini/antigravity-cli' };
   const { page } = await openSourceSwitchChooser(t, {
     server: { claudeHome: fixture.claudeHome },
     localStorage: { 'sessionAnalyzer.repoRoot.codex': repoRoot },
@@ -1299,6 +1347,7 @@ test('browser treats backslashes as literal characters in POSIX home paths', asy
           opencodeHome: posixHomes.opencode,
           workbuddyHome: posixHomes.workbuddy,
           qoderHome: posixHomes.qoder,
+          antigravityHome: posixHomes.antigravity,
           sourceConfigs: Object.fromEntries(Object.keys(data.sourceConfigs).map((kind) => {
             assert.ok(posixHomes[kind], `synthetic POSIX home for ${kind}`);
             return [kind, { home: posixHomes[kind] }];
@@ -1505,7 +1554,7 @@ test('browser onboarding selects DeepSeek directly from an empty Codex source', 
     },
   });
   await page.waitForFunction(() => document.querySelector('#projectList')?.textContent.includes('No transcript projects'));
-  assert.deepEqual(await page.locator('[data-source-choice]').allTextContents(), ['Codex', 'Claude Code', 'DeepSeek Harness', 'pi', 'OpenCode', 'WorkBuddy / CodeBuddy', 'Qoder']);
+  assert.deepEqual(await page.locator('[data-source-choice]').allTextContents(), ['Codex', 'Claude Code', 'DeepSeek Harness', 'pi', 'OpenCode', 'WorkBuddy / CodeBuddy', 'Qoder', 'Antigravity']);
   await page.locator('[data-source-choice="deepseek-harness"]').click();
   await page.waitForFunction(() => document.querySelector('#projectSourceSwitch')?.dataset.source === 'deepseek-harness' && !document.querySelector('[data-source-choice]')?.disabled);
   assert.deepEqual(posts, ['deepseek-harness']);

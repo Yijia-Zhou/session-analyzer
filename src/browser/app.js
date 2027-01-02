@@ -1250,6 +1250,11 @@ const sourceFailureKeys = {
   OPENCODE_DATABASE_BUSY: 'sourceDatabaseBusy',
   OPENCODE_CAPTURE_LIMIT: 'sourceCaptureLimit',
   OPENCODE_BUDGET_EXCEEDED: 'sourceCaptureLimit',
+  ANTIGRAVITY_METADATA_BUSY: 'sourceDatabaseBusy',
+  ANTIGRAVITY_METADATA_UNAVAILABLE: 'antigravityMetadataUnavailable',
+  ANTIGRAVITY_SQLITE_UNAVAILABLE: 'sourceSqliteUnavailable',
+  ANTIGRAVITY_DISK_FULL: 'sourceDatabaseDiskFull',
+  ANTIGRAVITY_PERMISSION_DENIED: 'sourceDatabasePermission',
   REFRESH_SESSIONS_UNVERIFIED: 'refreshSessionsUnverified',
   REFRESH_SOURCE_UNAVAILABLE: 'refreshSourceUnavailable',
   STALE_REFERENCE: 'historyReferenceStale',
@@ -1345,6 +1350,10 @@ function renderSourceDiagnostics() {
     PROJECT_PATH_NAMESPACE_COMPATIBILITY: 'projectPathNamespaceCompatibility',
     PROJECT_PATH_CONFLICT: 'projectPathConflict',
     PROJECT_PATH_UNSUPPORTED: 'projectPathUnsupported',
+    ANTIGRAVITY_PARENT_CONFLICT: 'antigravityParentConflict',
+    ANTIGRAVITY_TORN_TAIL: 'antigravityTornTail',
+    ANTIGRAVITY_SOURCE_BUSY: 'antigravitySourceBusy',
+    ANTIGRAVITY_METADATA_SNAPSHOT_CLEANUP_FAILED: 'antigravityMetadataSnapshotCleanupFailed',
   };
   const pathOnly = Object.keys(diagnostics.counts || {}).length > 0
     && Object.keys(diagnostics.counts).every((code) => code.startsWith('PROJECT_PATH_'));

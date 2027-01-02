@@ -2087,7 +2087,7 @@ test('browser Wave 1D-A M1 query, profile, and locale transitions remain full-re
 
 for (const [source, emptyCount] of [
   ['claude-code', 4], ['opencode', 4], ['qoder', 4], ['workbuddy', 2],
-  ['codex', 2], ['pi', 0], ['deepseek-harness', 0],
+  ['codex', 2], ['pi', 0], ['deepseek-harness', 0], ['antigravity', 4],
 ]) {
   test(source + ' keeps empty reasoning out of Main and expands retained Protocol cards', async t => {
     const { reasoningFixture } = require('../test/helpers/reasoning-fixture');

@@ -3,6 +3,8 @@
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { DatabaseSync } = require('node:sqlite');
 const { createOpenCodeFixture, enableOpenCodePartSchema, insertPart, messageRow, TIME } = require('./opencode-fixture');
 const { requireSourceAdapter } = require('../../src/source-adapters');
 
@@ -79,6 +81,25 @@ async function reasoningFixture(t, source) {
         ...(i === 3 ? { content: [{ type: 'reasoning_text', text: 'SECOND_BODY' }] } : {}),
       } })),
     ].map((row, i) => ({ ...row, timestamp: timestamp(i) })));
+  } else if (source === 'antigravity') {
+    await write(`brain/${id}/.system_generated/logs/transcript_full.jsonl`, [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: timestamp(0), content: question.text },
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: timestamp(1), thinking: '', content: answer.text },
+      { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: timestamp(2), thinking: blank },
+      { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: timestamp(3), thinking: 'FIRST_BODY' },
+      { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: timestamp(4), thinking: '' },
+      { step_index: 5, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: timestamp(5), thinking: '' },
+      { step_index: 6, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: timestamp(6), thinking: 'SECOND_BODY', content: answer.text },
+    ]);
+    const db = new DatabaseSync(path.join(sourceHome, 'conversation_summaries.db'));
+    db.exec(`CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, title TEXT, workspace_uris TEXT,
+      status TEXT, source TEXT, project_id TEXT, group_id TEXT, agent_name TEXT, parent_conversation_id TEXT,
+      nesting_depth INTEGER, last_modified_time TEXT);
+      CREATE TABLE conversation_parents(conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL) WITHOUT ROWID;`);
+    db.prepare(`INSERT INTO conversation_summaries(conversation_id,title,workspace_uris,status,source,project_id,group_id,agent_name,parent_conversation_id,nesting_depth,last_modified_time)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(id, 'Reasoning fixture', JSON.stringify([pathToFileURL(repoRoot).href]), 'DONE', 'cli', '', '', '', '', 0, timestamp(6));
+    db.close();
   }
   const adapter = requireSourceAdapter(source);
   const options = { [adapter.homeOption]: sourceHome, ...(source === 'qoder' ? { qoderDesktopDb: '' } : {}) };

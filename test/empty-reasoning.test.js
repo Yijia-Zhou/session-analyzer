@@ -16,6 +16,7 @@ const conversation = foldingProfiles.find(p => p.id === 'conversation').rules;
 for (const [source, protocolTotal, emptyTotal] of [
   ['claude-code', 4, 4], ['opencode', 5, 4], ['qoder', 5, 4],
   ['codex', 3, 2], ['workbuddy', 3, 2], ['pi', 3, 2], ['deepseek-harness', 1, 0],
+  ['antigravity', 4, 4],
 ]) {
   test(source + ' keeps only readable reasoning in Main and preserves physical evidence', async t => {
     const { adapter, sourceHome, repoRoot, options } = await reasoningFixture(t, source);

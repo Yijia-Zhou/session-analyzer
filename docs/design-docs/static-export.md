@@ -8,6 +8,8 @@
 
 The frozen input consists of transcript files and the Session title index. A live `state_5.sqlite` tracks current rollout paths on its original machine. Remove that database from the publication copy. A lineage that depends on an unavailable live pointer can be resolved only when the frozen files establish its head through the existing reader. / 冻结输入由转录文件及会话标题索引构成。实时 `state_5.sqlite` 保存原机器上的当前 rollout 路径，请从发布副本中移除该数据库。若历史链依赖不可用的实时指针，需要冻结文件可通过既有 reader 确定链头。
 
+Data revision 7 separates exports that include Antigravity in the supported source list. This list changes both localized state files and the manifest even when the exported sessions come from another source. / 数据修订版 7 将支持列表包含 Antigravity 的新导出与旧导出分开存放。即使会话来自其他来源，这份列表也会改变两种语言的状态文件和清单。
+
 Data revision 6 accounts for corrected Unicode boundaries when the shared Detail sanitizer clips a field. Agent text also uses History text revision 5. Both changes keep new projected bytes separate from older exports under the same package version. / 数据修订版 6 记录共享详情清理器截短字段时的 Unicode 边界修复。Agent 文本同时使用 History 文本修订版 5。二者确保同一软件包版本下，新生成的投影字节与旧导出分开存放。
 
 Starting with `DATA_REVISION = 5`, a lone paginated root also goes through head selection. The export reports `CODEX_CURRENT_ROLLOUT_UNAVAILABLE` when the database is absent and `CODEX_HISTORY_HEAD_INFERRED` for each head inferred from the frozen files. These Sessions remain readable. / 从 `DATA_REVISION = 5` 起，单独存在的分页根文件也参与链头选择。数据库缺失时，导出报告会记录 `CODEX_CURRENT_ROLLOUT_UNAVAILABLE`，并为每个从冻结文件推断出的链头记录 `CODEX_HISTORY_HEAD_INFERRED`。这些会话仍可读取。

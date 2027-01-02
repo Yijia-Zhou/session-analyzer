@@ -14,6 +14,7 @@ const pi = require('./pi');
 const opencode = require('./opencode');
 const workbuddy = require('./workbuddy');
 const qoder = require('./qoder');
+const antigravity = require('./antigravity');
 const { withIndexResources } = require('./index-resources');
 const { indexedReadError } = require('./source-access');
 const { buildClaudeEventDetail } = require('./claude-detail');
@@ -62,6 +63,7 @@ const SOURCE_KIND = Object.freeze({
   OPENCODE: 'opencode',
   WORKBUDDY: 'workbuddy',
   QODER: 'qoder',
+  ANTIGRAVITY: 'antigravity',
 });
 
 function graphFingerprint(value, identityState = {
@@ -407,6 +409,9 @@ function normalizeSourceKind(value) {
   if (normalized === 'dsh' || normalized === 'deepseek' || normalized === 'deepseekharness' || normalized === 'deepseek_harness') {
     return SOURCE_KIND.DEEPSEEK_HARNESS;
   }
+  if (normalized === 'agy' || normalized === 'antigravity-cli' || normalized === 'antigravity_cli') {
+    return SOURCE_KIND.ANTIGRAVITY;
+  }
   return normalized;
 }
 
@@ -525,6 +530,7 @@ const adapters = createSourceAdapterRegistry([
   opencode.opencodeAdapter,
   workbuddy.workbuddyAdapter,
   qoder.qoderAdapter,
+  antigravity.antigravityAdapter,
 ]);
 
 function getSourceAdapter(value) {

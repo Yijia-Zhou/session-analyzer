@@ -155,6 +155,16 @@ npm run dev -- --source opencode --repo /path/to/project --opencode-home /path/t
 
 `--opencode-home` accepts a database file or its data directory. Choose **OpenCode** in the project chooser to configure this source. Reading history does not require the OpenCode CLI, `export`, a model service or an API key. Each indexed revision captures immutable source data, so search, Detail and Raw read the same content even if OpenCode later updates it. Refresh captures a replacement; failed refreshes preserve a still-valid previous revision and report the failure. See [OpenCode support, runtime requirements and limitations](docs/design-docs/opencode-native-sessions.md).
 
+## Native Antigravity sessions in this checkout
+
+After [source setup](docs/development.md), select **Antigravity** in the project chooser or run:
+
+```sh
+npm run dev -- --source antigravity --repo /path/to/project --antigravity-home /path/to/.gemini/antigravity-cli
+```
+
+The root contains `brain/` and `conversation_summaries.db` (default `~/.gemini/antigravity-cli`). The adapter reads plaintext `transcript_full.jsonl` (falling back to compact `transcript.jsonl`), captures workspace, title, and subagent metadata from a private read-only SQLite snapshot (without reading `conversations_fts` or Protobuf BLOBs), and falls back to optional `annotations/<id>.pbtxt` titles when the database title is empty. Messages, reasoning, tools, parallel-batch `event_refs`, and confirmed subagent links use the existing views. This is source-checkout functionality; see [Antigravity coverage and open empirical gaps](docs/design-docs/antigravity-native-sessions.md).
+
 ## Development and contribution
 
 The source checkout also provides a read-only `history` interface for agents: bounded event search, context windows and verifiable evidence reads in a dedicated project/source instance. `history open --ref <returned-reference>` hands a selected event to a viewer bound to the same snapshot; add `--no-browser` to return a link for inspection. This is new development functionality, not a claim about the published `0.2.1` command. See the [history guide](docs/usage/history-retrieval.md) and [packaged retrieval skill](skills/history-retrieval/SKILL.md).

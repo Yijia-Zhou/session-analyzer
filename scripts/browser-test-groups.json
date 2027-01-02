@@ -1,5 +1,6 @@
 {
   "reading-presentation": [
+    "antigravity.test.js",
     "browser-code-mode.test.js",
     "browser-codex-delivered-message.test.js",
     "browser-codex-0172.test.js",
