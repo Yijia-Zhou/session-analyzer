@@ -4,7 +4,7 @@
 
 ### English
 
-- Add native Antigravity history (`--source antigravity`, `--antigravity-home`) using plaintext `transcript_full.jsonl` with `transcript.jsonl` compact fallback, a read-only `conversation_summaries.db` snapshot, optional `annotations/<id>.pbtxt` title fallback, conservative single-call pairing with `event_refs` for parallel batches, empty-reasoning Protocol isolation, multi-root lexical `file://` workspaces, and confirmed subagent navigation.
+- Add native Antigravity history (`--source antigravity`, `--antigravity-home`) using plaintext `transcript_full.jsonl` with `transcript.jsonl` compact fallback, a read-only `conversation_summaries.db` snapshot, optional `annotations/<id>.pbtxt` title fallback, conservative single-call pairing with `event_refs` for parallel batches, empty-reasoning Protocol isolation, multi-root lexical `file://` workspaces, and confirmed subagent navigation. Compact transcripts support individually JSON-encoded arguments and unambiguous `RUN_COMMAND` and `CODE_ACTION` results. `write_to_file` appears in patch details and file activity.
 
 - Project and Timeline search now show the same snippet even when long stretches of whitespace separate the words in a match.
 
@@ -80,7 +80,7 @@
 
 ### 中文
 
-- 新增原生 Antigravity 历史支持（`--source antigravity`、`--antigravity-home`）：优先读取明文 `transcript_full.jsonl`（缺失时回退紧凑版 `transcript.jsonl`），结合只读 `conversation_summaries.db` 快照与可选 `annotations/<id>.pbtxt` 标题回退，提供单调用保守配对与并行批处理 `event_refs` 关联、空推理 Protocol 隔离、多根词法 `file://` 工作区及已确认子代理导航。
+- 新增原生 Antigravity 历史支持（`--source antigravity`、`--antigravity-home`）：优先读取明文 `transcript_full.jsonl`（缺失时回退紧凑版 `transcript.jsonl`），结合只读 `conversation_summaries.db` 快照与可选 `annotations/<id>.pbtxt` 标题回退，提供单调用保守配对与并行批处理 `event_refs` 关联、空推理 Protocol 隔离、多根词法 `file://` 工作区及已确认子代理导航。紧凑版支持逐值 JSON 编码的参数及归属明确的 `RUN_COMMAND` 和 `CODE_ACTION` 结果。`write_to_file` 纳入补丁详情和文件活动。
 
 - 即使命中词之间有很长的空白，项目搜索和时间线搜索也会显示相同的命中片段。
 

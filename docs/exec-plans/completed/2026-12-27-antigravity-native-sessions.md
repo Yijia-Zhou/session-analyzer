@@ -34,13 +34,14 @@ The review and test records further below describe the first implementation. Thi
 
 The subsequent integration with `c3d04c3` addressed missing cleanup warnings using simulated removal failures. The server logs each affected directory even during discovery. History reports each warning on stderr, after the endpoint when startup succeeds. See `test/antigravity-cleanup.test.js`. / 随后与 `c3d04c3` 集成时，已使用模拟删除失败的测试解决清理告警漏报。项目发现阶段也会逐个记录残留目录。History 在 stderr 逐项输出告警，成功启动时先输出服务地址。见 `test/antigravity-cleanup.test.js`。
 
+The [CLI 1.0.16 evidence](../../design-docs/antigravity-native-sessions.md#validation-and-open-empirical-gaps--验证与待实证缺口) resolved the `write_to_file` question. Compact write requests and matching `CODE_ACTION` results now feed file activity and patch counts. / [CLI 1.0.16 实测记录](../../design-docs/antigravity-native-sessions.md#validation-and-open-empirical-gaps--验证与待实证缺口) 确认了 `write_to_file` 的参数。紧凑版写文件请求及匹配的 `CODE_ACTION` 结果现已用于文件活动和补丁统计。
+
 Deferred, each without a real sample that triggers it: / 延期处理，均无能触发问题的真实样本：
 
 | Finding / 发现 | Impact / 影响 | Reopen when / 重启条件 |
 | --- | --- | --- |
 | A structured `error` value is not shown / 结构化 `error` 未显示 | The reason is visible only in Raw, and a record without `status: 'ERROR'` is not marked failed. / 原因仅在 Raw 中可见；未标 `status: 'ERROR'` 的记录不会标记为失败。 | A sanitized record has a non-string `error`. / 获得含非字符串 `error` 的脱敏记录。 |
 | A failed response with an unanswered tool call counts as two issues / 带无结果工具调用的失败响应计为两个问题 | The issue and failed-command counts are one too high. / 问题数与失败命令数各多计一个。 | A sanitized failed response carries tool calls. / 获得带工具调用的失败响应脱敏样本。 |
-| `write_to_file` is not classified as a patch / `write_to_file` 未归类为补丁 | The call is shown as a generic tool. / 该调用按普通工具显示。 | A sanitized sample confirms its arguments. / 获得可确认参数结构的脱敏样本。 |
 
 Executed on Windows with Node 24.22.2, base `d37b236`. The suites ran in a copy of the working tree on a local NTFS drive; only this plan and one wording line in the design doc changed afterwards. / 在 Windows、Node 24.22.2、基线 `d37b236` 上执行。测试在本地 NTFS 盘的工作区副本中运行；此后仅修改了本计划与设计文档中的一处措辞。
 

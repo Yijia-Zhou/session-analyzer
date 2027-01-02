@@ -8,6 +8,7 @@ const {
   SOURCE_KIND,
   COLLABORATION_TOOLS,
   PATCH_TOOLS,
+  WRITE_TOOLS,
   READ_TOOLS,
   WEB_TOOLS,
   antigravityRawRef,
@@ -307,12 +308,13 @@ function toolSections(index, session, detail, event, facts, options) {
   if (PATCH_TOOLS.has(toolName)) {
     sections.push(kv('Requested file operation', [
       ['Tool', toolName],
-      ['Path', args.Path ?? args.TargetFile ?? args.FilePath ?? args.path],
+      ['Path', toolName === 'write_to_file' ? args.TargetFile : args.Path ?? args.TargetFile ?? args.FilePath ?? args.path],
       ['Overwrite', args.Overwrite],
       ['Append', args.Append],
     ], 'request'));
-    if (toolName === 'write_file') {
-      sections.push(code('Requested file content', text(args.Content ?? args.CodeContent ?? ''), 'request'));
+    if (WRITE_TOOLS.has(toolName)) {
+      const content = toolName === 'write_to_file' ? args.CodeContent : args.Content ?? args.CodeContent;
+      sections.push(code('Requested file content', text(content), 'request'));
     } else {
       const edits = Array.isArray(args.Edits)
         ? args.Edits

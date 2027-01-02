@@ -4,7 +4,7 @@ const { CANONICAL_SCHEMA_VERSION } = require('./shared/canonical-schema');
 const { createEmptyMaterializedPresentationIndexes, INDEXED_SESSION_COUNT_FIELDS } = require('./canonical-contract');
 const { detailPrefix, sanitizeLogicalDetailValue, redactEmbeddedDataUrls, EMBEDDED_BASE64_MARKER } = require('./shared/logical-detail-sanitizer');
 const { projectSearchJson } = require('./search-json');
-const { fsPathApi } = require('./shared/fs-path');
+const { fsPathApi, isAbsoluteRecordedPath } = require('./shared/fs-path');
 
 const SOURCE_KIND = 'antigravity';
 const string = (value) => (typeof value === 'string' ? value : '');
@@ -16,7 +16,8 @@ const MEDIA_TYPES = new Set(['image', 'input_image', 'output_image', 'audio', 'i
 const OMIT_KEYS = new Set(['signature', 'thinking_signature', 'thinkingSignature', 'encrypted_content']);
 const READ_TOOLS = new Set(['read_file', 'view_file', 'view_file_outline', 'view_code_item', 'list_dir']);
 const EDIT_TOOLS = ['edit_file', 'replace_file_content', 'multi_replace_file_content'];
-const PATCH_TOOLS = new Set([...EDIT_TOOLS, 'write_file']);
+const WRITE_TOOLS = new Set(['write_file', 'write_to_file']);
+const PATCH_TOOLS = new Set([...EDIT_TOOLS, ...WRITE_TOOLS]);
 const COMPACT_ARRAY_ARGS = new Map([
   ['Edits', EDIT_TOOLS],
   ['ReplacementChunks', EDIT_TOOLS],
@@ -26,6 +27,23 @@ const COMPACT_ARRAY_ARGS = new Map([
 ]);
 const WEB_TOOLS = new Set(['search_web', 'read_url_content']);
 const COLLABORATION_TOOLS = new Set(['invoke_subagent', 'send_message', 'manage_subagents', 'define_subagent', 'swarm']);
+const PATH_KEYS = ['Path', 'AbsolutePath', 'TargetFile', 'FilePath', 'DirectoryPath', 'path'];
+const COMPACT_SCALARS = new Map([
+  ['run_command', { text: ['CommandLine', 'Cwd'], flags: ['SafeToAutoRun'], integers: ['WaitMsBeforeAsync'] }],
+  ...[...READ_TOOLS].map(name => [name, { text: PATH_KEYS, integers: ['StartLine', 'EndLine', 'ByteOffset'] }]),
+  ...[...WRITE_TOOLS].map(name => [name, { text: [...PATH_KEYS, 'Content', 'CodeContent'], flags: ['Overwrite', 'Append'] }]),
+  ...EDIT_TOOLS.map(name => [name, { text: [...PATH_KEYS, 'Target', 'Replacement', 'TargetContent', 'ReplacementContent'] }]),
+  ['search_web', { text: ['query', 'domain'] }],
+  ['read_url_content', { text: ['Url', 'url'] }],
+  ['exit_plan_mode', { text: ['plan'] }],
+  ...[...COLLABORATION_TOOLS].map(name => [name, {
+    text: ['Action', 'action', 'Recipient', 'Name', 'name', 'Role', 'Model', 'Workspace', 'workspace',
+      'Message', 'Prompt', 'Brief', 'brief', 'message', 'prompt'],
+    flags: ['Fork', 'fork'],
+  }]),
+  ['update_steps', {}],
+  ['ask_question', {}],
+]);
 const TOKEN_FIELDS = ['input_tokens', 'cache_read_tokens', 'output_tokens'];
 
 const searchPolicy = { opaqueTypes: MEDIA_TYPES, excludedKeys: OMIT_KEYS, redactString: redactEmbeddedDataUrls };
@@ -101,61 +119,88 @@ function classifyAntigravityTool(name) {
   return { kind: 'other_tool_call', activity: '' };
 }
 
-function tryParseStructuredJsonString(value) {
-  if (typeof value !== 'string') return { decoded: false, value };
-  const trimmed = value.trim();
-  if (!((trimmed.startsWith('{') && trimmed.endsWith('}'))
-    || (trimmed.startsWith('[') && trimmed.endsWith(']')))) {
-    return { decoded: false, value };
-  }
-  try {
-    const parsed = JSON.parse(trimmed);
-    if (parsed && typeof parsed === 'object') return { decoded: true, value: parsed };
-  } catch {
-    // Keep original compact string when it is not valid/parseable JSON.
-  }
-  return { decoded: false, value };
+function parseCompactValue(value) {
+  if (typeof value !== 'string') return undefined;
+  try { return JSON.parse(value); } catch { return undefined; }
 }
 
-function decodeCompactArgs(args, transcriptVariant, toolName) {
-  if (transcriptVariant !== 'compact') {
-    return { args: object(args) ? args : (args ?? {}), decodedKeys: [] };
-  }
-  if (typeof args === 'string') {
-    const attempt = tryParseStructuredJsonString(args);
-    if (attempt.decoded && object(attempt.value)) {
-      return decodeCompactArgs(attempt.value, 'compact', toolName);
-    }
-    return { args, decodedKeys: [] };
+function clippedArgument(fields, callIndex, key, value, parsed, array) {
+  if (!fields?.size) return false;
+  if (fields.has(`tool_calls[${callIndex}].args.${key}`) || fields.has(`tool_calls.${callIndex}.args.${key}`)) return true;
+  if (!fields.has('tool_calls') || typeof value !== 'string') return false;
+  // A cut after an escaped quote still ends with a quote. Use the parse
+  // result to distinguish it from a complete sibling on a truncated row.
+  return /<truncated [0-9]+ bytes?>/u.test(value) || value.endsWith('…')
+    || (parsed === undefined && (value.startsWith('"') || (array && value.startsWith('['))));
+}
+
+function decodeCompactArgs(args, transcriptVariant, toolName, { truncatedFields, callIndex = 0, legacyPair = false } = {}) {
+  if (transcriptVariant !== 'compact') return { args: args ?? {}, decodedKeys: [] };
+  const wrapped = typeof args === 'string';
+  if (wrapped) {
+    const parsed = parseCompactValue(args);
+    if (!object(parsed)) return { args, decodedKeys: [] };
+    args = parsed;
   }
   if (!object(args)) return { args: args ?? {}, decodedKeys: [] };
-  // JSON-shaped text can be literal file content, a command or a message.
-  // Spread preserves own keys such as __proto__ without invoking setters.
+
+  // A compact writer may encode each field separately. A JSON string literal
+  // can also be the file content or command itself. Require corroboration
+  // within this call, and never parse the contents of a decoded value again.
+  const schema = COMPACT_SCALARS.get(toolName);
+  const clipped = new Set();
   const decoded = { ...args };
   const decodedKeys = [];
-  for (const [key, tools] of COMPACT_ARRAY_ARGS) {
-    if ((toolName && !tools.includes(toolName)) || !Object.hasOwn(args, key)) continue;
-    const attempt = tryParseStructuredJsonString(args[key]);
-    if (!attempt.decoded || !Array.isArray(attempt.value)) continue;
-    decoded[key] = attempt.value;
-    decodedKeys.push(key);
+  const scalars = [];
+  let consistent = !wrapped && Boolean(schema);
+  let absolutePath = false;
+  for (const [key, value] of Object.entries(args)) {
+    const arrayTools = COMPACT_ARRAY_ARGS.get(key);
+    const array = arrayTools && (!toolName || arrayTools.includes(toolName));
+    if (!array && !consistent && !truncatedFields?.size) continue;
+    const parsed = parseCompactValue(value);
+    if (clippedArgument(truncatedFields, callIndex, key, value, parsed, array)) {
+      clipped.add(key);
+      continue;
+    }
+    if (array && Array.isArray(parsed)) {
+      // The older compact format can encode just these arrays.
+      decoded[key] = parsed;
+      decodedKeys.push(key);
+    } else if (consistent) {
+      if (parsed === undefined || array) {
+        consistent = false;
+        continue;
+      }
+      if (schema.text?.includes(key) || ['Description', 'toolAction', 'toolSummary'].includes(key)) {
+        if (typeof parsed !== 'string') consistent = false;
+        if (PATH_KEYS.includes(key) && isAbsoluteRecordedPath(parsed)) absolutePath = true;
+      } else if (schema.flags?.includes(key)) {
+        if (typeof parsed !== 'boolean') consistent = false;
+      } else if (schema.integers?.includes(key)) {
+        if (!Number.isSafeInteger(parsed)) consistent = false;
+      } else {
+        continue;
+      }
+      scalars.push([key, parsed]);
+    }
   }
-  return { args: decoded, decodedKeys };
+  if (consistent && (absolutePath || legacyPair || scalars.length + decodedKeys.length > 1)) {
+    for (const [key, value] of scalars) {
+      decoded[key] = value;
+      decodedKeys.push(key);
+    }
+  }
+  return { args: decoded, decodedKeys, clipped };
 }
 
-function extractTouchedFiles(toolName, args) {
-  if (!object(args)) return [];
-  if (!READ_TOOLS.has(toolName) && !PATCH_TOOLS.has(toolName)) return [];
-  const candidates = [
-    args.Path,
-    args.AbsolutePath,
-    args.TargetFile,
-    args.FilePath,
-    args.DirectoryPath,
-    args.path,
-  ];
-  const file = candidates.find((item) => typeof item === 'string' && item.trim());
-  return file ? [file] : [];
+function extractTouchedFiles(toolName, args, clipped) {
+  if (!object(args) || (!READ_TOOLS.has(toolName) && !PATCH_TOOLS.has(toolName))) return [];
+  const keys = toolName === 'write_to_file' ? ['TargetFile'] : PATH_KEYS;
+  const key = keys.find(name => string(args[name]).trim());
+  if (!key || clipped?.has(key)) return [];
+  const file = args[key];
+  return redactEmbeddedDataUrls(file) === file ? [file] : [];
 }
 
 function extractTruncatedFields(row) {
@@ -181,7 +226,28 @@ function recordedFailure(row) {
   return { errorText, failed: string(row?.status).trim().toUpperCase() === 'ERROR' || Boolean(errorText) };
 }
 
-function genericResultOutcome(row) {
+// CLI 1.0.16 has adjacent MODEL result rows with no call ID. Only these
+// observed pairs have a reliable meaning. A mixed result block is ambiguous.
+const COMPACT_RESULTS = new Map([['RUN_COMMAND', 'run_command'], ['CODE_ACTION', 'write_to_file']]);
+
+function uniqueToolResult(rows, index, call, variant) {
+  const planner = rows[index];
+  const next = rows[index + 1];
+  if (!next || !object(call) || !string(call.name)) return false;
+  const after = rows[index + 2];
+  if (after?.type === 'GENERIC' || (variant === 'compact' && COMPACT_RESULTS.has(after?.type))) return false;
+  if (next.type === 'GENERIC') {
+    return !Number.isInteger(planner.step_index) || !Number.isInteger(next.step_index)
+      || next.step_index > planner.step_index;
+  }
+  return variant === 'compact' && COMPACT_RESULTS.get(next.type) === call.name
+    && planner.source === 'MODEL' && next.source === 'MODEL'
+    && Number.isSafeInteger(planner.step_index) && Number.isSafeInteger(next.step_index)
+    && next.step_index > planner.step_index
+    && !['call_id', 'tool_call_id', 'tool_name'].some(key => Object.hasOwn(next, key));
+}
+
+function toolResultOutcome(row) {
   const exitCode = Number.isInteger(row?.exit_code) ? row.exit_code : null;
   const outputStats = exitCode !== null ? { exitCode } : {};
   const statusUpper = string(row?.status).trim().toUpperCase();
@@ -192,10 +258,11 @@ function genericResultOutcome(row) {
   return { status, exitCode, outputStats, errorText };
 }
 
-function genericResultText(row) {
+function toolResultText(row) {
   if (typeof row?.content === 'string') return row.content;
   if (row?.content !== undefined && row?.content !== null) {
-    try { return JSON.stringify(row.content); } catch { return ''; }
+    // Filter opaque fields while the object still carries its type information.
+    try { return JSON.stringify(safe(row.content)); } catch { return ''; }
   }
   return '';
 }
@@ -590,11 +657,11 @@ function makeAntigravitySession(document, sourceFile, sessionMetadata = {}, sele
       continue;
     }
 
+    if (consumed.has(index)) continue;
     if (type === 'GENERIC') {
-      if (consumed.has(index)) continue;
       const meta = genericMeta.get(index) || { subtype: 'antigravity_unpaired_tool_result', relatedEventIds: [] };
-      const outcome = genericResultOutcome(row);
-      const resultText = redactEmbeddedDataUrls(genericResultText(row));
+      const outcome = toolResultOutcome(row);
+      const resultText = redactEmbeddedDataUrls(toolResultText(row));
       const label = meta.subtype === 'antigravity_tool_result'
         ? (outcome.errorText || resultText || 'Recorded batch tool result')
         : (outcome.errorText || resultText || 'Unpaired recorded tool result');
@@ -697,13 +764,7 @@ function makeAntigravitySession(document, sourceFile, sessionMetadata = {}, sele
         }
         const k = toolCalls.length;
         const m = nextNonGeneric - (index + 1);
-        const firstCallValid = k === 1 && object(toolCalls[0]) && Boolean(string(toolCalls[0].name));
-        const genericRow = m === 1 ? rows[index + 1] : null;
-        const stepOrderValid = !genericRow
-          || !Number.isInteger(row.step_index)
-          || !Number.isInteger(genericRow.step_index)
-          || genericRow.step_index > row.step_index;
-        const pairUnique = firstCallValid && m === 1 && stepOrderValid;
+        const pairUnique = k === 1 && uniqueToolResult(rows, index, toolCalls[0], transcriptVariant);
         const plannerFailed = string(row.status).trim().toUpperCase() === 'ERROR';
 
         const genericRefs = [];
@@ -719,7 +780,7 @@ function makeAntigravitySession(document, sourceFile, sessionMetadata = {}, sele
           for (let g = 0; g < m; g += 1) {
             const gIdx = index + 1 + g;
             const gRaw = session.rawEvents[gIdx];
-            const gOutcome = genericResultOutcome(rows[gIdx]);
+            const gOutcome = toolResultOutcome(rows[gIdx]);
             genericMeta.set(gIdx, { subtype: genericSubtype, relatedEventIds: callRefs });
             genericRefs.push({
               id: `${session.id}:event:${gRaw.line}:${genericSubtype}`,
@@ -732,6 +793,9 @@ function makeAntigravitySession(document, sourceFile, sessionMetadata = {}, sele
           }
         }
 
+        // The Inspector's 64-entry display limit must not hide a clipped path from the indexer.
+        const clippedFields = transcriptVariant === 'compact' && Array.isArray(row.truncated_fields)
+          ? new Set(row.truncated_fields) : null;
         for (let callIdx = 0; callIdx < k; callIdx += 1) {
           const call = toolCalls[callIdx];
           if (!object(call) || !string(call.name)) {
@@ -748,8 +812,10 @@ function makeAntigravitySession(document, sourceFile, sessionMetadata = {}, sele
           }
           const toolName = string(call.name);
           const classification = classifyAntigravityTool(toolName);
-          const { args, decodedKeys } = decodeCompactArgs(call.args, transcriptVariant, toolName);
-          const touchedFiles = extractTouchedFiles(toolName, args);
+          const { args, decodedKeys, clipped } = decodeCompactArgs(call.args, transcriptVariant, toolName, {
+            truncatedFields: clippedFields, callIndex: callIdx, legacyPair: pairUnique && rows[index + 1].type !== 'GENERIC',
+          });
+          const touchedFiles = extractTouchedFiles(toolName, args, clipped);
           let pairing = 'no_result';
           let status = plannerFailed ? 'failed' : 'incomplete';
           let outputStats = {};
@@ -765,13 +831,13 @@ function makeAntigravitySession(document, sourceFile, sessionMetadata = {}, sele
             consumed.add(index + 1);
             const gRaw = session.rawEvents[index + 1];
             const gRow = rows[index + 1];
-            const outcome = genericResultOutcome(gRow);
+            const outcome = toolResultOutcome(gRow);
             status = outcome.status;
             outputStats = outcome.outputStats;
             exitCode = outcome.exitCode;
             errorText = outcome.errorText;
             resultStatus = string(gRow.status);
-            resultContent = genericResultText(gRow);
+            resultContent = toolResultText(gRow);
             resultRecord = safe({
               ...(string(gRow.conversation_id) ? { conversation_id: gRow.conversation_id } : {}),
               ...(string(gRow.child_conversation_id) ? { child_conversation_id: gRow.child_conversation_id } : {}),
@@ -868,6 +934,7 @@ module.exports = {
   SOURCE_KIND,
   COLLABORATION_TOOLS,
   PATCH_TOOLS,
+  WRITE_TOOLS,
   READ_TOOLS,
   WEB_TOOLS,
   identityPart,

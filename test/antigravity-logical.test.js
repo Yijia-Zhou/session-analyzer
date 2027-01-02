@@ -68,6 +68,7 @@ test('helpers encode identity, raw refs, timestamps, and tool classifications', 
     ['list_dir', 'read'],
     ['edit_file', 'patch'],
     ['write_file', 'patch'],
+    ['write_to_file', 'patch'],
     ['replace_file_content', 'patch'],
     ['multi_replace_file_content', 'patch'],
     ['update_steps', 'plan_update'],
@@ -419,6 +420,144 @@ test('compact arguments decode only known tool arrays and preserve JSON-shaped f
   }
   assert.equal(decodeCompactArgs({ steps: '{}' }, 'compact', 'update_steps').args.steps, '{}');
   assert.equal(decodeCompactArgs({ steps: '[]' }, 'full', 'update_steps').args.steps, '[]');
+});
+
+test('compact scalar arguments require consistent per-field encoding, preserving literal and unknown text', () => {
+  const decode = (tool, args) => decodeCompactArgs(args, 'compact', tool).args;
+  const encode = args => Object.fromEntries(Object.entries(args).map(([key, value]) => [key, JSON.stringify(value)]));
+  const file = 'C:\\work\\a b.json';
+  const run = { CommandLine: 'printf "one"\nprintf two', Cwd: 'C:\\work', SafeToAutoRun: false, WaitMsBeforeAsync: 0 };
+  const edit = { Path: file, Edits: [{ Target: '"old"', Replacement: '{"hello":1}' }] };
+  const write = { Path: '/repo/demo', Content: '"hello"', Overwrite: false };
+  for (const [name, values] of [
+    ['run_command', run], ['view_file', { AbsolutePath: file }], ['read_file', { Path: '/repo/demo' }],
+    ['edit_file', edit], ['write_file', write], ['send_message', { Message: 'hi\nthere', Recipient: 'child' }],
+  ]) {
+    const encoded = encode(values);
+    assert.deepEqual(decode(name, encoded), values);
+    assert.deepEqual(decode(name, values), values);
+    assert.deepEqual(decode(name, JSON.stringify(values)), values);
+    assert.deepEqual(decodeCompactArgs(encoded, 'full', name).args, encoded);
+    assert.deepEqual(encoded, encode(values), 'the input object stays unchanged');
+  }
+
+  const extra = { Unrecognized: '"verbatim"', ['__proto__']: '"not a property setter"' };
+  assert.deepEqual(decode('write_file', { ...encode(write), ...extra }), { ...write, ...extra });
+  for (const [tool, literal] of [
+    ['write_file', { Content: '"hello"' }],
+    ['write_file', { Path: '/repo/demo', Content: '"hello"' }],
+    ['run_command', { CommandLine: '"my command"' }],
+    ['run_command', { CommandLine: '"echo"', Cwd: '/tmp' }],
+    ['write_file', { Path: '"/repo/demo"', Content: '"hello"', Overwrite: '"false"' }],
+    ['mcp_example', encode(write)],
+  ]) assert.deepEqual(decode(tool, literal), literal);
+});
+
+test('compact clipping keeps partial values visible and never indexes a clipped file path', () => {
+  const intact = JSON.stringify('/repo/intact');
+  const partial = '"first\\nline\n<truncated 31 bytes>\nlast"';
+  const call = (Path, Content) => ({ name: 'write_file', args: { Path, Content } });
+  // The last quote is escaped. There is no closing quote in the JSON string.
+  const splitEscape = JSON.stringify('/repo/"lost').slice(0, -5);
+  assert.ok(splitEscape.endsWith('"'));
+  const clippedEdit = { name: 'edit_file', args: { Path: intact, Edits: '[{"Target":"old","Replacement":"lost' } };
+  const cases = [
+    [clippedEdit, ['tool_calls'], ['/repo/intact']],
+    [call(intact, splitEscape), ['tool_calls'], ['/repo/intact']],
+    [call(splitEscape, '"data"'), ['tool_calls'], []],
+    [call(intact, partial), ['tool_calls'], ['/repo/intact']],
+    [call(intact, '"ends in \\u00'), ['tool_calls'], ['/repo/intact']],
+    [call(intact, '"ends in \\u00"'), ['tool_calls'], ['/repo/intact']],
+    [call('"/repo/<truncated 15 bytes>/x"', '"data"'), ['tool_calls'], []],
+    [call('"/repo/unclosed', '"data"'), ['tool_calls'], []],
+    [call('/repo/clipped', 'data'), ['tool_calls[0].args.Path'], []],
+    [call('/repo/clipped', 'data'), [...Array(64).fill('other'), 'tool_calls[0].args.Path'], []],
+  ];
+  for (const [tool, fields, expected] of cases) {
+    const doc = makeDoc([
+      { type: 'PLANNER_RESPONSE', tool_calls: [tool], truncated_fields: fields },
+      { type: 'GENERIC', status: 'DONE' },
+    ], { transcriptVariant: 'compact' });
+    const session = makeAntigravitySession(doc, COMPACT_SOURCE_FILE);
+    const event = session.logicalEvents.find(e => e.toolName);
+    assert.deepEqual(event.touchedFiles, expected);
+    assert.deepEqual(session.analysis.patchedFiles.map(item => item.file), expected);
+    assert.deepEqual(event.antigravity.truncatedFields, fields.slice(0, 64));
+    const args = { ...tool.args };
+    if (expected.length) args.Path = expected[0];
+    assert.deepEqual(event.antigravity.arguments, args);
+    assert.deepEqual(session.rawEvents[0].parsed.tool_calls, [tool]);
+  }
+});
+
+test('compact write_to_file never promotes an embedded data URL to a file identity', () => {
+  const args = { TargetFile: JSON.stringify('data:text/plain,SECRET_SYNTHETIC'), CodeContent: JSON.stringify('hello') };
+  const doc = makeDoc([
+    { type: 'PLANNER_RESPONSE', step_index: 1, source: 'MODEL', tool_calls: [{ name: 'write_to_file', args }] },
+    { type: 'CODE_ACTION', step_index: 2, source: 'MODEL', status: 'DONE' },
+  ], { transcriptVariant: 'compact' });
+  const session = makeAntigravitySession(doc, COMPACT_SOURCE_FILE);
+  const event = session.logicalEvents.find(e => e.toolName);
+  assert.deepEqual(event.touchedFiles, []);
+  assert.deepEqual(session.analysis.patchedFiles, []);
+  assert.doesNotMatch(JSON.stringify(event), /SECRET_SYNTHETIC/);
+  assert.doesNotMatch(session.rawEvents[0].parsed.tool_calls[0].args.TargetFile, /SECRET_SYNTHETIC/);
+  assert.deepEqual(JSON.parse(doc.lines[0]).tool_calls[0].args, args);
+});
+
+test('legacy compact results require an adjacent, unique, type-matched MODEL pair with increasing steps', () => {
+  const run = { name: 'run_command', args: { CommandLine: 'echo hi' } };
+  const plan = { type: 'PLANNER_RESPONSE', step_index: 2, source: 'MODEL', tool_calls: [run] };
+  const result = { type: 'RUN_COMMAND', step_index: 3, source: 'MODEL', content: 'hi', status: 'DONE' };
+  const quoted = { ...run, args: { CommandLine: JSON.stringify('npm test') } };
+  const single = makeDoc([{ ...plan, tool_calls: [quoted] }, result], { transcriptVariant: 'compact' });
+  const session = makeAntigravitySession(single, COMPACT_SOURCE_FILE);
+  assert.equal(session.logicalEvents.find(e => e.toolName).preview, 'npm test');
+  const generic = { ...result, type: 'GENERIC' };
+  const wrongKind = { ...result, type: 'CODE_ACTION' };
+  for (const [first, rest, transcriptVariant = 'compact'] of [
+    [plan, [result], 'full'],
+    [plan, [wrongKind]],
+    [plan, [{ ...result, source: 'SYSTEM' }]],
+    [{ ...plan, source: 'SYSTEM' }, [result]],
+    [plan, [{ ...result, step_index: 2 }]],
+    [plan, [{ ...result, step_index: 1 }]],
+    [plan, [{ ...result, step_index: undefined }]],
+    [plan, [{ ...result, call_id: 'different-call' }]],
+    [plan, [{ type: 'CHECKPOINT' }, result]],
+    [plan, [result, result]],
+    [plan, [generic, result]],
+    [plan, [result, generic]],
+    [{ ...plan, tool_calls: [run, run] }, [result, result]],
+    [{ ...plan, tool_calls: [run, run] }, [generic, generic]],
+  ]) {
+    const doc = makeDoc([first, ...rest], { transcriptVariant });
+    const session = makeAntigravitySession(doc, transcriptVariant === 'compact' ? COMPACT_SOURCE_FILE : SOURCE_FILE);
+    const calls = session.logicalEvents.filter(e => e.toolName);
+    assert.equal(calls.length, first.tool_calls.length);
+    for (const event of calls) {
+      assert.equal(event.status, 'incomplete');
+      assert.equal(event.rawRefs.length, 1);
+      assert.equal(event.antigravity.hasPairedResult, false);
+    }
+    const protocol = session.logicalEvents.filter(e => e.layer === 'protocol' && e.subtype !== 'antigravity_compact_transcript');
+    assert.equal(protocol.length, rest.length);
+  }
+});
+
+test('structured compact results are sanitized before being turned into terminal text', async (t) => {
+  const content = { message: 'public status', signature: 'OPAQUE_SIG', encrypted_content: 'ENCRYPTED_TEXT',
+    nested: { type: 'image', data: 'IMAGE_BYTES' } };
+  const doc = makeDoc([
+    { type: 'PLANNER_RESPONSE', source: 'MODEL', step_index: 1, tool_calls: [{ name: 'run_command', args: {} }] },
+    { type: 'RUN_COMMAND', source: 'MODEL', status: 'DONE', step_index: 2, content },
+  ], { transcriptVariant: 'compact' });
+  const session = makeAntigravitySession(doc, COMPACT_SOURCE_FILE);
+  const command = session.logicalEvents.find(e => e.toolName);
+  const detail = await detailReader(t, doc, session)(command);
+  assert.match(detail.timelineSections.find(section => section.type === 'terminal').text, /public status/);
+  assert.doesNotMatch(JSON.stringify([command, detail]), /OPAQUE_SIG|ENCRYPTED_TEXT|IMAGE_BYTES/);
+  assert.deepEqual(JSON.parse(doc.lines[1]).content, content);
 });
 
 test('handles deeply nested JSON without stack overflow while keeping inner text searchable', () => {
