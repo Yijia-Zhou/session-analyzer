@@ -67,12 +67,12 @@ function nativeEditPatch(value, path) {
 function nativePatchSections(patch) {
   if (!patch || !Array.isArray(patch.files)) return [];
   let remainingLines = 80; let remainingHunks = 24;
-  let omittedLines = 0; let omittedHunks = 0;
+  let omittedLines = 0; let omittedCompleteHunks = 0;
   const files = patch.files.slice(0, 1).map((file) => {
     const hunks = [];
     for (const hunk of file.hunks) {
       if (!remainingHunks || !remainingLines) {
-        omittedHunks++; omittedLines += hunk.lines.length; continue;
+        omittedCompleteHunks++; omittedLines += hunk.lines.length; continue;
       }
       const lines = hunk.lines.slice(0, remainingLines);
       remainingLines -= lines.length; remainingHunks--;
@@ -82,8 +82,11 @@ function nativePatchSections(patch) {
     return { ...file, hunks };
   });
   const sections = [{ ...patch, files }];
-  if (omittedLines || omittedHunks) sections.push({ type: 'notice', purpose: 'result', level: 'info',
-    text: `Patch display omitted ${omittedLines} lines and ${omittedHunks} complete hunks. File additions and deletions include the complete recorded patch; see Raw references for all lines.` });
+  if (omittedLines || omittedCompleteHunks) {
+    setDetailReadback(sections[0], { patchOmission: { omittedLines, omittedCompleteHunks } });
+    sections.push({ type: 'notice', purpose: 'result', level: 'info',
+      text: `Patch display omitted ${omittedLines} lines and ${omittedCompleteHunks} complete hunks. File additions and deletions include the complete recorded patch; see Raw references for all lines.` });
+  }
   return sections;
 }
 function nativeTool(name, args, result, status) {

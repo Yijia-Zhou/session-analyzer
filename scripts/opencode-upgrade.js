@@ -67,7 +67,7 @@ function checkReplyStorage(sql, { messageID, answer, writer }) {
   const split = sql.parts.some(part => part.message_id === messageID && hasAnswer(JSON.parse(part.data)));
   assert.notEqual(inline, split, 'expected the answer in exactly one storage location');
   if (writer === '2.2.2') assert.ok(inline, 'expected inline text');
-  if (['2.4.6', '2.5.1', '2.6.4', '2.6.5', '2.6.6', '2.6.7'].includes(writer)) {
+  if (['2.4.6', '2.5.1', '2.6.4', '2.6.5', '2.6.6', '2.6.7', '2.7.0'].includes(writer)) {
     assert.ok(split, 'expected session_part text');
   }
 }
@@ -78,7 +78,10 @@ async function writeHistory(request, project, marker, step, answer) {
     ? await request('/api/session', 'POST', { id: shared, title: 'Upgrade probe', location: { directory: project } })
     : await request('/api/session/' + shared);
   assert.equal(main.data.id, shared);
-  await request('/api/session/' + shared + '/shell', 'POST', { id: 'msg_upgrade_shell_' + step, command: 'printf ' + marker });
+  // A cold producer can take more than the default 10 seconds on its first shell request.
+  await request('/api/session/' + shared + '/shell', 'POST', {
+    id: 'msg_upgrade_shell_' + step, command: 'printf ' + marker,
+  }, 45000);
   const id = 'ses_upgrade_import_' + step;
   const messages = [
     { id: 'msg_upgrade_user_' + step, type: 'user', text: 'Question ' + marker, time: { created: 1700000000000 + step * 10 } },
@@ -97,7 +100,14 @@ async function verifyHistory(request, dbPath, project, snapshots, imports, versi
   try {
     const sql = inspectDatabase(dbPath, shared);
     // Check the original session, not just rows created after the upgrade.
-    if (version === '2.6.7') assert.ok([0, 1].includes(sql.session.doorbell), 'expected migrated session_v2.doorbell');
+    if (['2.6.7', '2.7.0'].includes(version)) {
+      assert.ok([0, 1].includes(sql.session.doorbell), 'expected migrated session_v2.doorbell');
+    }
+    if (version === '2.7.0') {
+      for (const name of ['tool_blob', 'tool_state']) {
+        assert.ok(sql.schema.some(table => table.name === name), 'missing migrated ' + name);
+      }
+    }
     const shell = await readApiMessages(request, shared);
     compareApiRows(shell, sql.rows, sql.parts);
     const commands = shell.filter(message => message.type === 'shell');

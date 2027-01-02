@@ -161,6 +161,82 @@ test('parent/subagent sessions are discovered and fork histories retain their se
   assert.equal(byNative.get('ses_fork').forkedFromSessionId, byNative.get(f.sessionId).id);
 });
 
+// Synthetic projections of OpenCode 2.7.0's project resolution and side-thread writes.
+// Only the producer performs these mutations in the real upgrade and fork probes.
+test('OpenCode refresh follows a project reassignment even when the session timestamp is unchanged', async t => {
+  const f = await fixture(t);
+  enableOpenCodePartSchema(f.db);
+  f.db.exec('ALTER TABLE session_v2 ADD doorbell INTEGER DEFAULT false NOT NULL');
+  const clone = path.join(f.root, 'other-clone');
+  await fs.mkdir(clone);
+  f.db.prepare('INSERT INTO project(id,worktree,vcs,time_created,time_updated,sandboxes) VALUES(?,?,?,?,?,?)')
+    .run('legacy', clone, 'git', TIME, TIME, '[]');
+  insertSession(f.db, { id: 'ses_clone', project_id: 'legacy', directory: clone, version: '2.6.7' });
+  insertMessage(f.db, { id: 'msg_clone', session_id: 'ses_clone', data: JSON.stringify({ text: 'CloneMarker' }) });
+  const discover = async () => new Map((await discoverOpenCodeProjects({ sourceHome: f.sourceHome }))
+    .map(p => [p.repoRoot, p.sessionCount]));
+  assert.deepEqual(await discover(), new Map([[f.repoRoot, 1], [clone, 1]]));
+  const before = await indexFor(f, { repoRoot: clone });
+  f.db.prepare('UPDATE session_v2 SET project_id=? WHERE id=?').run('project_fixture', 'ses_clone');
+  assert.deepEqual(await discover(), new Map([[f.repoRoot, 2]]));
+  const canonical = await indexFor(f);
+  assert.deepEqual(canonical.sessions.map(s => s.sourceSessionId).sort(), ['ses_clone', f.sessionId]);
+  const after = await indexFor(f, { repoRoot: clone });
+  assert.notEqual(after.sessions[0].materializationDescriptor.sourceSnapshotId,
+    before.sessions[0].materializationDescriptor.sourceSnapshotId);
+  for (const [index, project] of [[before, 'legacy'], [after, 'project_fixture']]) {
+    assert.deepEqual(index.sessions.map(s => s.sourceSessionId), ['ses_clone']);
+    const session = await materializeSessionForIndex(index, index.sessions[0]);
+    const header = session.rawEvents.find(row => row.sourceLocator.table === 'session_v2');
+    const row = JSON.parse((await readIndexedRawRecord(index, session, header.rawId)).raw);
+    assert.equal(row.project_id, project);
+    assert.equal(row.time_updated, TIME + 1000);
+    assert.equal((await opencodeAdapter.query.filterSessions(index, { layer: 'main', q: 'CloneMarker' })).matchingEventTotal, 1);
+  }
+});
+
+test('OpenCode /btw search and detail stay within the saved fork context and new side messages', async t => {
+  const f = await fixture(t, { messages: [] });
+  enableOpenCodePartSchema(f.db);
+  f.db.exec('ALTER TABLE session_v2 ADD doorbell INTEGER DEFAULT false NOT NULL');
+  f.db.prepare('UPDATE session_v2 SET version=? WHERE id=?').run('2.7.0', f.sessionId);
+  const side = 'ses_side';
+  const add = (session_id, seq, type, data) => insertMessage(f.db, {
+    session_id, id: 'msg_' + session_id + '_' + seq, seq, type, data: JSON.stringify(data),
+  });
+  const boundary = { type: 'through', messageID: 'msg_' + f.sessionId + '_9' };
+  insertSession(f.db, { id: side, version: '2.7.0', directory: f.repoRoot, fork_session_id: f.sessionId,
+    fork_boundary: JSON.stringify(boundary), metadata: JSON.stringify({ $opencode_experimental_side: true }) });
+  add(f.sessionId, 1, 'user', { text: 'BeforeKeptHistory' });
+  for (const id of [f.sessionId, side]) {
+    add(id, 4, 'user', { text: 'KeptQuestion' });
+    add(id, 7, 'compaction', { status: 'completed', summary: 'RetainedSummary', metadata: { keepID: 'msg_' + id + '_4' } });
+    add(id, 9, 'idle', { outcome: 'succeeded' });
+  }
+  add(side, 10, 'synthetic', { description: '/btw side thread', metadata: { notice: 'side-thread' } });
+  add(side, 11, 'user', { text: 'SideQuestion' });
+  const index = await indexFor(f);
+  const byId = new Map(index.sessions.map(s => [s.sourceSessionId, s]));
+  const session = await materializeSessionForIndex(index, byId.get(side));
+  assert.equal(session.forkedFromSessionId, byId.get(f.sessionId).id);
+  assert.equal(session.parentSessionId, '');
+  assert.deepEqual(session.forkEvidence.boundary, boundary);
+  assert.deepEqual(session.logicalEvents.filter(e => e.layer === 'main').map(e => e.preview),
+    ['KeptQuestion', 'RetainedSummary', 'SideQuestion']);
+  const notice = session.logicalEvents.find(e => e.subtype === 'opencode_synthetic');
+  assert.equal(notice.layer, 'protocol');
+  const detail = await buildEventDetailForSession(index, session, notice.id, notice.layer);
+  assert.match(JSON.stringify(detail), /side-thread/);
+  const summary = session.logicalEvents.find(e => e.kind === 'compaction');
+  const raw = await readIndexedRawRecord(index, session, summary.rawRefs[0].rawId);
+  assert.equal(JSON.parse(JSON.parse(raw.raw).data).metadata.keepID, 'msg_ses_side_4');
+  for (const [q, expected] of [['BeforeKeptHistory', [f.sessionId]], ['SideQuestion', [side]],
+    ['RetainedSummary', [f.sessionId, side]]]) {
+    const result = await opencodeAdapter.query.filterSessions(index, { layer: 'main', q });
+    assert.deepEqual(result.sessions.map(s => s.id).sort(), expected.map(id => byId.get(id).id).sort());
+  }
+});
+
 test('snapshot tampering fails both warm detail and Raw without a live-database fallback', async (t) => {
   const f = await fixture(t);
   const index = await indexFor(f);

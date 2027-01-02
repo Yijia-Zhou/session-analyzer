@@ -238,3 +238,121 @@ test('History reports pi display limits separately from source truncation and re
     }
   }
 });
+
+async function editFixture(t, hunkSizes, { output = 'Edited', truncated, longLine } = {}) {
+  const path = 'document.txt';
+  let patch = `--- ${path}\n+++ ${path}\n`;
+  let oldStart = 1; let newStart = 1;
+  const edits = hunkSizes.map(size => {
+    const oldLines = Array.from({ length: Math.floor(size / 2) }, (_, i) => `Original line ${oldStart + i} with "quoted" text`);
+    if (longLine) oldLines[0] = 'A'.repeat(100_001);
+    const newLines = Array.from({ length: size - oldLines.length }, (_, i) => `Replacement line ${newStart + i}`);
+    patch += `@@ -${oldStart},${oldLines.length} +${newStart},${newLines.length} @@\n-${oldLines.join('\n-')}\n+${newLines.join('\n+')}\n`;
+    oldStart += oldLines.length + 10;
+    newStart += newLines.length + 10;
+    return { oldText: oldLines.join('\n'), newText: newLines.join('\n') };
+  });
+  const { service } = await fixture(t, 'patch-omission', [
+    message('u', null, 'user', 'Edit the document'),
+    message('call', 'u', 'assistant', [{ type: 'toolCall', id: 'edit', name: 'edit', arguments: { path, edits } }]),
+    message('result', 'call', 'toolResult', [text(output)], {
+      toolCallId: 'edit', toolName: 'edit', isError: false, details: { patch, truncation: { truncated } },
+    }),
+  ]);
+  const { contextRef, items } = await service.execute('search', { kind: 'patch', presentation: 'full' });
+  return { service, contextRef, ref: items[0].ref, patch };
+}
+
+test('pi edit results count omitted lines and whole hunks independently of literal notices and text clipping', async t => {
+  const literal = 'Patch display omitted 520 lines and 0 complete hunks. File additions and deletions include the complete recorded patch; see Raw references for all lines.';
+  for (const [sizes, patchOmission, options] of [
+    [[79]], [[80], undefined, { output: literal }], [[81], { omittedLines: 1, omittedCompleteHunks: 0 }],
+    [Array(24).fill(2)], [Array(25).fill(2), { omittedLines: 2, omittedCompleteHunks: 1 }, { truncated: false }],
+    [[82], { omittedLines: 2, omittedCompleteHunks: 0 }, { longLine: true }],
+    [[81, 2], { omittedLines: 3, omittedCompleteHunks: 1 }, { output: 'A'.repeat(100_001), truncated: true }],
+  ]) {
+    const { service, ref } = await editFixture(t, sizes, options);
+    const clipped = options?.longLine === true || options?.output?.length > 100_000;
+    for (const presentation of ['full', 'compact']) for (const textFormat of ['text', 'structured']) {
+      const response = await service.execute('read', { refs: [ref], parts: ['result'], presentation, textFormat,
+        length: 100_000, maxBytes: 500_000 });
+      const part = response.items[0].parts[0];
+      assert.deepEqual(part.display, { viewerClipped: clipped, ...(clipped ? { reason: 'detail_text_limit' } : {}),
+        sourceTruncated: options?.truncated ?? null, ...(patchOmission ? { patchOmission } : {}), verifyWith: 'rawRefs' });
+      assert.equal(part.truncated, part.endOffset < part.totalLength);
+      assert.equal(response.contentTruncated, part.truncated);
+      let joined = part.text;
+      if (part.next) {
+        const last = (await service.execute('read', part.next)).items[0].parts[0];
+        assert.equal(last.next, null);
+        assert.deepEqual(last.display, part.display);
+        joined += last.text;
+      }
+      if (clipped) assert.ok(joined.includes(LARGE_VALUE_MARKER));
+      if (options?.output === literal) assert.ok(joined.includes(literal));
+      if (patchOmission) {
+        assert.ok(joined.includes(`Patch display omitted ${patchOmission.omittedLines} lines and ${patchOmission.omittedCompleteHunks} complete hunks.`));
+      }
+    }
+  }
+});
+
+test('pi patch omissions survive small budgets, deferred results and the last page with exact Raw evidence', async t => {
+  const { service, ref, contextRef, patch } = await editFixture(t, [600]);
+  const other = (await service.execute('search', { kind: 'user_message', presentation: 'full' })).items[0].ref;
+  const display = { viewerClipped: false, sourceTruncated: null, verifyWith: 'rawRefs',
+    patchOmission: { omittedLines: 520, omittedCompleteHunks: 0 } };
+  const read = async input => {
+    const response = await service.execute('read', JSON.parse(JSON.stringify(input)));
+    assert.ok(Buffer.byteLength(JSON.stringify(response)) <= input.maxBytes);
+    return response.items[0];
+  };
+  for (const presentation of ['full', 'compact']) for (const textFormat of ['text', 'structured']) {
+    const input = { refs: [ref], parts: ['result'], presentation, textFormat, length: 100_000, maxBytes: 4096 };
+    const whole = (await read({ ...input, maxBytes: 32_000 })).parts[0];
+    assert.equal(whole.truncated, false);
+    assert.deepEqual(whole.display, display);
+    assert.match(whole.text, /Patch display omitted 520 lines and 0 complete hunks/);
+    assert.doesNotMatch(whole.text, /Replacement line 300|patchOmission/);
+    if (textFormat === 'structured') {
+      const file = JSON.parse(whole.text).find(section => section.type === 'patch').files[0];
+      assert.deepEqual([file.additions, file.deletions, file.hunks[0].lines.length], [300, 300, 80]);
+    }
+    let item = await read(input);
+    let joined = '';
+    assert.ok(item.parts[0].next);
+    while (true) {
+      const part = item.parts[0];
+      assert.deepEqual(part.display, display);
+      assert.equal(part.offset, joined.length);
+      assert.ok(part.endOffset > part.offset);
+      joined += part.text;
+      assert.equal(joined.length, part.endOffset);
+      if (!part.next) break;
+      item = await read(part.next);
+    }
+    assert.equal(joined, whole.text);
+    const raw = (await read({ refs: [item.rawRefs[1]], parts: ['raw'], contextRef, presentation,
+      length: 100_000, maxBytes: 100_000 })).parts[0];
+    assert.equal(raw.display, undefined);
+    assert.equal(JSON.parse(JSON.parse(raw.text).raw).message.details.patch, patch);
+
+    // Coverage includes local paths. Budget one byte below the actual single-unit
+    // page to require deferral independently of the temporary directory length.
+    const batchInput = { ...input, refs: [ref, other], parts: ['request', 'projection', 'result', 'raw', 'message'],
+      limit: 1, offset: 50, length: 1, maxBytes: 8192 };
+    const probe = await service.execute('read', batchInput);
+    const batch = await read({ ...batchInput, maxBytes: Buffer.byteLength(JSON.stringify(probe)) - 1 });
+    const [request, projection, result, links] = batch.parts;
+    assert.equal(request.display.patchOmission, undefined);
+    assert.equal(projection.display, undefined);
+    assert.equal(links.display, undefined);
+    assert.equal(result.deferred, true);
+    assert.equal(result.reason, 'output_budget');
+    assert.deepEqual(result.display, display);
+    const retry = (await read(result.next)).parts[0];
+    assert.deepEqual(retry.display, display);
+    assert.equal(retry.offset, 50);
+    assert.equal(retry.text, whole.text.slice(50, 51));
+  }
+});

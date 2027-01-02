@@ -22,6 +22,8 @@
 
 - Manual folds now stay with their project and transcript source. Reopening the same project restores your choices. Older choices with no project information start fresh. Each static export version keeps its own folds.
 
+- History now reports how many lines and whole hunks the preview omits from a pi edit. Use Raw to check the full recorded patch.
+
 - History now distinguishes a pi result shortened by the viewer from a result marked as truncated in the saved record. Shared Detail limits preserve whole characters at an emoji boundary.
 
 - Keep readable sessions available when another JSONL file is in use, denied or unreadable. This covers Codex, Claude Code, DeepSeek Harness JSONL, pi, Qoder, WorkBuddy and Antigravity. A reindex names the sessions it could not read and keeps the warning until they return or are confirmed as removed. If the open session is affected, the viewer waits for your choice. The previous index stays in use when nothing can be read or a missing session cannot be explained.
@@ -95,6 +97,8 @@
 - 查看器会对临时的索引状态查询错误进行重试，并允许继续查询同一任务。如果索引已完成但结果无法加载，查看器会说明这一情况。
 
 - 手动折叠状态现在按项目和转录来源分别保存，重新打开同一项目时会恢复。旧记录缺少项目归属，升级后需要重新设置。每个版本的静态导出也会单独保存折叠状态。
+
+- History 现在会报告 pi 编辑预览省略了多少行、多少个完整的 hunk。可通过 Raw 核对记录中的完整补丁。
 
 - History 现在分别标明 pi 结果是否被查看器截短，以及保存时是否已经标记为截断。共享详情上限恰好落在表情符号中间时，会保留完整字符。
 

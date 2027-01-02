@@ -261,15 +261,18 @@ function historyDetailDisplay(detail, purpose, textFormat, rawRefs) {
   if (detail?.sourceKind !== 'pi' || !['content', 'request', 'result'].includes(purpose)) return undefined;
   let viewerClipped = false;
   let sourceTruncated = null;
+  let patchOmission;
   for (const section of [...detail.timelineSections, ...detail.inspectorSections]) {
     if (section.purpose !== purpose) continue;
     const facts = detailReadback(section);
     if (!facts) continue;
+    if (purpose === 'result' && facts.patchOmission) patchOmission = facts.patchOmission;
     if (typeof facts.sourceTruncated === 'boolean') sourceTruncated = facts.sourceTruncated;
     const useMarkdown = textFormat === 'text' && facts.markdown !== undefined;
     if (useMarkdown ? facts.truncated : facts.viewerTextClipped) viewerClipped = true;
   }
   return { viewerClipped, ...(viewerClipped ? { reason: 'detail_text_limit' } : {}), sourceTruncated,
+    ...(patchOmission ? { patchOmission } : {}),
     ...(rawRefs.length ? { verifyWith: 'rawRefs' } : {}) };
 }
 
